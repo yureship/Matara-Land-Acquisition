@@ -1,10 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Calculator, Edit3, Plus, Printer, ShieldAlert, Trash2, X } from 'lucide-react';
+import { Calculator, Edit3, Plus, Printer, ShieldAlert, Sparkles, Trash2, X } from 'lucide-react';
 import { pickLang, stageLabel } from '../i18n/labels';
 import {
   ACQUISITION_STAGES,
   BI13_SUB_STATUSES,
+  QUARTERLY_PODU_COLUMNS,
   computeSlaDueDate,
+  generateNextParcelId,
+  generateNextPersonId,
   resolveParcelPoduStatus,
   resolveSubStatusDef,
   stageToDefaultPodu,
@@ -36,6 +39,10 @@ interface DataEntryModalProps {
   lang: Language;
   dataset: LandAcquisitionDataset;
   currentOfficerName: string;
+  customGnDivisions: string[];
+  customStatuses: BI13StatusOption[];
+  onAddCustomGnDivision: (gnName: string) => void;
+  onAddCustomStatus: (opt: BI13StatusOption) => void;
   onClose: () => void;
   onSaveProject: (proj: LandProject, mode: 'create' | 'edit') => void;
   onSaveParcel: (pcl: LandParcel, mode: 'create' | 'edit') => void;
@@ -54,6 +61,10 @@ export function DataEntryModal({
   lang,
   dataset,
   currentOfficerName,
+  customGnDivisions,
+  customStatuses,
+  onAddCustomGnDivision,
+  onAddCustomStatus,
   onClose,
   onSaveProject,
   onSaveParcel,
@@ -63,6 +74,14 @@ export function DataEntryModal({
   onSavePayment,
 }: DataEntryModalProps) {
   if (!target) return null;
+
+  const gnOptions = Array.from(
+    new Set([
+      ...customGnDivisions,
+      ...dataset.Land_projects.map((p) => p.gn_division?.trim()).filter(Boolean),
+      ...dataset.land_parcel.map((p) => p.GnDivision?.trim()).filter(Boolean),
+    ])
+  ).sort();
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-violet-950/60 p-4 backdrop-blur-sm">
@@ -109,6 +128,8 @@ export function DataEntryModal({
             mode={target.mode}
             initial={target.record as LandProject | undefined}
             dataset={dataset}
+            gnOptions={gnOptions}
+            onAddCustomGnDivision={onAddCustomGnDivision}
             onCancel={onClose}
             onSave={(proj) => {
               onSaveProject(proj, target.mode);
@@ -124,6 +145,10 @@ export function DataEntryModal({
             initial={target.record as LandParcel | undefined}
             parentProjectId={target.parentProjectId}
             dataset={dataset}
+            gnOptions={gnOptions}
+            customStatuses={customStatuses}
+            onAddCustomGnDivision={onAddCustomGnDivision}
+            onAddCustomStatus={onAddCustomStatus}
             onCancel={onClose}
             onSave={(pcl) => {
               onSaveParcel(pcl, target.mode);
@@ -197,11 +222,93 @@ export function DataEntryModal({
   );
 }
 
+function GnDivisionPicker({
+  lang,
+  value,
+  options,
+  required,
+  onChange,
+  onAddNew,
+}: {
+  lang: Language;
+  value: string;
+  options: string[];
+  required?: boolean;
+  onChange: (val: string) => void;
+  onAddNew: (name: string) => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [newGnName, setNewGnName] = useState('');
+
+  const allOptions = useMemo(() => {
+    const set = new Set(options);
+    if (value?.trim()) set.add(value.trim());
+    return Array.from(set).sort();
+  }, [options, value]);
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-1.5">
+        <select
+          required={required && !adding}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className={inputCls}
+        >
+          <option value="">
+            — {pickLang(lang, 'GN වසම තෝරන්න', 'GN பிரிவைத் தேர்ந்தெடுக்கவும்', 'Select GN Division')} —
+          </option>
+          {allOptions.map((gn) => (
+            <option key={gn} value={gn}>
+              {gn}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={() => setAdding((v) => !v)}
+          title={pickLang(lang, 'නව GN වසමක් එක් කරන්න', 'புதிய GN பிரிவு சேர்க்க', 'Add New GN Division')}
+          className="shrink-0 rounded-xl border border-violet-300 bg-violet-50 px-2.5 py-2 text-[11px] font-bold text-violet-800 hover:bg-violet-100 dark:border-amber-400/30 dark:bg-violet-900/60 dark:text-amber-200"
+        >
+          + GN
+        </button>
+      </div>
+      {adding && (
+        <div className="flex items-center gap-1.5 rounded-xl border border-amber-300/70 bg-amber-50/70 p-2 dark:border-amber-500/30 dark:bg-amber-950/35">
+          <input
+            type="text"
+            value={newGnName}
+            onChange={(e) => setNewGnName(e.target.value)}
+            placeholder={pickLang(lang, 'නව GN වසමේ නම...', 'புதிய GN பிரிவு பெயர்...', 'New GN division name...')}
+            className={inputCls}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const clean = newGnName.trim();
+              if (!clean) return;
+              onAddNew(clean);
+              onChange(clean);
+              setNewGnName('');
+              setAdding(false);
+            }}
+            className="shrink-0 rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-3 py-1.5 text-[11px] font-bold text-white"
+          >
+            {pickLang(lang, 'එක් කරන්න', 'சேர்', 'Add')}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ProjectForm({
   lang,
   mode,
   initial,
   dataset,
+  gnOptions,
+  onAddCustomGnDivision,
   onCancel,
   onSave,
 }: {
@@ -209,32 +316,41 @@ function ProjectForm({
   mode: 'create' | 'edit';
   initial?: LandProject;
   dataset: LandAcquisitionDataset;
+  gnOptions: string[];
+  onAddCustomGnDivision: (name: string) => void;
   onCancel: () => void;
   onSave: (p: LandProject) => void;
 }) {
   const nextNum = dataset.Land_projects.length + 1;
   const [form, setForm] = useState<LandProject>(
-    initial || {
-      id: `PRJ-${String(Date.now()).slice(-6)}`,
-      project_code: `MTR-LA-${String(nextNum).padStart(3, '0')}`,
-      project_name: '',
-      project_type: 'B1 - Public Infrastructure',
-      location: 'Matara',
-      start_date: new Date().toISOString().slice(0, 10),
-      status: 'In Progress',
-      created_at: new Date().toISOString(),
-      project_description: '',
-      divisional_secretariat: 'Matara',
-      gn_division: '',
-      gazette_number: '',
-      remarks: '',
-      requesting_institution: '',
-      ministry_reference_number: '',
-      applicant_institution_ref: '',
-      acquisition_ref: '',
-      data_entry_completed: true,
-      data_entry_verified_date: new Date().toISOString().slice(0, 10),
-    }
+    initial
+      ? {
+          ...initial,
+          total_land_extent: initial.total_land_extent || '',
+          remarks: initial.remarks || '',
+        }
+      : {
+          id: `PRJ-${String(Date.now()).slice(-6)}`,
+          project_code: `MTR/LND/L1/ACQUI/${4000 + nextNum}`,
+          project_name: '',
+          project_type: 'B1 - Public Infrastructure',
+          location: 'Matara',
+          start_date: new Date().toISOString().slice(0, 10),
+          status: 'In Progress',
+          created_at: new Date().toISOString(),
+          project_description: '',
+          divisional_secretariat: 'Matara',
+          gn_division: gnOptions[0] || '',
+          gazette_number: '',
+          remarks: '',
+          total_land_extent: '',
+          requesting_institution: '',
+          ministry_reference_number: '',
+          applicant_institution_ref: '',
+          acquisition_ref: '',
+          data_entry_completed: true,
+          data_entry_verified_date: new Date().toISOString().slice(0, 10),
+        }
   );
 
   const duplicateGazette = useMemo(() => {
@@ -244,23 +360,52 @@ function ProjectForm({
     );
   }, [dataset.Land_projects, form.gazette_number, form.id]);
 
+  const statusList = useMemo(() => {
+    const base = ['Pending', 'In Progress', 'Completed', 'On Hold'];
+    if (form.status && !base.includes(form.status)) {
+      return [form.status, ...base];
+    }
+    return base;
+  }, [form.status]);
+
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        onSave(form);
+        const trimmedCode = form.project_code.trim();
+        const existingWithCode = dataset.Land_projects.some(
+          (p) => p.id === trimmedCode && p.id !== form.id
+        );
+        const finalId =
+          mode === 'create'
+            ? existingWithCode
+              ? `${trimmedCode}-${String(Date.now()).slice(-4)}`
+              : trimmedCode || form.id
+            : form.id;
+        onSave({ ...form, id: finalId, project_code: trimmedCode });
       }}
       className="space-y-3"
     >
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
-          <label className={labelCls}>{pickLang(lang, 'ව්‍යාපෘති කේතය', 'திட்டக் குறியீடு', 'Project Code')}</label>
+          <label className={labelCls}>{pickLang(lang, 'ව්‍යාපෘති කේතය (Project Code)', 'திட்டக் குறியீடு', 'Project Code')}</label>
           <input
             required
             value={form.project_code}
             onChange={(e) => setForm({ ...form, project_code: e.target.value })}
+            placeholder="MTR/LND/L1/ACQUI/..."
             className={`${inputCls} font-mono`}
           />
+          {mode === 'create' && (
+            <p className="mt-1 text-[10px] text-violet-700 dark:text-amber-300">
+              {pickLang(
+                lang,
+                `නව බිම් කොටස්: ${form.project_code || 'CODE'}/L-1 ලෙස ස්වයංක්‍රීයව සෑදේ`,
+                `காணிகள்: ${form.project_code || 'CODE'}/L-1 என உருவாக்கப்படும்`,
+                `Parcels auto-generate as ${form.project_code || 'CODE'}/L-1`
+              )}
+            </p>
+          )}
         </div>
         <div className="sm:col-span-2">
           <label className={labelCls}>{pickLang(lang, 'ව්‍යාපෘති නාමය', 'திட்டப் பெயர்', 'Project Name')}</label>
@@ -283,12 +428,13 @@ function ProjectForm({
           />
         </div>
         <div>
-          <label className={labelCls}>{pickLang(lang, 'ග්‍රාම නිලධාරී වසම', 'கிராம சேவகர் பிரிவு', 'GN Division')}</label>
-          <input
-            required
+          <label className={labelCls}>{pickLang(lang, 'ග්‍රාම නිලධාරී වසම (GN Division)', 'கிராம சேவகர் பிரிவு', 'GN Division')}</label>
+          <GnDivisionPicker
+            lang={lang}
             value={form.gn_division}
-            onChange={(e) => setForm({ ...form, gn_division: e.target.value })}
-            className={inputCls}
+            options={gnOptions}
+            onChange={(val) => setForm({ ...form, gn_division: val })}
+            onAddNew={onAddCustomGnDivision}
           />
         </div>
         <div>
@@ -298,21 +444,30 @@ function ProjectForm({
             onChange={(e) => setForm({ ...form, status: e.target.value as ProjectStatus })}
             className={inputCls}
           >
-            <option value="Pending">Pending</option>
-            <option value="In Progress">In Progress</option>
-            <option value="Completed">Completed</option>
-            <option value="On Hold">On Hold</option>
+            {statusList.map((st) => (
+              <option key={st} value={st}>
+                {st}
+              </option>
+            ))}
           </select>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
           <label className={labelCls}>{pickLang(lang, 'ඉල්ලුම්කාර ආයතනය', 'கோரும் நிறுவனம்', 'Requesting Institution')}</label>
           <input
-            required
             value={form.requesting_institution}
             onChange={(e) => setForm({ ...form, requesting_institution: e.target.value })}
+            className={inputCls}
+          />
+        </div>
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'මුළු භූමි ප්‍රමාණය (Total Land Extent)', 'மொத்த காணி அளவு', 'Total Land Extent')}</label>
+          <input
+            value={form.total_land_extent || ''}
+            onChange={(e) => setForm({ ...form, total_land_extent: e.target.value })}
+            placeholder="0.45 ha / 0A-2R-15P"
             className={inputCls}
           />
         </div>
@@ -340,7 +495,7 @@ function ProjectForm({
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
         <div>
           <label className={labelCls}>{pickLang(lang, 'අත්පත් යොමු අංකය', 'சுவீகரிப்பு குறிப்பு', 'Acquisition Ref')}</label>
           <input
@@ -358,6 +513,14 @@ function ProjectForm({
           />
         </div>
         <div>
+          <label className={labelCls}>{pickLang(lang, 'ස්ථානය (Location)', 'இடம்', 'Location')}</label>
+          <input
+            value={form.location}
+            onChange={(e) => setForm({ ...form, location: e.target.value })}
+            className={inputCls}
+          />
+        </div>
+        <div>
           <label className={labelCls}>{pickLang(lang, 'ආරම්භක දිනය', 'ஆரம்பத் திகதி', 'Start Date')}</label>
           <input
             type="date"
@@ -368,14 +531,26 @@ function ProjectForm({
         </div>
       </div>
 
-      <div>
-        <label className={labelCls}>{pickLang(lang, 'ව්‍යාපෘති විස්තරය', 'திட்ட விவரம்', 'Project Description')}</label>
-        <textarea
-          rows={2}
-          value={form.project_description}
-          onChange={(e) => setForm({ ...form, project_description: e.target.value })}
-          className={inputCls}
-        />
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'ව්‍යාපෘති විස්තරය', 'திட்ட விவரம்', 'Project Description')}</label>
+          <textarea
+            rows={2}
+            value={form.project_description}
+            onChange={(e) => setForm({ ...form, project_description: e.target.value })}
+            className={inputCls}
+          />
+        </div>
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'සටහන් (Remarks)', 'குறிப்புகள் (Remarks)', 'Remarks')}</label>
+          <textarea
+            rows={2}
+            value={form.remarks}
+            onChange={(e) => setForm({ ...form, remarks: e.target.value })}
+            placeholder={pickLang(lang, 'අතිරේක සටහන් ඇතුළත් කරන්න...', 'கூடுதல் குறிப்புகள்...', 'Enter project remarks...')}
+            className={inputCls}
+          />
+        </div>
       </div>
 
       <div className="flex justify-end gap-2 pt-2">
@@ -405,6 +580,10 @@ function ParcelForm({
   initial,
   parentProjectId,
   dataset,
+  gnOptions,
+  customStatuses,
+  onAddCustomGnDivision,
+  onAddCustomStatus,
   onCancel,
   onSave,
 }: {
@@ -413,31 +592,51 @@ function ParcelForm({
   initial?: LandParcel;
   parentProjectId?: string;
   dataset: LandAcquisitionDataset;
+  gnOptions: string[];
+  customStatuses: BI13StatusOption[];
+  onAddCustomGnDivision: (name: string) => void;
+  onAddCustomStatus: (opt: BI13StatusOption) => void;
   onCancel: () => void;
   onSave: (p: LandParcel) => void;
 }) {
-  const defaultProject = dataset.Land_projects.find((p) => p.id === (initial?.project_id || parentProjectId)) || dataset.Land_projects[0];
-  const initialMatchedSub = resolveSubStatusDef(initial?.sub_status, initial?.current_status);
+  const defaultProject =
+    dataset.Land_projects.find((p) => p.id === (initial?.project_id || parentProjectId)) || dataset.Land_projects[0];
+  const initialMatchedSub = resolveSubStatusDef(initial?.sub_status, initial?.current_status, customStatuses);
+
+  const initialAutoParcelId = useMemo(() => {
+    const code = defaultProject?.project_code || 'MTR-LA';
+    return generateNextParcelId(code, dataset.land_parcel, defaultProject?.id);
+  }, [defaultProject, dataset.land_parcel]);
+
+  const extractLotSuffix = (parcelId: string): string => {
+    const m = parcelId.match(/\/L-(\d+)$/i);
+    return m ? `Lot ${m[1]}` : `Lot ${dataset.land_parcel.length + 1}`;
+  };
+
   const [form, setForm] = useState<LandParcel>(
     initial
       ? {
           ...initial,
+          parcel_id: initial.parcel_id || initial.id,
+          project_code: initial.project_code || defaultProject?.project_code || '',
           sub_status: initial.sub_status || initialMatchedSub?.subStatusSi || '',
-          podu_status: initial.podu_status || resolveParcelPoduStatus(initial),
+          podu_status: initial.podu_status || resolveParcelPoduStatus(initial, customStatuses),
           allowed_days: initial.allowed_days || initialMatchedSub?.allowedDays || 14,
           period_label: initial.period_label || initialMatchedSub?.periodLabelSi || 'සති 02',
         }
       : {
-          id: `PCL-${String(Date.now()).slice(-6)}`,
-          parcel_number: `${defaultProject?.project_code || 'MTR-LA'}/L-${dataset.land_parcel.length + 1}`,
+          id: initialAutoParcelId,
+          parcel_id: initialAutoParcelId,
+          parcel_number: initialAutoParcelId,
           project_id: parentProjectId || defaultProject?.id || '',
-          lotNo: `Lot ${dataset.land_parcel.length + 1}`,
+          project_code: defaultProject?.project_code || '',
+          lotNo: extractLotSuffix(initialAutoParcelId),
           block: 'Block A',
           surveyPlan: '',
           village: defaultProject?.gn_division || '',
           GnDivision: defaultProject?.gn_division || '',
           land_extent: '',
-          location: 'Matara',
+          location: defaultProject?.location || 'Matara',
           acquisition_reference: defaultProject?.acquisition_ref || '',
           current_status: '03_SECTION_2',
           status_date: new Date().toISOString().slice(0, 10),
@@ -451,30 +650,98 @@ function ParcelForm({
         }
   );
 
+  // New Custom Status Builder state
+  const [showAddStatus, setShowAddStatus] = useState(false);
+  const [newStatusLabel, setNewStatusLabel] = useState('');
+  const [newStatusPodu, setNewStatusPodu] = useState<string>('17');
+  const [newStatusStage, setNewStatusStage] = useState<AcquisitionStageCode>('14_SECTION_17_AWARD');
+  const [newStatusDays, setNewStatusDays] = useState<number>(14);
+  const [newStatusPeriod, setNewStatusPeriod] = useState<string>('සති 02');
+
+  const allStatusCatalog = useMemo(() => [...customStatuses, ...BI13_SUB_STATUSES], [customStatuses]);
+
   const groupedSubStatuses = useMemo(() => {
     const groups = new Map<string, BI13StatusOption[]>();
-    for (const item of BI13_SUB_STATUSES) {
+    for (const item of allStatusCatalog) {
       const list = groups.get(item.poduGroupLabel) || [];
       list.push(item);
       groups.set(item.poduGroupLabel, list);
     }
     return Array.from(groups.entries());
-  }, []);
+  }, [allStatusCatalog]);
 
   const selectedSubOption = useMemo(
-    () => resolveSubStatusDef(form.sub_status, form.current_status),
-    [form.sub_status, form.current_status]
+    () => resolveSubStatusDef(form.sub_status, form.current_status, customStatuses),
+    [form.sub_status, form.current_status, customStatuses]
   );
-  const activePodu = resolveParcelPoduStatus(form);
+  const activePodu = resolveParcelPoduStatus(form, customStatuses);
   const activeDays = form.allowed_days || selectedSubOption?.allowedDays || 14;
   const activePeriodLabel = form.period_label || selectedSubOption?.periodLabelSi || 'සති 02';
   const computedDueDate = computeSlaDueDate(form.status_date, activeDays);
+
+  const handleProjectSelectionChange = (nextProjId: string) => {
+    const pr = dataset.Land_projects.find((p) => p.id === nextProjId);
+    if (!pr) {
+      setForm({ ...form, project_id: nextProjId });
+      return;
+    }
+    if (mode === 'create') {
+      const nextPid = generateNextParcelId(pr.project_code, dataset.land_parcel, pr.id);
+      setForm({
+        ...form,
+        project_id: pr.id,
+        project_code: pr.project_code,
+        id: nextPid,
+        parcel_id: nextPid,
+        parcel_number: nextPid,
+        lotNo: extractLotSuffix(nextPid),
+        GnDivision: pr.gn_division || form.GnDivision,
+        village: pr.gn_division || form.village,
+        acquisition_reference: pr.acquisition_ref || form.acquisition_reference,
+        gazette_reference_no: pr.gazette_number || form.gazette_reference_no,
+      });
+    } else {
+      setForm({
+        ...form,
+        project_id: pr.id,
+        project_code: pr.project_code,
+      });
+    }
+  };
+
+  const handleCreateCustomStatus = () => {
+    const clean = newStatusLabel.trim();
+    if (!clean) return;
+    const opt: BI13StatusOption = {
+      id: `CUSTOM-${Date.now()}`,
+      poduStatus: newStatusPodu,
+      poduGroupLabel: `නව තත්ත්වයන් · පොදු ${newStatusPodu}`,
+      subStatusSi: clean,
+      stageCode: newStatusStage,
+      allowedDays: Math.max(1, Number(newStatusDays || 14)),
+      periodLabelSi: newStatusPeriod.trim() || `${newStatusDays} දින`,
+    };
+    onAddCustomStatus(opt);
+    setForm({
+      ...form,
+      sub_status: opt.subStatusSi,
+      podu_status: opt.poduStatus,
+      current_status: opt.stageCode,
+      allowed_days: opt.allowedDays,
+      period_label: opt.periodLabelSi,
+    });
+    setNewStatusLabel('');
+    setShowAddStatus(false);
+  };
 
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        onSave(form);
+        onSave({
+          ...form,
+          parcel_id: form.parcel_id || form.id,
+        });
       }}
       className="space-y-3"
     >
@@ -483,7 +750,7 @@ function ParcelForm({
           <label className={labelCls}>{pickLang(lang, 'අදාළ ව්‍යාපෘතිය', 'தொடர்புடைய திட்டம்', 'Project')}</label>
           <select
             value={form.project_id}
-            onChange={(e) => setForm({ ...form, project_id: e.target.value })}
+            onChange={(e) => handleProjectSelectionChange(e.target.value)}
             className={inputCls}
           >
             {dataset.Land_projects.map((pr) => (
@@ -494,13 +761,33 @@ function ParcelForm({
           </select>
         </div>
         <div>
-          <label className={labelCls}>{pickLang(lang, 'බිම් කොටස් අංකය', 'காணித் துண்டு எண்', 'Parcel Number')}</label>
+          <label className={labelCls}>
+            {pickLang(lang, 'බිම් කොටස් ID / අංකය (parcel_id)', 'காணித் துண்டு ID', 'Parcel ID / Number')}
+          </label>
           <input
             required
-            value={form.parcel_number}
-            onChange={(e) => setForm({ ...form, parcel_number: e.target.value })}
+            value={form.parcel_id || form.parcel_number}
+            onChange={(e) =>
+              setForm({
+                ...form,
+                parcel_id: e.target.value,
+                parcel_number: e.target.value,
+                ...(mode === 'create' ? { id: e.target.value } : {}),
+              })
+            }
             className={`${inputCls} font-mono`}
           />
+          {mode === 'create' && (
+            <p className="mt-0.5 flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+              <Sparkles className="h-3 w-3" />
+              {pickLang(
+                lang,
+                `Auto-generated: ${form.project_code || 'Project'}/L-N (පවතින ID වෙනස් නොකර ඊළඟ අංකය)`,
+                'தானியங்கி அடுத்த இலக்கம்',
+                'Auto-sequenced after existing IDs'
+              )}
+            </p>
+          )}
         </div>
       </div>
 
@@ -529,24 +816,40 @@ function ParcelForm({
           <input value={form.preliminary_plan_no} onChange={(e) => setForm({ ...form, preliminary_plan_no: e.target.value })} className={`${inputCls} font-mono`} />
         </div>
         <div>
-          <label className={labelCls}>{pickLang(lang, 'ග්‍රාම නිලධාරී වසම', 'கிராம சேவகர் பிரிவு', 'GN Division')}</label>
-          <input value={form.GnDivision} onChange={(e) => setForm({ ...form, GnDivision: e.target.value })} className={inputCls} />
+          <label className={labelCls}>{pickLang(lang, 'ග්‍රාම නිලධාරී වසම (GN Division)', 'கிராம சேவகர் பிரிவு', 'GN Division')}</label>
+          <GnDivisionPicker
+            lang={lang}
+            value={form.GnDivision}
+            options={gnOptions}
+            onChange={(val) => setForm({ ...form, GnDivision: val })}
+            onAddNew={onAddCustomGnDivision}
+          />
         </div>
       </div>
 
       <div>
-        <label className={labelCls}>
-          {pickLang(
-            lang,
-            'බි - 13 උප තත්ත්වය (Form බි-13 Sub-Status)',
-            'படிவம் பி-13 துணை நிலை',
-            'Form බි - 13 Sub-Status'
-          )}
-        </label>
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <label className="text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+            {pickLang(
+              lang,
+              'බි - 13 උප තත්ත්වය (Form බි-13 / Custom Status)',
+              'படிவம் பி-13 துணை நிலை',
+              'Form බි - 13 / Custom Sub-Status'
+            )}
+          </label>
+          <button
+            type="button"
+            onClick={() => setShowAddStatus((v) => !v)}
+            className="text-[11px] font-bold text-violet-700 hover:underline dark:text-amber-300"
+          >
+            + {pickLang(lang, 'නව තත්ත්වයක් (Status) එක් කරන්න', 'புதிய நிலை சேர்', 'Add New Status')}
+          </button>
+        </div>
+
         <select
           value={selectedSubOption?.id || ''}
           onChange={(e) => {
-            const opt = BI13_SUB_STATUSES.find((s) => s.id === e.target.value);
+            const opt = allStatusCatalog.find((s) => s.id === e.target.value);
             if (!opt) return;
             setForm({
               ...form,
@@ -570,6 +873,72 @@ function ParcelForm({
             </optgroup>
           ))}
         </select>
+
+        {showAddStatus && (
+          <div className="mt-2 space-y-2 rounded-xl border border-amber-300/70 bg-amber-50/75 p-3 dark:border-amber-500/30 dark:bg-amber-950/35">
+            <p className="text-[11px] font-bold text-violet-950 dark:text-amber-200">
+              {pickLang(
+                lang,
+                'Subject Officer: නව Status / අදියරක් එක් කරන්න',
+                'புதிய நிலை (Status) சேர்க்கவும்',
+                'Subject Officer: Define New Acquisition Status'
+              )}
+            </p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <input
+                type="text"
+                value={newStatusLabel}
+                onChange={(e) => setNewStatusLabel(e.target.value)}
+                placeholder={pickLang(lang, 'නව තත්ත්වයේ නම (උදා: 17 වන්දි ගෙවීමට අනුමත කළා)', 'புதிய நிலை பெயர்...', 'New status label...')}
+                className={inputCls}
+              />
+              <select
+                value={newStatusStage}
+                onChange={(e) => setNewStatusStage(e.target.value as AcquisitionStageCode)}
+                className={inputCls}
+              >
+                {ACQUISITION_STAGES.map((st) => (
+                  <option key={st.code} value={st.code}>
+                    {st.stepNo}. {stageLabel(lang, st)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <select
+                value={newStatusPodu}
+                onChange={(e) => setNewStatusPodu(e.target.value)}
+                className={inputCls}
+              >
+                {QUARTERLY_PODU_COLUMNS.map((col) => (
+                  <option key={col} value={col}>
+                    පොදු {col}
+                  </option>
+                ))}
+                <option value="වෙනත්">වෙනත්</option>
+              </select>
+              <input
+                type="number"
+                min={1}
+                value={newStatusDays}
+                onChange={(e) => {
+                  const d = Number(e.target.value || 14);
+                  setNewStatusDays(d);
+                  setNewStatusPeriod(d >= 28 ? 'මාස 01' : d >= 21 ? 'සති 03' : 'සති 02');
+                }}
+                placeholder="Days (14)"
+                className={`${inputCls} font-mono`}
+              />
+              <button
+                type="button"
+                onClick={handleCreateCustomStatus}
+                className="rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-3 py-1.5 text-xs font-bold text-white"
+              >
+                {pickLang(lang, 'සුරකින්න', 'சேர்', 'Save Status')}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Left Podu Status & Right Time Period + Calculated Alert Due Date */}
@@ -656,21 +1025,65 @@ function PersonForm({
   onCancel: () => void;
   onSave: (p: LandPerson) => void;
 }) {
-  const [form, setForm] = useState<LandPerson>(
-    initial || {
-      id: `PER-${String(Date.now()).slice(-6)}`,
-      parcel_id: parentParcelId || dataset.land_parcel[0]?.id || '',
-      person_name: '',
-      nic_number: '',
-      address: '',
-      contact_number: '',
-      current_status: 'Title Inquiry Verified',
-      status_date: new Date().toISOString().slice(0, 10),
-      created_at: new Date().toISOString(),
-      ownership_type: 'Sole Owner',
-      ownership_share: '100%',
-    }
+  const defaultParcel =
+    dataset.land_parcel.find((pcl) => pcl.id === (initial?.parcel_id || parentParcelId)) || dataset.land_parcel[0];
+  const defaultProj = dataset.Land_projects.find((pr) => pr.id === defaultParcel?.project_id);
+  const initialAutoPersonalId = generateNextPersonId(
+    defaultParcel?.parcel_id || defaultParcel?.id || '',
+    dataset.Land_person
   );
+
+  const [form, setForm] = useState<LandPerson>(
+    initial
+      ? {
+          ...initial,
+          personal_id: initial.personal_id || initial.person_id || initial.id,
+          person_id: initial.person_id || initial.personal_id || initial.id,
+          project_code: initial.project_code || defaultParcel?.project_code || defaultProj?.project_code || '',
+          project_name: initial.project_name || defaultProj?.project_name || '',
+        }
+      : {
+          id: initialAutoPersonalId,
+          personal_id: initialAutoPersonalId,
+          person_id: initialAutoPersonalId,
+          project_code: defaultParcel?.project_code || defaultProj?.project_code || '',
+          project_name: defaultProj?.project_name || '',
+          parcel_id: defaultParcel?.id || '',
+          person_name: '',
+          nic_number: '',
+          address: '',
+          contact_number: '',
+          current_status: 'ACTIVE',
+          status_date: new Date().toISOString().slice(0, 10),
+          created_at: new Date().toISOString(),
+          ownership_type: 'Sole Owner',
+          ownership_share: '100%',
+        }
+  );
+
+  const handleParcelChange = (nextParcelId: string) => {
+    const pcl = dataset.land_parcel.find((p) => p.id === nextParcelId);
+    const pr = dataset.Land_projects.find((x) => x.id === pcl?.project_id);
+    if (mode === 'create') {
+      const nextPersonId = generateNextPersonId(pcl?.parcel_id || pcl?.id || nextParcelId, dataset.Land_person);
+      setForm({
+        ...form,
+        parcel_id: nextParcelId,
+        id: nextPersonId,
+        personal_id: nextPersonId,
+        person_id: nextPersonId,
+        project_code: pcl?.project_code || pr?.project_code || '',
+        project_name: pr?.project_name || '',
+      });
+    } else {
+      setForm({
+        ...form,
+        parcel_id: nextParcelId,
+        project_code: pcl?.project_code || pr?.project_code || form.project_code,
+        project_name: pr?.project_name || form.project_name,
+      });
+    }
+  };
 
   const nicMatches = useMemo(() => {
     if (!form.nic_number.trim()) return [];
@@ -679,36 +1092,80 @@ function PersonForm({
     );
   }, [dataset.Land_person, form.nic_number, form.id]);
 
+  const ownershipChoices = useMemo(() => {
+    const base = ['Sole Owner', 'Co-Owner', 'Heir', 'Mortgagee', 'Lessee', 'Tenant'];
+    if (form.ownership_type && !base.includes(form.ownership_type)) {
+      return [form.ownership_type, ...base];
+    }
+    return base;
+  }, [form.ownership_type]);
+
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        onSave(form);
+        const pid = (form.personal_id || form.id).trim();
+        onSave({
+          ...form,
+          personal_id: pid,
+          person_id: pid,
+          ...(mode === 'create' ? { id: pid } : {}),
+        });
       }}
       className="space-y-3"
     >
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
-          <label className={labelCls}>{pickLang(lang, 'බිම් කොටස', 'காணித் துண்டு', 'Parcel')}</label>
-          <select value={form.parcel_id} onChange={(e) => setForm({ ...form, parcel_id: e.target.value })} className={inputCls}>
+          <label className={labelCls}>{pickLang(lang, 'බිම් කොටස (Parcel)', 'காணித் துண்டு', 'Parcel')}</label>
+          <select value={form.parcel_id} onChange={(e) => handleParcelChange(e.target.value)} className={inputCls}>
             {dataset.land_parcel.map((pcl) => (
               <option key={pcl.id} value={pcl.id}>
-                {pcl.parcel_number} · {pcl.GnDivision}
+                {pcl.parcel_id || pcl.parcel_number} · {pcl.GnDivision}
               </option>
             ))}
           </select>
         </div>
         <div>
-          <label className={labelCls}>{pickLang(lang, 'හිමිකරුගේ නම', 'உரிமையாளர் பெயர்', 'Claimant Full Name')}</label>
-          <input required value={form.person_name} onChange={(e) => setForm({ ...form, person_name: e.target.value })} className={inputCls} />
+          <label className={labelCls}>{pickLang(lang, 'හිමිකරු ID (personal_id)', 'உரிமையாளர் ID', 'Personal ID')}</label>
+          <input
+            required
+            value={form.personal_id || form.id}
+            onChange={(e) =>
+              setForm({
+                ...form,
+                personal_id: e.target.value,
+                person_id: e.target.value,
+                ...(mode === 'create' ? { id: e.target.value } : {}),
+              })
+            }
+            className={`${inputCls} font-mono`}
+          />
+          {mode === 'create' && (
+            <p className="mt-0.5 flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+              <Sparkles className="h-3 w-3" />
+              {pickLang(
+                lang,
+                'parcel_id අනුව පවතින P-අංක වලින් පසු අංකය ස්වයංක්‍රීයව ලබාදී ඇත',
+                'தானியங்கி அடுத்த P-இலக்கம்',
+                'Auto-sequenced after existing P-numbers'
+              )}
+            </p>
+          )}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'හිමිකරුගේ නම', 'உரிமையாளர் பெயர்', 'Claimant Full Name')}</label>
+          <input required value={form.person_name} onChange={(e) => setForm({ ...form, person_name: e.target.value })} className={inputCls} />
+        </div>
         <div>
           <label className={labelCls}>{pickLang(lang, 'NIC අංකය', 'NIC எண்', 'NIC Number')}</label>
           <input required value={form.nic_number} onChange={(e) => setForm({ ...form, nic_number: e.target.value })} className={`${inputCls} font-mono`} />
         </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
           <label className={labelCls}>{pickLang(lang, 'දුරකථන අංකය', 'தொலைபேசி', 'Contact Number')}</label>
           <input value={form.contact_number} onChange={(e) => setForm({ ...form, contact_number: e.target.value })} className={inputCls} />
@@ -717,15 +1174,23 @@ function PersonForm({
           <label className={labelCls}>{pickLang(lang, 'හිමිකම් වර්ගය', 'உரிமை வகை', 'Ownership Type')}</label>
           <select
             value={form.ownership_type}
-            onChange={(e) => setForm({ ...form, ownership_type: e.target.value as LandPerson['ownership_type'] })}
+            onChange={(e) => setForm({ ...form, ownership_type: e.target.value })}
             className={inputCls}
           >
-            <option value="Sole Owner">Sole Owner</option>
-            <option value="Co-Owner">Co-Owner</option>
-            <option value="Heir">Heir</option>
-            <option value="Mortgagee">Mortgagee</option>
-            <option value="Lessee">Lessee</option>
+            {ownershipChoices.map((choice) => (
+              <option key={choice} value={choice}>
+                {choice}
+              </option>
+            ))}
           </select>
+        </div>
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'තත්ත්වය (current_status)', 'நிலை', 'Status')}</label>
+          <input
+            value={form.current_status}
+            onChange={(e) => setForm({ ...form, current_status: e.target.value })}
+            className={inputCls}
+          />
         </div>
       </div>
 
@@ -749,7 +1214,7 @@ function PersonForm({
           <input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} className={inputCls} />
         </div>
         <div>
-          <label className={labelCls}>{pickLang(lang, 'හිමිකම් කොටස (%)', 'பங்கு (%)', 'Ownership Share')}</label>
+          <label className={labelCls}>{pickLang(lang, 'හිමිකම් කොටස', 'பங்கு', 'Ownership Share')}</label>
           <input value={form.ownership_share} onChange={(e) => setForm({ ...form, ownership_share: e.target.value })} className={inputCls} />
         </div>
       </div>
@@ -784,26 +1249,54 @@ function CompensationForm({
   onSave: (c: LandCompensation) => void;
 }) {
   const parcelId = initial?.parcel_id || parentParcelId || dataset.land_parcel[0]?.id || '';
+  const initialParcel = dataset.land_parcel.find((p) => p.id === parcelId);
+  const initialProject = dataset.Land_projects.find((pr) => pr.id === initialParcel?.project_id);
   const parcelPersons = dataset.Land_person.filter((per) => per.parcel_id === parcelId);
   const [form, setForm] = useState<LandCompensation>(
-    initial || {
-      id: `CMP-${String(Date.now()).slice(-6)}`,
-      parcel_id: parcelId,
-      person_id: parcelPersons[0]?.id || '',
-      compensation_amount: 0,
-      current_status: 'Awarded',
-      status_date: new Date().toISOString().slice(0, 10),
-      voucher_number: '',
-      payment_date: '',
-      notes: '',
-      created_at: new Date().toISOString(),
-      valuation_date: new Date().toISOString().slice(0, 10),
-      land_value: 0,
-      building_value: 0,
-      crop_value: 0,
-      other_approved: 0,
-    }
+    initial
+      ? {
+          ...initial,
+          project_code: initial.project_code || initialParcel?.project_code || initialProject?.project_code || '',
+          project_name: initial.project_name || initialProject?.project_name || '',
+          personal_id: initial.personal_id || parcelPersons[0]?.personal_id || initial.person_id,
+        }
+      : {
+          id: `CMP-${String(Date.now()).slice(-6)}`,
+          project_code: initialParcel?.project_code || initialProject?.project_code || '',
+          project_name: initialProject?.project_name || '',
+          parcel_id: parcelId,
+          personal_id: parcelPersons[0]?.personal_id || parcelPersons[0]?.id || '',
+          person_id: parcelPersons[0]?.id || '',
+          compensation_amount: 0,
+          current_status: 'Awarded',
+          status_date: new Date().toISOString().slice(0, 10),
+          voucher_number: '',
+          payment_date: '',
+          notes: '',
+          created_at: new Date().toISOString(),
+          valuation_date: new Date().toISOString().slice(0, 10),
+          land_value: 0,
+          building_value: 0,
+          crop_value: 0,
+          other_approved: 0,
+        }
   );
+
+  const compStatuses = useMemo(() => {
+    const base = [
+      'Pending Valuation',
+      'Awarded',
+      'SECTION_17_COMPENSATION_DECLARED',
+      'SECTION_17_COMPENSATION_ISSUED',
+      'Partially Paid',
+      'Paid',
+      'Deposited in Court',
+    ];
+    if (form.current_status && !base.includes(form.current_status)) {
+      return [form.current_status, ...base];
+    }
+    return base;
+  }, [form.current_status]);
 
   const autoSum = form.land_value + form.building_value + form.crop_value + form.other_approved;
 
@@ -811,28 +1304,64 @@ function CompensationForm({
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        onSave({ ...form, compensation_amount: form.compensation_amount || autoSum });
+        const selParcel = dataset.land_parcel.find((p) => p.id === form.parcel_id);
+        const selProj = dataset.Land_projects.find((pr) => pr.id === selParcel?.project_id);
+        const selPerson = dataset.Land_person.find((per) => per.id === form.person_id || per.personal_id === form.person_id);
+        onSave({
+          ...form,
+          project_code: form.project_code || selParcel?.project_code || selProj?.project_code || '',
+          project_name: form.project_name || selProj?.project_name || '',
+          personal_id: selPerson?.personal_id || form.personal_id || form.person_id,
+          compensation_amount: form.compensation_amount || autoSum,
+        });
       }}
       className="space-y-3"
     >
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label className={labelCls}>{pickLang(lang, 'බිම් කොටස', 'காணித் துண்டு', 'Parcel')}</label>
-          <select value={form.parcel_id} onChange={(e) => setForm({ ...form, parcel_id: e.target.value })} className={inputCls}>
+          <select
+            value={form.parcel_id}
+            onChange={(e) => {
+              const nextPcl = dataset.land_parcel.find((p) => p.id === e.target.value);
+              const nextProj = dataset.Land_projects.find((pr) => pr.id === nextPcl?.project_id);
+              const firstOwner = dataset.Land_person.find((per) => per.parcel_id === e.target.value);
+              setForm({
+                ...form,
+                parcel_id: e.target.value,
+                project_code: nextPcl?.project_code || nextProj?.project_code || form.project_code,
+                project_name: nextProj?.project_name || form.project_name,
+                person_id: firstOwner?.id || '',
+                personal_id: firstOwner?.personal_id || firstOwner?.id || '',
+              });
+            }}
+            className={inputCls}
+          >
             {dataset.land_parcel.map((pcl) => (
               <option key={pcl.id} value={pcl.id}>
-                {pcl.parcel_number}
+                {pcl.parcel_id || pcl.parcel_number}
               </option>
             ))}
           </select>
         </div>
         <div>
           <label className={labelCls}>{pickLang(lang, 'හිමිකරු', 'உரிமையாளர்', 'Claimant')}</label>
-          <select value={form.person_id} onChange={(e) => setForm({ ...form, person_id: e.target.value })} className={inputCls}>
+          <select
+            value={form.person_id}
+            onChange={(e) => {
+              const per = dataset.Land_person.find((x) => x.id === e.target.value);
+              setForm({
+                ...form,
+                person_id: e.target.value,
+                personal_id: per?.personal_id || e.target.value,
+              });
+            }}
+            className={inputCls}
+          >
             <option value="">— Select —</option>
             {dataset.Land_person.filter((p) => p.parcel_id === form.parcel_id).map((per) => (
               <option key={per.id} value={per.id}>
-                {per.person_name} ({per.nic_number})
+                {per.person_name} ({per.personal_id || per.nic_number})
               </option>
             ))}
           </select>
@@ -909,14 +1438,14 @@ function CompensationForm({
           <label className={labelCls}>{pickLang(lang, 'තත්ත්වය', 'நிலை', 'Status')}</label>
           <select
             value={form.current_status}
-            onChange={(e) => setForm({ ...form, current_status: e.target.value as LandCompensation['current_status'] })}
+            onChange={(e) => setForm({ ...form, current_status: e.target.value })}
             className={inputCls}
           >
-            <option value="Pending Valuation">Pending Valuation</option>
-            <option value="Awarded">Awarded</option>
-            <option value="Partially Paid">Partially Paid</option>
-            <option value="Paid">Paid</option>
-            <option value="Deposited in Court">Deposited in Court</option>
+            {compStatuses.map((st) => (
+              <option key={st} value={st}>
+                {st}
+              </option>
+            ))}
           </select>
         </div>
         <div>
@@ -925,10 +1454,14 @@ function CompensationForm({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
           <label className={labelCls}>{pickLang(lang, 'තක්සේරු දිනය', 'மதிப்பீட்டுத் திகதி', 'Valuation Date')}</label>
           <input type="date" value={form.valuation_date} onChange={(e) => setForm({ ...form, valuation_date: e.target.value })} className={inputCls} />
+        </div>
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'ගෙවූ දිනය', 'கொடுப்பனவுத் திகதி', 'Payment Date')}</label>
+          <input type="date" value={form.payment_date} onChange={(e) => setForm({ ...form, payment_date: e.target.value })} className={inputCls} />
         </div>
         <div>
           <label className={labelCls}>{pickLang(lang, 'සටහන්', 'குறிப்புகள்', 'Notes')}</label>
@@ -966,26 +1499,61 @@ function InterestForm({
   onSave: (i: LandInterest) => void;
 }) {
   const parcelId = initial?.parcel_id || parentParcelId || dataset.land_parcel[0]?.id || '';
+  const initialParcel = dataset.land_parcel.find((p) => p.id === parcelId);
+  const initialProject = dataset.Land_projects.find((pr) => pr.id === initialParcel?.project_id);
   const parcelComp = dataset.land_compensation.find((c) => c.parcel_id === parcelId);
+  const firstOwner = dataset.Land_person.find((p) => p.parcel_id === parcelId);
   const [principalLkr, setPrincipalLkr] = useState<number>(parcelComp?.compensation_amount || 1000000);
 
   const [form, setForm] = useState<LandInterest>(
-    initial || {
-      id: `INT-${String(Date.now()).slice(-6)}`,
-      parcel_id: parcelId,
-      person_id: dataset.Land_person.find((p) => p.parcel_id === parcelId)?.id || '',
-      interest_period_from: '2025-01-01',
-      interest_period_to: new Date().toISOString().slice(0, 10),
-      interest_rate: 7,
-      interest_amount: 0,
-      current_status: 'Calculated',
-      status_date: new Date().toISOString().slice(0, 10),
-      voucher_number: '',
-      payment_date: '',
-      notes: '',
-      created_at: new Date().toISOString(),
-    }
+    initial
+      ? {
+          ...initial,
+          project_code: initial.project_code || initialParcel?.project_code || initialProject?.project_code || '',
+          project_name: initial.project_name || initialProject?.project_name || '',
+          personal_id: initial.personal_id || firstOwner?.personal_id || initial.person_id,
+          compensation_amount: initial.compensation_amount ?? initial.interest_amount,
+        }
+      : {
+          id: `INT-${String(Date.now()).slice(-6)}`,
+          project_code: initialParcel?.project_code || initialProject?.project_code || '',
+          project_name: initialProject?.project_name || '',
+          parcel_id: parcelId,
+          personal_id: firstOwner?.personal_id || firstOwner?.id || '',
+          person_id: firstOwner?.id || '',
+          compensation_amount: 0,
+          interest_period_from: '2025-01-01',
+          interest_period_to: new Date().toISOString().slice(0, 10),
+          interest_rate: 7,
+          interest_amount: 0,
+          current_status: 'Calculated',
+          status_date: new Date().toISOString().slice(0, 10),
+          voucher_number: '',
+          payment_date: '',
+          notes: '',
+          created_at: new Date().toISOString(),
+          valuation_date: new Date().toISOString().slice(0, 10),
+          land_value: 0,
+          building_value: 0,
+          crop_value: 0,
+          other_approved: 0,
+        }
   );
+
+  const interestStatuses = useMemo(() => {
+    const base = [
+      'Pending',
+      'Calculated',
+      'Approved',
+      'Paid',
+      'SECTION_17_COMPENSATION_DECLARED',
+      'SECTION_17_COMPENSATION_ISSUED',
+    ];
+    if (form.current_status && !base.includes(form.current_status)) {
+      return [form.current_status, ...base];
+    }
+    return base;
+  }, [form.current_status]);
 
   const handleAutoComputeInterest = () => {
     const fromMs = Date.parse(form.interest_period_from);
@@ -996,6 +1564,7 @@ function InterestForm({
     setForm((prev) => ({
       ...prev,
       interest_amount: computed,
+      compensation_amount: computed,
       notes: `Auto-computed (${days} days @ ${form.interest_rate}% p.a. on LKR ${principalLkr.toLocaleString()})`,
     }));
   };
@@ -1004,23 +1573,70 @@ function InterestForm({
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        onSave(form);
+        const selParcel = dataset.land_parcel.find((p) => p.id === form.parcel_id);
+        const selProj = dataset.Land_projects.find((pr) => pr.id === selParcel?.project_id);
+        const selPerson = dataset.Land_person.find((per) => per.id === form.person_id || per.personal_id === form.person_id);
+        onSave({
+          ...form,
+          project_code: form.project_code || selParcel?.project_code || selProj?.project_code || '',
+          project_name: form.project_name || selProj?.project_name || '',
+          personal_id: selPerson?.personal_id || form.personal_id || form.person_id,
+          compensation_amount: form.interest_amount,
+        });
       }}
       className="space-y-3"
     >
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
           <label className={labelCls}>{pickLang(lang, 'බිම් කොටස', 'காணித் துண்டு', 'Parcel')}</label>
-          <select value={form.parcel_id} onChange={(e) => setForm({ ...form, parcel_id: e.target.value })} className={inputCls}>
+          <select
+            value={form.parcel_id}
+            onChange={(e) => {
+              const nextPcl = dataset.land_parcel.find((p) => p.id === e.target.value);
+              const nextProj = dataset.Land_projects.find((pr) => pr.id === nextPcl?.project_id);
+              const nextOwner = dataset.Land_person.find((per) => per.parcel_id === e.target.value);
+              setForm({
+                ...form,
+                parcel_id: e.target.value,
+                project_code: nextPcl?.project_code || nextProj?.project_code || form.project_code,
+                project_name: nextProj?.project_name || form.project_name,
+                person_id: nextOwner?.id || '',
+                personal_id: nextOwner?.personal_id || nextOwner?.id || '',
+              });
+            }}
+            className={inputCls}
+          >
             {dataset.land_parcel.map((pcl) => (
               <option key={pcl.id} value={pcl.id}>
-                {pcl.parcel_number}
+                {pcl.parcel_id || pcl.parcel_number}
               </option>
             ))}
           </select>
         </div>
         <div>
-          <label className={labelCls}>{pickLang(lang, 'මූලික වන්දි මුදල (ගණනය සඳහා)', 'அடிப்படை நட்டஈடு (கணக்கீட்டிற்கு)', 'Principal Award (for Calculator)')}</label>
+          <label className={labelCls}>{pickLang(lang, 'හිමිකරු', 'உரிமையாளர்', 'Claimant')}</label>
+          <select
+            value={form.person_id}
+            onChange={(e) => {
+              const per = dataset.Land_person.find((x) => x.id === e.target.value);
+              setForm({
+                ...form,
+                person_id: e.target.value,
+                personal_id: per?.personal_id || e.target.value,
+              });
+            }}
+            className={inputCls}
+          >
+            <option value="">— Select —</option>
+            {dataset.Land_person.filter((p) => p.parcel_id === form.parcel_id).map((per) => (
+              <option key={per.id} value={per.id}>
+                {per.person_name} ({per.personal_id || per.nic_number})
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'මූලික වන්දි මුදල (ගණනය සඳහා)', 'அடிப்படை நட்டஈடு (கணக்கீட்டிற்கு)', 'Principal Award (Calculator)')}</label>
           <input
             type="number"
             value={principalLkr}
@@ -1032,12 +1648,11 @@ function InterestForm({
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
-          <label className={labelCls}>{pickLang(lang, 'සිට (දිනය)', 'தொடக்கம்', 'Period From')}</label>
+          <label className={labelCls}>{pickLang(lang, 'සිට / තක්සේරු දිනය', 'தொடக்கம்', 'Period From / Valuation Date')}</label>
           <input
             type="date"
-            required
             value={form.interest_period_from}
-            onChange={(e) => setForm({ ...form, interest_period_from: e.target.value })}
+            onChange={(e) => setForm({ ...form, interest_period_from: e.target.value, valuation_date: e.target.value })}
             className={inputCls}
           />
         </div>
@@ -1045,7 +1660,6 @@ function InterestForm({
           <label className={labelCls}>{pickLang(lang, 'දක්වා (දිනය)', 'முடிவு', 'Period To')}</label>
           <input
             type="date"
-            required
             value={form.interest_period_to}
             onChange={(e) => setForm({ ...form, interest_period_to: e.target.value })}
             className={inputCls}
@@ -1084,12 +1698,15 @@ function InterestForm({
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
-          <label className={labelCls}>{pickLang(lang, 'පොලී මුදල (LKR)', 'வட்டித் தொகை (LKR)', 'Interest Amount (LKR)')}</label>
+          <label className={labelCls}>{pickLang(lang, 'පොලී / වන්දි මුදල (LKR)', 'வட்டித் தொகை (LKR)', 'Interest / Amount (LKR)')}</label>
           <input
             type="number"
             required
             value={form.interest_amount}
-            onChange={(e) => setForm({ ...form, interest_amount: Number(e.target.value || 0) })}
+            onChange={(e) => {
+              const v = Number(e.target.value || 0);
+              setForm({ ...form, interest_amount: v, compensation_amount: v });
+            }}
             className={`${inputCls} font-mono font-bold`}
           />
         </div>
@@ -1097,18 +1714,30 @@ function InterestForm({
           <label className={labelCls}>{pickLang(lang, 'තත්ත්වය', 'நிலை', 'Status')}</label>
           <select
             value={form.current_status}
-            onChange={(e) => setForm({ ...form, current_status: e.target.value as LandInterest['current_status'] })}
+            onChange={(e) => setForm({ ...form, current_status: e.target.value })}
             className={inputCls}
           >
-            <option value="Pending">Pending</option>
-            <option value="Calculated">Calculated</option>
-            <option value="Approved">Approved</option>
-            <option value="Paid">Paid</option>
+            {interestStatuses.map((st) => (
+              <option key={st} value={st}>
+                {st}
+              </option>
+            ))}
           </select>
         </div>
         <div>
           <label className={labelCls}>{pickLang(lang, 'වවුචර් අංකය', 'வவுச்சர் எண்', 'Voucher Number')}</label>
           <input value={form.voucher_number} onChange={(e) => setForm({ ...form, voucher_number: e.target.value })} className={`${inputCls} font-mono`} />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'ගෙවූ දිනය', 'கொடுப்பனவுத் திகதி', 'Payment Date')}</label>
+          <input type="date" value={form.payment_date} onChange={(e) => setForm({ ...form, payment_date: e.target.value })} className={inputCls} />
+        </div>
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'සටහන් (Notes)', 'குறிப்புகள்', 'Notes')}</label>
+          <input value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className={inputCls} />
         </div>
       </div>
 
@@ -1464,6 +2093,7 @@ export function AllRegistersWorkbench({
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-violet-200/70 text-violet-700 dark:border-violet-800 dark:text-violet-300">
+                <th className="px-3 py-2 font-semibold">ID</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'නම', 'பெயர்', 'Name')}</th>
                 <th className="px-3 py-2 font-semibold">NIC</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'බිම් කොටස', 'காணி', 'Parcel')}</th>
@@ -1477,9 +2107,10 @@ export function AllRegistersWorkbench({
                 const pcl = dataset.land_parcel.find((p) => p.id === per.parcel_id);
                 return (
                   <tr key={per.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
+                    <td className="px-3 py-2.5 font-mono text-[11px] text-violet-700 dark:text-amber-200">{per.personal_id || per.id}</td>
                     <td className="px-3 py-2.5 font-semibold text-violet-950 dark:text-white">{per.person_name}</td>
                     <td className="px-3 py-2.5 font-mono text-violet-800 dark:text-amber-300">{per.nic_number}</td>
-                    <td className="px-3 py-2.5 font-mono text-violet-700 dark:text-violet-200">{pcl?.parcel_number || per.parcel_id}</td>
+                    <td className="px-3 py-2.5 font-mono text-violet-700 dark:text-violet-200">{pcl?.parcel_id || pcl?.parcel_number || per.parcel_id}</td>
                     <td className="px-3 py-2.5 text-violet-800 dark:text-violet-200">
                       {per.ownership_type} · {per.ownership_share}
                     </td>
@@ -1514,6 +2145,7 @@ export function AllRegistersWorkbench({
             <thead>
               <tr className="border-b border-violet-200/70 text-violet-700 dark:border-violet-800 dark:text-violet-300">
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'බිම් කොටස', 'காணி', 'Parcel')}</th>
+                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'හිමිකරු ID', 'உரிமையாளர்', 'Person')}</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'ඉඩම් වටිනාකම', 'காணி', 'Land (LKR)')}</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'ගොඩනැගිලි/බෝග', 'கட்டிடம்/பயிர்', 'Bldg + Crop')}</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'මුළු වන්දිය', 'மொத்த நட்டஈடு', 'Total (LKR)')}</th>
@@ -1527,7 +2159,8 @@ export function AllRegistersWorkbench({
                 const pcl = dataset.land_parcel.find((p) => p.id === c.parcel_id);
                 return (
                   <tr key={c.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
-                    <td className="px-3 py-2.5 font-mono font-semibold text-violet-950 dark:text-white">{pcl?.parcel_number || c.parcel_id}</td>
+                    <td className="px-3 py-2.5 font-mono font-semibold text-violet-950 dark:text-white">{pcl?.parcel_id || pcl?.parcel_number || c.parcel_id}</td>
+                    <td className="px-3 py-2.5 font-mono text-[11px] text-violet-700 dark:text-violet-300">{c.personal_id || c.person_id || '—'}</td>
                     <td className="px-3 py-2.5 font-mono tabular-nums text-violet-800 dark:text-violet-200">{c.land_value.toLocaleString()}</td>
                     <td className="px-3 py-2.5 font-mono tabular-nums text-violet-700 dark:text-violet-300">{(c.building_value + c.crop_value).toLocaleString()}</td>
                     <td className="px-3 py-2.5 font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
@@ -1565,9 +2198,9 @@ export function AllRegistersWorkbench({
             <thead>
               <tr className="border-b border-violet-200/70 text-violet-700 dark:border-violet-800 dark:text-violet-300">
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'බිම් කොටස', 'காணி', 'Parcel')}</th>
-                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'කාල සීමාව', 'காலம்', 'Period')}</th>
-                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'අනුපාතය', 'வீதம்', 'Rate')}</th>
-                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'පොලී මුදල (LKR)', 'வட்டி (LKR)', 'Interest (LKR)')}</th>
+                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'හිමිකරු ID', 'உரிமையாளர்', 'Person')}</th>
+                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'දිනය / කාල සීමාව', 'திகதி / காலம்', 'Period / Valuation')}</th>
+                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'පොලී / මුදල (LKR)', 'தொகை (LKR)', 'Amount (LKR)')}</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'තත්ත්වය', 'நிலை', 'Status')}</th>
                 {canMutate && <th className="px-3 py-2 text-right font-semibold">{pickLang(lang, 'ක්‍රියා', 'செயல்', 'Actions')}</th>}
               </tr>
@@ -1575,15 +2208,16 @@ export function AllRegistersWorkbench({
             <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
               {dataset.land_interest.map((intr) => {
                 const pcl = dataset.land_parcel.find((p) => p.id === intr.parcel_id);
+                const amt = intr.interest_amount || intr.compensation_amount || 0;
                 return (
                   <tr key={intr.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
-                    <td className="px-3 py-2.5 font-mono font-semibold text-violet-950 dark:text-white">{pcl?.parcel_number || intr.parcel_id}</td>
+                    <td className="px-3 py-2.5 font-mono font-semibold text-violet-950 dark:text-white">{pcl?.parcel_id || pcl?.parcel_number || intr.parcel_id}</td>
+                    <td className="px-3 py-2.5 font-mono text-[11px] text-violet-700 dark:text-violet-300">{intr.personal_id || intr.person_id || '—'}</td>
                     <td className="px-3 py-2.5 font-mono tabular-nums text-violet-700 dark:text-violet-200">
-                      {intr.interest_period_from} → {intr.interest_period_to}
+                      {intr.interest_period_from || intr.valuation_date || '—'} → {intr.interest_period_to || intr.status_date || '—'}
                     </td>
-                    <td className="px-3 py-2.5 font-mono tabular-nums text-violet-800 dark:text-amber-300">{intr.interest_rate}%</td>
                     <td className="px-3 py-2.5 font-mono font-bold tabular-nums text-violet-950 dark:text-white">
-                      {intr.interest_amount.toLocaleString()}
+                      {amt.toLocaleString()}
                     </td>
                     <td className="px-3 py-2.5 text-violet-800 dark:text-violet-200">{intr.current_status}</td>
                     {canMutate && (

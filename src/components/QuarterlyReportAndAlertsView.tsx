@@ -53,8 +53,9 @@ export function QuarterlyReportAndAlertsView({
       const project = dataset.Land_projects.find((pr) => pr.id === alr.project_id);
       const stage = ACQUISITION_STAGES.find((s) => s.code === alr.latest_status);
       const nextStage = ACQUISITION_STAGES.find((s) => s.code === alr.next_status);
-      const subDef = resolveSubStatusDef(alr.sub_status || parcel?.sub_status, alr.latest_status);
-      const poduStatus = alr.podu_status || (parcel ? resolveParcelPoduStatus(parcel) : subDef?.poduStatus || '2');
+      const customStatuses = dataset.custom_statuses || [];
+      const subDef = resolveSubStatusDef(alr.sub_status || parcel?.sub_status, alr.latest_status, customStatuses);
+      const poduStatus = alr.podu_status || (parcel ? resolveParcelPoduStatus(parcel, customStatuses) : subDef?.poduStatus || '2');
       const subStatusText = alr.sub_status || parcel?.sub_status || subDef?.subStatusSi || '';
       const periodLabel = alr.period_label || parcel?.period_label || subDef?.periodLabelSi || `${alr.allowed_days}d`;
       const statusNote = alr.status_note || subDef?.optionalNote || '';
@@ -101,8 +102,9 @@ export function QuarterlyReportAndAlertsView({
 
       const incompleteYears: number[] = [];
 
+      const customStatuses = dataset.custom_statuses || [];
       for (const pcl of projParcels) {
-        const podu = resolveParcelPoduStatus(pcl);
+        const podu = resolveParcelPoduStatus(pcl, customStatuses);
         const col = resolveMatrixPoduColumn(podu);
         counts[col] = (counts[col] || 0) + 1;
 
@@ -137,7 +139,7 @@ export function QuarterlyReportAndAlertsView({
         rowTotal,
       };
     });
-  }, [dataset.Land_projects, dataset.land_parcel, quarterCutoff]);
+  }, [dataset.Land_projects, dataset.land_parcel, dataset.custom_statuses, quarterCutoff]);
 
   const matrixFooterTotals = useMemo(() => {
     const colSums: Record<string, number> = {};

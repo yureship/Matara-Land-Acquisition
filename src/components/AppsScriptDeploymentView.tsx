@@ -20,11 +20,11 @@ const CONFIG = {
 };
 
 const SCHEMA_HEADERS = {
-  Land_projects: ['id','project_name','project_type','location','start_date','status','created_at','project_description','divisional_secretariat','gn_division','gazette_number','remarks','requesting_institution','ministry_reference_number','applicant_institution_ref','acquisition_ref','project_code'],
-  land_parcel: ['id','parcel_number','project_id','lotNo','block','surveyPlan','village','GnDivision','land_extent','location','acquisition_reference','current_status','status_date','created_at','gazette_reference_no','preliminary_plan_no','sub_status','podu_status','allowed_days','period_label'],
-  Land_person: ['id','parcel_id','person_name','nic_number','address','contact_number','current_status','status_date','created_at','ownership_type','ownership_share'],
-  land_compensation: ['id','parcel_id','person_id','compensation_amount','current_status','status_date','voucher_number','payment_date','notes','created_at','valuation_date','land_value','building_value','crop_value','other_approved'],
-  land_interest: ['id','parcel_id','person_id','interest_period_from','interest_period_to','interest_rate','interest_amount','current_status','status_date','voucher_number','payment_date','notes','created_at'],
+  'land-projects': ['project_code','project_name','project_type','location','start_date','status','created_at','project_description','divisional_secretariat','gn_division','gazette_number','remarks','requesting_institution','ministry_reference_number','applicant_institution_ref','acquisition_ref'],
+  land_parcel: ['parcel_id','parcel_number','project_code','lotNo','block','surveyPlan','village','Gn Division','land_extent','location','acquisition_reference','current_status','status_date','created_at','gazette_reference_no','preliminary_plan_no','podu_status','allowed_days','period_label'],
+  land_person: ['project_code','project_name','parcel_id','personal_id','person_name','nic_number','address','contact_number','current_status','status_date','created_at','ownership_type','ownership_share'],
+  land_compensation: ['project_code','project_name','parcel_id','personal_id','person_id','compensation_amount','current_status','status_date','voucher_number','payment_date','notes','created_at','valuation_date','land_value','building_value','crop_value','other_approved'],
+  'land-interest': ['project_code','project_name','parcel_id','personal_id','person_id','compensation_amount','current_status','status_date','voucher_number','payment_date','notes','created_at','valuation_date','land_value','building_value','crop_value','other_approved'],
   land_payments: ['id','payment_reference','parcel_id','person_id','payment_type','payment_date','amount','payment_method','bank_reference','receipt_number','voucher_number','entered_by','status','notes','created_at'],
   Users: ['id','username','password_hash','full_name','role','nic_number','is_active','ds_approved','approval_ref','linked_parcel_ids','created_at','updated_at'],
   notifications: ['id','notification_type','record_id','status_id','status_occurrence_id','is_dismissed','dismissed_by','dismissed_at','created_at','updated_at'],
@@ -36,6 +36,32 @@ const SCHEMA_HEADERS = {
   audit_log: ['id','user_id','username','action','module','record_id','previous_value','new_value','created_at'],
   Access_Requests: ['id','nic_number','full_name','parcel_number','contact_number','request_note','status','reviewed_by','created_at']
 };
+
+function normName_(s) {
+  return String(s || '').trim().toLowerCase().replace(/[-\\s]+/g, '_');
+}
+
+function findSheetFlexible_(ss, requestedName) {
+  var direct = ss.getSheetByName(requestedName);
+  if (direct) return direct;
+  var target = normName_(requestedName);
+  var all = ss.getSheets();
+  for (var i = 0; i < all.length; i++) {
+    if (normName_(all[i].getName()) === target) return all[i];
+  }
+  return null;
+}
+
+function resolveObjVal_(obj, header) {
+  if (!obj) return undefined;
+  if (obj[header] !== undefined) return obj[header];
+  var nh = normName_(header);
+  var keys = Object.keys(obj);
+  for (var i = 0; i < keys.length; i++) {
+    if (normName_(keys[i]) === nh) return obj[keys[i]];
+  }
+  return undefined;
+}
 
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || 'health';
@@ -61,11 +87,9 @@ function doPost(e) {
     if (action === 'submitAccessRequest') return jsonResponse(handleSubmitAccessRequest_(body));
     if (action === 'listAccessRequests') return jsonResponse(handleListAccessRequests_());
     if (action === 'updateAccessRequest') return jsonResponse(handleUpdateAccessRequest_(body.requestId, body.status, body.reviewed_by));
-    if (action === 'setupCleanHeaders') return jsonResponse(setupCleanHeaders_(Boolean(body.clearExisting)));
-    if (action === 'batchAppend') return jsonResponse(batchAppendTables_(body.tables || {}));
     if (action === 'appendRecord') return jsonResponse(appendNonDestructive_(body.sheetName, body.rowObject));
-    if (action === 'updateRecord') return jsonResponse(updateRowById_(body.sheetName, body.recordId, body.rowObject));
-    if (action === 'deleteRecord') return jsonResponse(deleteRowById_(body.sheetName, body.recordId));
+    if (action === 'updateRecord') return jsonResponse(updateRowById_(body.sheetName, body.recordId, body.rowObject, body.sheetRow));
+    if (action === 'deleteRecord') return jsonResponse(deleteRowById_(body.sheetName, body.recordId, body.sheetRow));
     if (action === 'uploadMedia') return jsonResponse(uploadMediaToFolder_(body));
     return jsonResponse({ error: 'Unknown POST action' }, 400);
   } catch (err) {
@@ -73,127 +97,107 @@ function doPost(e) {
   }
 }
 
-function setupCleanHeaders_(clearExisting) {
-  const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
-  const initialized = [];
-  Object.keys(SCHEMA_HEADERS).forEach(function(tabName) {
-    var sheet = ss.getSheetByName(tabName);
-    if (!sheet) {
-      sheet = ss.insertSheet(tabName);
-    }
-    var headers = SCHEMA_HEADERS[tabName];
-    if (clearExisting && tabName !== 'Users') {
-      sheet.clearContents();
-    }
-    if (sheet.getLastRow() === 0) {
-      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-      sheet.setFrozenRows(1);
-    }
-    initialized.push(tabName);
-  });
-  return { ok: true, initialized: initialized };
-}
-
-function batchAppendTables_(tables) {
-  const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
-  const summary = {};
-  Object.keys(tables).forEach(function(tabName) {
-    var records = tables[tabName];
-    if (!Array.isArray(records) || records.length === 0) return;
-    var sheet = ss.getSheetByName(tabName);
-    if (!sheet) {
-      sheet = ss.insertSheet(tabName);
-    }
-    var headers = sheet.getLastRow() > 0
-      ? sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0]
-      : (SCHEMA_HEADERS[tabName] || Object.keys(records[0]));
-    if (sheet.getLastRow() === 0) {
-      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-      sheet.setFrozenRows(1);
-    }
-    var rows = records.map(function(obj) {
-      return headers.map(function(h) { return obj[h] !== undefined ? obj[h] : ''; });
-    });
-    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, headers.length).setValues(rows);
-    summary[tabName] = rows.length;
-  });
-  return { ok: true, appended: summary };
-}
-
 function readAllSheetsNonDestructive_() {
   const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
   const tabNames = [
-    'Land_projects', 'land_parcel', 'Land_person', 'land_compensation',
-    'land_interest', 'land_payments', 'notifications', 'status_workflow_alerts',
+    'land-projects', 'land_parcel', 'land_person', 'land_compensation',
+    'land-interest', 'land_payments', 'notifications', 'status_workflow_alerts',
     'land_status_history', 'land_parcel_person_stages',
     'land_interest_status_history', 'Parcels_persons_deadlines', 'audit_log'
   ];
   const result = {};
   tabNames.forEach(function(name) {
-    const sheet = ss.getSheetByName(name);
+    const sheet = findSheetFlexible_(ss, name);
     if (!sheet) { result[name] = []; return; }
     const values = sheet.getDataRange().getValues();
     if (values.length < 2) { result[name] = []; return; }
     const headers = values[0];
-    result[name] = values.slice(1).map(function(row) {
-      const obj = {};
+    const rowsOut = [];
+    for (var r = 1; r < values.length; r++) {
+      const row = values[r];
+      const hasData = row.some(function(cell) { return String(cell || '').trim() !== ''; });
+      if (!hasData) continue;
+      const obj = { __sheetRow: r + 1 };
       headers.forEach(function(h, idx) { obj[h] = row[idx]; });
-      return obj;
-    });
+      rowsOut.push(obj);
+    }
+    result[name] = rowsOut;
   });
   return result;
 }
 
 function appendNonDestructive_(sheetName, rowObject) {
   const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
-  var sheet = ss.getSheetByName(sheetName);
+  var sheet = findSheetFlexible_(ss, sheetName);
   if (!sheet) {
-    if (!SCHEMA_HEADERS[sheetName]) throw new Error('Sheet not found: ' + sheetName);
+    const fallbackHeaders = SCHEMA_HEADERS[sheetName];
+    if (!fallbackHeaders) throw new Error('Sheet not found: ' + sheetName);
     sheet = ss.insertSheet(sheetName);
-    sheet.getRange(1, 1, 1, SCHEMA_HEADERS[sheetName].length).setValues([SCHEMA_HEADERS[sheetName]]);
+    sheet.getRange(1, 1, 1, fallbackHeaders.length).setValues([fallbackHeaders]);
     sheet.setFrozenRows(1);
   }
   const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-  const row = headers.map(function(h) { return rowObject[h] !== undefined ? rowObject[h] : ''; });
+  const row = headers.map(function(h) {
+    const v = resolveObjVal_(rowObject, h);
+    return v !== undefined ? v : '';
+  });
   sheet.appendRow(row);
-  return { ok: true, appendedTo: sheetName };
+  return { ok: true, appendedTo: sheet.getName(), rowNumber: sheet.getLastRow() };
 }
 
-function updateRowById_(sheetName, recordId, rowObject) {
+function findMatchingRowIndex_(data, headers, recordId, rowObject, sheetRow) {
+  if (sheetRow && sheetRow >= 2 && sheetRow <= data.length) {
+    return sheetRow - 1;
+  }
+  const keyPriority = ['id', 'personal_id', 'person_id', 'parcel_id', 'project_code'];
+  for (var k = 0; k < keyPriority.length; k++) {
+    var keyName = keyPriority[k];
+    var colIdx = -1;
+    for (var h = 0; h < headers.length; h++) {
+      if (normName_(headers[h]) === normName_(keyName)) { colIdx = h; break; }
+    }
+    if (colIdx === -1) continue;
+    var targetVal = recordId || resolveObjVal_(rowObject, keyName);
+    if (!targetVal) continue;
+    for (var r = 1; r < data.length; r++) {
+      if (String(data[r][colIdx]).trim() === String(targetVal).trim()) {
+        return r;
+      }
+    }
+  }
+  return -1;
+}
+
+function updateRowById_(sheetName, recordId, rowObject, sheetRow) {
   const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
-  const sheet = ss.getSheetByName(sheetName);
+  const sheet = findSheetFlexible_(ss, sheetName);
   if (!sheet) throw new Error('Sheet not found: ' + sheetName);
   const data = sheet.getDataRange().getValues();
   const headers = data[0];
-  const idIdx = headers.indexOf('id');
-  if (idIdx === -1) throw new Error('id column missing');
-  for (var r = 1; r < data.length; r++) {
-    if (String(data[r][idIdx]) === String(recordId)) {
-      const nextRow = headers.map(function(h, c) {
-        return rowObject[h] !== undefined ? rowObject[h] : data[r][c];
-      });
-      sheet.getRange(r + 1, 1, 1, headers.length).setValues([nextRow]);
-      return { ok: true, updatedId: recordId };
-    }
+  const matchIdx = findMatchingRowIndex_(data, headers, recordId, rowObject, sheetRow);
+  if (matchIdx === -1) {
+    return appendNonDestructive_(sheetName, rowObject);
   }
-  return { ok: false, error: 'Record not found' };
+  const nextRow = headers.map(function(h, c) {
+    const v = resolveObjVal_(rowObject, h);
+    return v !== undefined ? v : data[matchIdx][c];
+  });
+  sheet.getRange(matchIdx + 1, 1, 1, headers.length).setValues([nextRow]);
+  return { ok: true, updatedId: recordId || (matchIdx + 1) };
 }
 
-function deleteRowById_(sheetName, recordId) {
+function deleteRowById_(sheetName, recordId, sheetRow) {
   const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
-  const sheet = ss.getSheetByName(sheetName);
+  const sheet = findSheetFlexible_(ss, sheetName);
   if (!sheet) throw new Error('Sheet not found: ' + sheetName);
   const data = sheet.getDataRange().getValues();
   const headers = data[0];
-  const idIdx = headers.indexOf('id');
-  if (idIdx === -1) throw new Error('id column missing');
-  for (var r = data.length - 1; r >= 1; r--) {
-    if (String(data[r][idIdx]) === String(recordId)) {
-      sheet.deleteRow(r + 1);
-      return { ok: true, deletedId: recordId };
-    }
+  const matchIdx = findMatchingRowIndex_(data, headers, recordId, {}, sheetRow);
+  if (matchIdx === -1) {
+    return { ok: false, error: 'Record not found' };
   }
-  return { ok: false, error: 'Record not found' };
+  sheet.deleteRow(matchIdx + 1);
+  return { ok: true, deletedId: recordId || (matchIdx + 1) };
 }
 
 function ensureFolder_(name, parent) {

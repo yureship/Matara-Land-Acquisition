@@ -256,8 +256,8 @@ function objectsToSheet<T extends object>(name: string, items: T[], columns: (ke
 
 export function buildFullDatasetWorkbook(dataset: LandAcquisitionDataset): Blob {
   const sheets: SheetInput[] = [
-    objectsToSheet('Land_projects', dataset.Land_projects, [
-      'id',
+    objectsToSheet('land-projects', dataset.Land_projects, [
+      'project_code',
       'project_name',
       'project_type',
       'location',
@@ -269,16 +269,16 @@ export function buildFullDatasetWorkbook(dataset: LandAcquisitionDataset): Blob 
       'gn_division',
       'gazette_number',
       'remarks',
+      'total_land_extent',
       'requesting_institution',
       'ministry_reference_number',
       'applicant_institution_ref',
       'acquisition_ref',
-      'project_code',
     ]),
     objectsToSheet('land_parcel', dataset.land_parcel, [
-      'id',
+      'parcel_id',
       'parcel_number',
-      'project_id',
+      'project_code',
       'lotNo',
       'block',
       'surveyPlan',
@@ -292,14 +292,15 @@ export function buildFullDatasetWorkbook(dataset: LandAcquisitionDataset): Blob 
       'created_at',
       'gazette_reference_no',
       'preliminary_plan_no',
-      'sub_status',
       'podu_status',
       'allowed_days',
       'period_label',
     ]),
-    objectsToSheet('Land_person', dataset.Land_person, [
-      'id',
+    objectsToSheet('land_person', dataset.Land_person, [
+      'project_code',
+      'project_name',
       'parcel_id',
+      'personal_id',
       'person_name',
       'nic_number',
       'address',
@@ -311,8 +312,10 @@ export function buildFullDatasetWorkbook(dataset: LandAcquisitionDataset): Blob 
       'ownership_share',
     ]),
     objectsToSheet('land_compensation', dataset.land_compensation, [
-      'id',
+      'project_code',
+      'project_name',
       'parcel_id',
+      'personal_id',
       'person_id',
       'compensation_amount',
       'current_status',
@@ -327,13 +330,13 @@ export function buildFullDatasetWorkbook(dataset: LandAcquisitionDataset): Blob 
       'crop_value',
       'other_approved',
     ]),
-    objectsToSheet('land_interest', dataset.land_interest, [
-      'id',
+    objectsToSheet('land-interest', dataset.land_interest, [
+      'project_code',
+      'project_name',
       'parcel_id',
+      'personal_id',
       'person_id',
-      'interest_period_from',
-      'interest_period_to',
-      'interest_rate',
+      'compensation_amount',
       'interest_amount',
       'current_status',
       'status_date',
@@ -341,6 +344,11 @@ export function buildFullDatasetWorkbook(dataset: LandAcquisitionDataset): Blob 
       'payment_date',
       'notes',
       'created_at',
+      'valuation_date',
+      'land_value',
+      'building_value',
+      'crop_value',
+      'other_approved',
     ]),
     objectsToSheet('land_payments', dataset.land_payments, [
       'id',

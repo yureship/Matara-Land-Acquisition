@@ -332,15 +332,19 @@ export interface LandProject {
   applicant_institution_ref: string;
   acquisition_ref: string;
   project_code: string;
-  // Non-destructive app tracking metadata (stored in extension sheet if synced)
+  total_land_extent?: string;
+  // Non-destructive app tracking metadata
+  sheet_row?: number;
   data_entry_completed?: boolean;
   data_entry_verified_date?: string;
 }
 
 export interface LandParcel {
   id: string;
+  parcel_id?: string;
   parcel_number: string;
   project_id: string;
+  project_code?: string;
   lotNo: string;
   block: string;
   surveyPlan: string;
@@ -358,10 +362,16 @@ export interface LandParcel {
   podu_status?: string;
   allowed_days?: number;
   period_label?: string;
+  sheet_raw_status?: string;
+  sheet_row?: number;
 }
 
 export interface LandPerson {
   id: string;
+  personal_id?: string;
+  person_id?: string;
+  project_code?: string;
+  project_name?: string;
   parcel_id: string;
   person_name: string;
   nic_number: string;
@@ -370,16 +380,20 @@ export interface LandPerson {
   current_status: string;
   status_date: string;
   created_at: string;
-  ownership_type: 'Sole Owner' | 'Co-Owner' | 'Heir' | 'Mortgagee' | 'Lessee';
+  ownership_type: string;
   ownership_share: string;
+  sheet_row?: number;
 }
 
 export interface LandCompensation {
   id: string;
+  project_code?: string;
+  project_name?: string;
   parcel_id: string;
+  personal_id?: string;
   person_id: string;
   compensation_amount: number;
-  current_status: 'Pending Valuation' | 'Awarded' | 'Partially Paid' | 'Paid' | 'Deposited in Court';
+  current_status: string;
   status_date: string;
   voucher_number: string;
   payment_date: string;
@@ -390,22 +404,33 @@ export interface LandCompensation {
   building_value: number;
   crop_value: number;
   other_approved: number;
+  sheet_row?: number;
 }
 
 export interface LandInterest {
   id: string;
+  project_code?: string;
+  project_name?: string;
   parcel_id: string;
+  personal_id?: string;
   person_id: string;
+  compensation_amount?: number;
   interest_period_from: string;
   interest_period_to: string;
   interest_rate: number;
   interest_amount: number;
-  current_status: 'Calculated' | 'Approved' | 'Paid' | 'Pending';
+  current_status: string;
   status_date: string;
   voucher_number: string;
   payment_date: string;
   notes: string;
   created_at: string;
+  valuation_date?: string;
+  land_value?: number;
+  building_value?: number;
+  crop_value?: number;
+  other_approved?: number;
+  sheet_row?: number;
 }
 
 export interface LandPayment {
@@ -570,6 +595,8 @@ export interface LandAcquisitionDataset {
   Parcels_persons_deadlines: ParcelPersonDeadline[];
   audit_log: AuditLogEntry[];
   parcel_gis_media: Record<string, ParcelGisMeta>;
+  custom_gn_divisions?: string[];
+  custom_statuses?: BI13StatusOption[];
 }
 
 // ============================================================================
@@ -595,7 +622,8 @@ export type PoduStatusCode =
   | 'වන්දි'
   | 'පොලී'
   | '2 හෝ 6'
-  | '42';
+  | '42'
+  | (string & {});
 
 export const QUARTERLY_PODU_COLUMNS = [
   '2',
@@ -627,7 +655,7 @@ export interface BI13StatusOption {
   subStatusSi: string;
   stageCode: AcquisitionStageCode;
   allowedDays: number;
-  periodLabelSi: 'සති 02' | 'සති 03' | 'මාස 01';
+  periodLabelSi: 'සති 02' | 'සති 03' | 'මාස 01' | (string & {});
   optionalNote?: string;
 }
 
@@ -852,30 +880,33 @@ export function stageToDefaultPodu(stageCode?: AcquisitionStageCode): PoduStatus
 
 export function resolveSubStatusDef(
   subStatusText?: string,
-  fallbackStage?: AcquisitionStageCode
+  fallbackStage?: AcquisitionStageCode,
+  customStatuses: BI13StatusOption[] = []
 ): BI13StatusOption | undefined {
+  const catalog = [...customStatuses, ...BI13_SUB_STATUSES];
   if (subStatusText) {
     const clean = subStatusText.trim();
-    const byId = BI13_SUB_STATUSES.find((s) => s.id === clean);
+    const byId = catalog.find((s) => s.id === clean);
     if (byId) return byId;
-    const exact = BI13_SUB_STATUSES.find((s) => s.subStatusSi === clean);
+    const exact = catalog.find((s) => s.subStatusSi === clean);
     if (exact) return exact;
-    const partial = BI13_SUB_STATUSES.find(
+    const partial = catalog.find(
       (s) => clean.includes(s.subStatusSi) || s.subStatusSi.includes(clean)
     );
     if (partial) return partial;
   }
   if (fallbackStage) {
-    return BI13_SUB_STATUSES.find((s) => s.stageCode === fallbackStage);
+    return catalog.find((s) => s.stageCode === fallbackStage);
   }
   return undefined;
 }
 
 export function resolveParcelPoduStatus(
-  parcel: Pick<LandParcel, 'podu_status' | 'sub_status' | 'current_status'>
+  parcel: Pick<LandParcel, 'podu_status' | 'sub_status' | 'current_status'>,
+  customStatuses: BI13StatusOption[] = []
 ): PoduStatusCode {
   if (parcel.podu_status) {
-    const found = BI13_SUB_STATUSES.find((s) => s.poduStatus === parcel.podu_status);
+    const found = [...customStatuses, ...BI13_SUB_STATUSES].find((s) => s.poduStatus === parcel.podu_status);
     if (found) return found.poduStatus;
     if ((QUARTERLY_PODU_COLUMNS as readonly string[]).includes(parcel.podu_status)) {
       return parcel.podu_status as PoduStatusCode;
@@ -883,9 +914,10 @@ export function resolveParcelPoduStatus(
     if (parcel.podu_status === '2 හෝ 6' || parcel.podu_status === '42') {
       return parcel.podu_status;
     }
+    return parcel.podu_status as PoduStatusCode;
   }
   if (parcel.sub_status) {
-    const def = resolveSubStatusDef(parcel.sub_status, parcel.current_status);
+    const def = resolveSubStatusDef(parcel.sub_status, parcel.current_status, customStatuses);
     if (def) return def.poduStatus;
   }
   return stageToDefaultPodu(parcel.current_status);
@@ -897,6 +929,114 @@ export function resolveMatrixPoduColumn(podu: PoduStatusCode): QuarterlyPoduColu
     return podu as QuarterlyPoduColumn;
   }
   return 'වෙනත්';
+}
+
+export function normalizeStageFromSheetStatus(rawStatus?: string): AcquisitionStageCode {
+  const clean = String(rawStatus || '').trim();
+  if (!clean) return '03_SECTION_2';
+  const exact = ACQUISITION_STAGES.find((s) => s.code === clean);
+  if (exact) return exact.code;
+  const biMatch = resolveSubStatusDef(clean);
+  if (biMatch) return biMatch.stageCode;
+
+  const upper = clean.toUpperCase();
+  if (upper.includes('HANDOVER') || upper.includes('REGISTRATION')) return '17_HANDOVER';
+  if (upper.includes('38A') || upper.includes('PROVISO') || upper.includes('URGENT')) return '16A_SECTION_38A_PROVISO';
+  if (upper.includes('38') || upper.includes('VEST')) return '16_SECTION_38';
+  if (upper.includes('COMPENSATION_ISSUED') || upper.includes('PAID') || upper.includes('PAYMENT')) return '15_COMPENSATION';
+  if (upper.includes('SECTION_17') || upper.includes('DECLARED') || upper.includes('AWARD')) return '14_SECTION_17_AWARD';
+  if (upper.includes('VALUATION')) return '13_VALUATION';
+  if (upper.includes('SECTION_10')) return '12_SECTION_10';
+  if (upper.includes('SECTION_9')) return '11_SECTION_9';
+  if (upper.includes('SECTION_8')) return '10_SECTION_8';
+  if (upper.includes('SECTION_7')) return '09_SECTION_7';
+  if (upper.includes('SECTION_6') || upper.includes('SURVEY')) return '08_SECTION_6_SURVEY';
+  if (upper.includes('SECTION_5')) return '07_SECTION_5';
+  if (upper.includes('OBJECTION')) return '06_OBJECTION_INQUIRY';
+  if (upper.includes('SECTION_4')) return '05_SECTION_4';
+  if (upper.includes('TRACING')) return '04_ADVANCE_TRACING';
+  if (upper.includes('SECTION_2')) return '03_SECTION_2';
+  if (upper.includes('MINISTRY')) return '02_MINISTRY_APPROVAL';
+  return '03_SECTION_2';
+}
+
+export function generateNextParcelId(
+  projectCode: string,
+  existingParcels: LandParcel[],
+  projectId?: string
+): string {
+  const cleanCode = projectCode.trim() || 'MTR-LA';
+  const escapedCode = cleanCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const codePattern = new RegExp(`^${escapedCode}\\/L-(\\d+)$`, 'i');
+  const genericSuffixPattern = /\/L-(\d+)$/i;
+
+  let maxNum = 0;
+  for (const pcl of existingParcels) {
+    const candidates = [pcl.parcel_id, pcl.id, pcl.parcel_number].filter(Boolean) as string[];
+    const belongsToProject =
+      (pcl.project_code && pcl.project_code.trim().toLowerCase() === cleanCode.toLowerCase()) ||
+      (projectId && pcl.project_id === projectId) ||
+      candidates.some((c) => c.trim().toLowerCase().startsWith(`${cleanCode.toLowerCase()}/l-`));
+
+    if (!belongsToProject) continue;
+
+    for (const cand of candidates) {
+      const trimmed = cand.trim();
+      const exactMatch = trimmed.match(codePattern) || trimmed.match(genericSuffixPattern);
+      if (exactMatch) {
+        const n = Number(exactMatch[1]);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    }
+  }
+
+  return `${cleanCode}/L-${maxNum + 1}`;
+}
+
+export function generateNextPersonId(parcelId: string, existingPersons: LandPerson[]): string {
+  const cleanParcel = parcelId.trim();
+  if (!cleanParcel) return `PER-${String(Date.now()).slice(-6)}`;
+  const escapedParcel = cleanParcel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const parcelPattern = new RegExp(`^${escapedParcel}\\/P-(\\d+)$`, 'i');
+  const genericSuffixPattern = /\/P-(\d+)$/i;
+
+  let maxNum = 0;
+  for (const per of existingPersons) {
+    const candidates = [per.personal_id, per.person_id, per.id].filter(Boolean) as string[];
+    const belongsToParcel =
+      (per.parcel_id && per.parcel_id.trim().toLowerCase() === cleanParcel.toLowerCase()) ||
+      candidates.some((c) => c.trim().toLowerCase().startsWith(`${cleanParcel.toLowerCase()}/p-`));
+
+    if (!belongsToParcel) continue;
+
+    for (const cand of candidates) {
+      const trimmed = cand.trim();
+      const exactMatch = trimmed.match(parcelPattern) || trimmed.match(genericSuffixPattern);
+      if (exactMatch) {
+        const n = Number(exactMatch[1]);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    }
+  }
+
+  return `${cleanParcel}/P-${maxNum + 1}`;
+}
+
+export function extractTotalExtentFromRemarks(remarks: string): { cleanRemarks: string; totalExtent: string } {
+  const raw = String(remarks || '');
+  const match = raw.match(/\[(?:Total Extent|මුළු භූමි ප්‍රමාණය)\s*:\s*([^\]]+)\]/i);
+  if (!match) {
+    return { cleanRemarks: raw.trim(), totalExtent: '' };
+  }
+  const cleanRemarks = raw.replace(match[0], '').trim();
+  return { cleanRemarks, totalExtent: match[1].trim() };
+}
+
+export function mergeTotalExtentIntoRemarks(remarks: string, totalExtent: string): string {
+  const { cleanRemarks } = extractTotalExtentFromRemarks(remarks);
+  const ext = String(totalExtent || '').trim();
+  if (!ext) return cleanRemarks;
+  return cleanRemarks ? `[මුළු භූමි ප්‍රමාණය: ${ext}] ${cleanRemarks}` : `[මුළු භූමි ප්‍රමාණය: ${ext}]`;
 }
 
 export function computeSlaDueDate(enteredDate: string, allowedDays: number): string {
@@ -953,6 +1093,9 @@ export function createEmptyDataset(): LandAcquisitionDataset {
     Parcels_persons_deadlines: [],
     audit_log: [],
     parcel_gis_media: {},
+    custom_gn_divisions: [],
+    custom_statuses: [],
   };
 }
+
 
