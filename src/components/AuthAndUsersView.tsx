@@ -2,12 +2,14 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Building2,
+  ChevronDown,
   Eye,
   EyeOff,
   KeyRound,
   Landmark,
   Lock,
   Moon,
+  Settings2,
   ShieldCheck,
   Sun,
   UserCheck,
@@ -116,6 +118,7 @@ function LoginFormPanel({
 
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [showAdminServer, setShowAdminServer] = useState(false);
 
   useEffect(() => {
     setError(null);
@@ -195,6 +198,8 @@ function LoginFormPanel({
           role?: AuthUserRole;
           full_name?: string;
           id?: string;
+          nic_number?: string;
+          linked_parcel_ids?: string[];
           error?: string;
         };
         if (!gasData.ok || !gasData.role) {
@@ -203,22 +208,24 @@ function LoginFormPanel({
         onAuthenticated(`gas-session-${Date.now()}`, {
           id: gasData.id || `GAS-${identifier}`,
           username: identifier,
-          nic_number: identifier.toUpperCase(),
+          nic_number: (gasData.nic_number || identifier).toUpperCase(),
           full_name: gasData.full_name || identifier,
           role: gasData.role,
           is_active: true,
           ds_approved: true,
+          linked_parcel_ids: Array.isArray(gasData.linked_parcel_ids) ? gasData.linked_parcel_ids : [],
         });
         onSuccessClose?.();
         return;
       }
 
+      setShowAdminServer(true);
       throw new Error(
         pickLang(
           lang,
-          'පිවිසුම් සේවාදායකය සම්බන්ධ නොමැත. Cloudflare Pages හි නම් Apps Script URL ඇතුළත් කරන්න.',
-          'உள்நுழைவு சேவையகம் இணைக்கப்படவில்லை. Apps Script URL ஐ உள்ளிடவும்.',
-          'Auth server unreachable. If hosted statically on Cloudflare Pages, connect your Apps Script Web App URL below.'
+          'සේවාදායක සම්බන්ධතාව තවම සකසා නැත. පහත "පරිපාලක සේවාදායක සැකසුම" තුළ Apps Script URL එක් වරක් ඇතුළත් කරන්න.',
+          'சேவையக URL இன்னும் அமைக்கப்படவில்லை. கீழே உள்ள நிர்வாக அமைப்பில் Apps Script URL ஐ உள்ளிடவும்.',
+          'Server URL is not configured yet. Expand "Admin Server Connection" below once to link your Apps Script Web App URL.'
         )
       );
     } catch (err) {
@@ -234,25 +241,43 @@ function LoginFormPanel({
     setReqSuccess(null);
     setLoading(true);
     try {
+      const reqPayload = {
+        nic_number: reqNic,
+        full_name: reqName,
+        parcel_number: reqParcel,
+        contact_number: reqPhone,
+        request_note: reqNote,
+      };
       const res = await fetch('/api/access-requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          nic_number: reqNic,
-          full_name: reqName,
-          parcel_number: reqParcel,
-          contact_number: reqPhone,
-          request_note: reqNote,
-        }),
-      });
-      const data = (await res.json()) as { request?: AccessRequestItem; error?: string };
-      if (!res.ok) throw new Error(data.error || 'Failed to submit request');
+        body: JSON.stringify(reqPayload),
+      }).catch(() => null);
+
+      let requestId = '';
+      if (res && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as { request?: AccessRequestItem; error?: string };
+        if (!res.ok) throw new Error(data.error || 'Failed to submit request');
+        requestId = data.request?.id || '';
+      } else if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
+        const gRes = await fetch(gasUrlInput.trim(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'submitAccessRequest', ...reqPayload }),
+        });
+        const gData = (await gRes.json()) as { ok?: boolean; request?: { id?: string }; error?: string };
+        if (!gRes.ok || !gData.ok) throw new Error(gData.error || 'Apps Script request failed');
+        requestId = gData.request?.id || '';
+      } else {
+        throw new Error('Server connection not configured.');
+      }
+
       setReqSuccess(
         pickLang(
           lang,
-          `ඔබගේ ඉල්ලීම (${data.request?.id}) සාර්ථකව යොමු කරන ලදී. ප්‍රාදේශීය ලේකම් අනුමැතියෙන් පසු ගිණුම සක්‍රිය වේ.`,
-          `உங்கள் கோரிக்கை (${data.request?.id}) சமர்ப்பிக்கப்பட்டது. பிரதேச செயலாளர் அனுமதியின் பின் கணக்கு செயற்படுத்தப்படும்.`,
-          `Request (${data.request?.id}) submitted for Divisional Secretary approval. Your NIC account activates once approved.`
+          `ඔබගේ ඉල්ලීම (${requestId}) සාර්ථකව යොමු කරන ලදී. ප්‍රාදේශීය ලේකම් අනුමැතියෙන් පසු ගිණුම සක්‍රිය වේ.`,
+          `உங்கள் கோரிக்கை (${requestId}) சமர்ப்பிக்கப்பட்டது. பிரதேச செயலாளர் அனுமதியின் பின் கணக்கு செயற்படுத்தப்படும்.`,
+          `Request (${requestId}) submitted for Divisional Secretary approval. Your NIC account activates once approved.`
         )
       );
       setReqNic('');
@@ -434,26 +459,6 @@ function LoginFormPanel({
             </div>
           </div>
 
-          {onGasUrlInputChange && (
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-violet-700 dark:text-amber-300/90">
-                {pickLang(
-                  lang,
-                  'Google Apps Script Web App URL (Cloudflare / Static හිදී විකල්ප)',
-                  'Google Apps Script Web App URL (Cloudflare பயன்பாட்டிற்கு)',
-                  'Optional Apps Script Web App URL (for static Cloudflare Pages hosting)'
-                )}
-              </label>
-              <input
-                type="url"
-                value={gasUrlInput || ''}
-                onChange={(e) => onGasUrlInputChange(e.target.value)}
-                placeholder="https://script.google.com/macros/s/.../exec"
-                className="w-full rounded-xl border border-violet-200/80 bg-white/75 px-3 py-2 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-800 dark:bg-violet-950/50 dark:text-violet-100"
-              />
-            </div>
-          )}
-
           {error && (
             <p className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-700/50 dark:bg-rose-950/60 dark:text-rose-200">
               {error}
@@ -487,6 +492,52 @@ function LoginFormPanel({
               </span>
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
+          )}
+
+          {onGasUrlInputChange && (
+            <div className="border-t border-violet-200/60 pt-2.5 dark:border-amber-400/15">
+              <button
+                type="button"
+                onClick={() => setShowAdminServer((v) => !v)}
+                className="flex w-full items-center justify-between text-[11px] font-medium text-violet-700 hover:text-violet-950 dark:text-violet-300 dark:hover:text-amber-200"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Settings2 className="h-3.5 w-3.5" />
+                  {pickLang(
+                    lang,
+                    'පරිපාලක සේවාදායක සැකසුම (Admin Server Setup)',
+                    'நிர்வாக சேவையக அமைப்பு',
+                    'Admin Server Connection'
+                  )}
+                </span>
+                <span className="inline-flex items-center gap-1 font-mono text-[10px]">
+                  {isValidAppsScriptUrl(gasUrlInput || '')
+                    ? pickLang(lang, 'සම්බන්ධිතයි', 'இணைக்கப்பட்டது', 'Linked')
+                    : pickLang(lang, 'සකසන්න', 'அமை', 'Configure')}
+                  <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showAdminServer ? 'rotate-180' : ''}`} />
+                </span>
+              </button>
+
+              {showAdminServer && (
+                <div className="mt-2.5 space-y-1.5 rounded-xl border border-violet-200/80 bg-white/70 p-3 dark:border-violet-800 dark:bg-violet-950/60">
+                  <label className="block text-[11px] font-semibold text-violet-800 dark:text-amber-300">
+                    {pickLang(
+                      lang,
+                      'Google Apps Script Web App URL (එක් වරක් සැකසූ විට බ්‍රවුසරයේ සුරැකේ)',
+                      'Google Apps Script Web App URL (ஒருமுறை மட்டும் அமைக்கவும்)',
+                      'Apps Script Web App URL (saved once in browser)'
+                    )}
+                  </label>
+                  <input
+                    type="url"
+                    value={gasUrlInput || ''}
+                    onChange={(e) => onGasUrlInputChange(e.target.value)}
+                    placeholder="https://script.google.com/macros/s/.../exec"
+                    className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                  />
+                </div>
+              )}
+            </div>
           )}
         </form>
       ) : (
@@ -870,14 +921,37 @@ export function UserManagementView({
     setError(null);
     try {
       const [uRes, rRes] = await Promise.all([
-        fetch('/api/users', { headers: { Authorization: `Bearer ${token}` } }),
-        fetch('/api/access-requests', { headers: { Authorization: `Bearer ${token}` } }),
+        fetch('/api/users', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
+        fetch('/api/access-requests', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
       ]);
-      const uData = (await uRes.json()) as { users?: AuthSessionUser[]; error?: string };
-      const rData = (await rRes.json()) as { requests?: AccessRequestItem[]; error?: string };
-      if (!uRes.ok) throw new Error(uData.error || 'Failed to load users');
-      setUsers(uData.users || []);
-      setRequests(rData.requests || []);
+
+      if (uRes && uRes.headers.get('content-type')?.includes('application/json')) {
+        const uData = (await uRes.json()) as { users?: AuthSessionUser[]; error?: string };
+        const rData = rRes ? ((await rRes.json()) as { requests?: AccessRequestItem[] }) : { requests: [] };
+        if (!uRes.ok) throw new Error(uData.error || 'Failed to load users');
+        setUsers(uData.users || []);
+        setRequests(rData.requests || []);
+      } else if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
+        const [gUsersRes, gReqRes] = await Promise.all([
+          fetch(gasUrlInput.trim(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'listUsers', requesterRole: currentUser?.role }),
+          }),
+          fetch(gasUrlInput.trim(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'listAccessRequests' }),
+          }),
+        ]);
+        const gu = (await gUsersRes.json()) as { users?: AuthSessionUser[]; error?: string };
+        const gr = (await gReqRes.json()) as { requests?: AccessRequestItem[] };
+        if (!gUsersRes.ok) throw new Error(gu.error || 'Apps Script failed loading users');
+        setUsers(gu.users || []);
+        setRequests(gr.requests || []);
+      } else {
+        throw new Error('Server unreachable and no Apps Script URL configured.');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load user directory');
     } finally {
@@ -998,27 +1072,48 @@ export function UserManagementView({
 
   const handleToggleActive = async (u: AuthSessionUser) => {
     if (!token) return;
-    await fetch(`/api/users/${u.id}`, {
+    const res = await fetch(`/api/users/${u.id}`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ is_active: !u.is_active }),
-    });
+    }).catch(() => null);
+
+    if ((!res || !res.headers.get('content-type')?.includes('application/json')) && gasUrlInput?.trim()) {
+      await fetch(gasUrlInput.trim(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'toggleUser', userId: u.id, is_active: !u.is_active }),
+      });
+    }
     await fetchAll();
   };
 
   const handleApproveRequest = async (reqItem: AccessRequestItem, decision: 'approved' | 'rejected') => {
     if (!token) return;
-    await fetch(`/api/access-requests/${reqItem.id}`, {
+    const res = await fetch(`/api/access-requests/${reqItem.id}`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ status: decision }),
-    });
+    }).catch(() => null);
+
+    if ((!res || !res.headers.get('content-type')?.includes('application/json')) && gasUrlInput?.trim()) {
+      await fetch(gasUrlInput.trim(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'updateAccessRequest',
+          requestId: reqItem.id,
+          status: decision,
+          reviewed_by: currentUser?.full_name || 'Admin',
+        }),
+      });
+    }
 
     if (decision === 'approved') {
       const matchedParcel = parcels.find(

@@ -19,6 +19,24 @@ const CONFIG = {
   ADMIN_ALERT_EMAIL: 'matara.ds.land@example.gov.lk'
 };
 
+const SCHEMA_HEADERS = {
+  Land_projects: ['id','project_name','project_type','location','start_date','status','created_at','project_description','divisional_secretariat','gn_division','gazette_number','remarks','requesting_institution','ministry_reference_number','applicant_institution_ref','acquisition_ref','project_code'],
+  land_parcel: ['id','parcel_number','project_id','lotNo','block','surveyPlan','village','GnDivision','land_extent','location','acquisition_reference','current_status','status_date','created_at','gazette_reference_no','preliminary_plan_no','sub_status','podu_status','allowed_days','period_label'],
+  Land_person: ['id','parcel_id','person_name','nic_number','address','contact_number','current_status','status_date','created_at','ownership_type','ownership_share'],
+  land_compensation: ['id','parcel_id','person_id','compensation_amount','current_status','status_date','voucher_number','payment_date','notes','created_at','valuation_date','land_value','building_value','crop_value','other_approved'],
+  land_interest: ['id','parcel_id','person_id','interest_period_from','interest_period_to','interest_rate','interest_amount','current_status','status_date','voucher_number','payment_date','notes','created_at'],
+  land_payments: ['id','payment_reference','parcel_id','person_id','payment_type','payment_date','amount','payment_method','bank_reference','receipt_number','voucher_number','entered_by','status','notes','created_at'],
+  Users: ['id','username','password_hash','full_name','role','nic_number','is_active','ds_approved','approval_ref','linked_parcel_ids','created_at','updated_at'],
+  notifications: ['id','notification_type','record_id','status_id','status_occurrence_id','is_dismissed','dismissed_by','dismissed_at','created_at','updated_at'],
+  status_workflow_alerts: ['id','workflow_code','project_id','parcel_id','person_id','compensation_id','interest_id','latest_status','next_status','allowed_days','entered_date','due_date','is_completed','completed_by','completed_at','created_at','updated_at','sub_status','podu_status','period_label','status_note'],
+  land_status_history: ['id','parcel_id','previous_status','new_status','status_date','action_note','created_at'],
+  land_parcel_person_stages: ['id','parcel_id','person_id','current_status','status_date','created_at','updated_at'],
+  land_interest_status_history: ['id','interest_id','status_id','status_date','created_at'],
+  Parcels_persons_deadlines: ['id','parcel_id','person_id','deadline_description','deadline_date','is_acknowledged','acknowledged_by','acknowledged_at','created_at','updated_at'],
+  audit_log: ['id','user_id','username','action','module','record_id','previous_value','new_value','created_at'],
+  Access_Requests: ['id','nic_number','full_name','parcel_number','contact_number','request_note','status','reviewed_by','created_at']
+};
+
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || 'health';
   try {
@@ -38,6 +56,13 @@ function doPost(e) {
 
     if (action === 'login') return jsonResponse(handleRoleLogin_(body.identifier, body.password));
     if (action === 'createUser') return jsonResponse(handleCreateUser_(body));
+    if (action === 'listUsers') return jsonResponse(handleListUsers_(body.requesterRole));
+    if (action === 'toggleUser') return jsonResponse(handleToggleUser_(body.userId, body.is_active));
+    if (action === 'submitAccessRequest') return jsonResponse(handleSubmitAccessRequest_(body));
+    if (action === 'listAccessRequests') return jsonResponse(handleListAccessRequests_());
+    if (action === 'updateAccessRequest') return jsonResponse(handleUpdateAccessRequest_(body.requestId, body.status, body.reviewed_by));
+    if (action === 'setupCleanHeaders') return jsonResponse(setupCleanHeaders_(Boolean(body.clearExisting)));
+    if (action === 'batchAppend') return jsonResponse(batchAppendTables_(body.tables || {}));
     if (action === 'appendRecord') return jsonResponse(appendNonDestructive_(body.sheetName, body.rowObject));
     if (action === 'updateRecord') return jsonResponse(updateRowById_(body.sheetName, body.recordId, body.rowObject));
     if (action === 'deleteRecord') return jsonResponse(deleteRowById_(body.sheetName, body.recordId));
@@ -46,6 +71,53 @@ function doPost(e) {
   } catch (err) {
     return jsonResponse({ error: String(err) }, 500);
   }
+}
+
+function setupCleanHeaders_(clearExisting) {
+  const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  const initialized = [];
+  Object.keys(SCHEMA_HEADERS).forEach(function(tabName) {
+    var sheet = ss.getSheetByName(tabName);
+    if (!sheet) {
+      sheet = ss.insertSheet(tabName);
+    }
+    var headers = SCHEMA_HEADERS[tabName];
+    if (clearExisting && tabName !== 'Users') {
+      sheet.clearContents();
+    }
+    if (sheet.getLastRow() === 0) {
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      sheet.setFrozenRows(1);
+    }
+    initialized.push(tabName);
+  });
+  return { ok: true, initialized: initialized };
+}
+
+function batchAppendTables_(tables) {
+  const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  const summary = {};
+  Object.keys(tables).forEach(function(tabName) {
+    var records = tables[tabName];
+    if (!Array.isArray(records) || records.length === 0) return;
+    var sheet = ss.getSheetByName(tabName);
+    if (!sheet) {
+      sheet = ss.insertSheet(tabName);
+    }
+    var headers = sheet.getLastRow() > 0
+      ? sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0]
+      : (SCHEMA_HEADERS[tabName] || Object.keys(records[0]));
+    if (sheet.getLastRow() === 0) {
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      sheet.setFrozenRows(1);
+    }
+    var rows = records.map(function(obj) {
+      return headers.map(function(h) { return obj[h] !== undefined ? obj[h] : ''; });
+    });
+    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, headers.length).setValues(rows);
+    summary[tabName] = rows.length;
+  });
+  return { ok: true, appended: summary };
 }
 
 function readAllSheetsNonDestructive_() {
@@ -74,8 +146,13 @@ function readAllSheetsNonDestructive_() {
 
 function appendNonDestructive_(sheetName, rowObject) {
   const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
-  const sheet = ss.getSheetByName(sheetName);
-  if (!sheet) throw new Error('Sheet not found: ' + sheetName);
+  var sheet = ss.getSheetByName(sheetName);
+  if (!sheet) {
+    if (!SCHEMA_HEADERS[sheetName]) throw new Error('Sheet not found: ' + sheetName);
+    sheet = ss.insertSheet(sheetName);
+    sheet.getRange(1, 1, 1, SCHEMA_HEADERS[sheetName].length).setValues([SCHEMA_HEADERS[sheetName]]);
+    sheet.setFrozenRows(1);
+  }
   const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
   const row = headers.map(function(h) { return rowObject[h] !== undefined ? rowObject[h] : ''; });
   sheet.appendRow(row);
@@ -152,18 +229,33 @@ function handleRoleLogin_(identifier, password) {
   const props = PropertiesService.getScriptProperties();
   const saUser = props.getProperty('SUPER_ADMIN_USERNAME');
   const saHash = props.getProperty('SUPER_ADMIN_HASH');
-  const inputHash = sha256Hex_(password);
-  if (saUser && identifier === saUser && inputHash === saHash) {
-    return { ok: true, role: 'super_admin', full_name: 'Super Administrator' };
+  const inputHash = sha256Hex_(String(password || ''));
+  if (saUser && String(identifier || '').trim().toLowerCase() === String(saUser).trim().toLowerCase() && inputHash === String(saHash || '').trim()) {
+    return { ok: true, role: 'super_admin', full_name: 'Super Administrator', id: 'SUPER-ADMIN' };
   }
   const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
-  const users = ss.getSheetByName('Users').getDataRange().getValues();
+  const usersSheet = ss.getSheetByName('Users');
+  if (!usersSheet) return { ok: false, error: 'Users sheet not initialized' };
+  const users = usersSheet.getDataRange().getValues();
+  if (users.length < 2) return { ok: false, error: 'Invalid credentials' };
   const headers = users[0];
+  const cleanId = String(identifier || '').trim().toLowerCase();
   for (var i = 1; i < users.length; i++) {
     var row = {};
     headers.forEach(function(h, idx) { row[h] = users[i][idx]; });
-    if (String(row.username).toLowerCase() === String(identifier).toLowerCase() && row.password_hash === inputHash && row.is_active) {
-      return { ok: true, role: row.role, full_name: row.full_name, id: row.id };
+    var isActive = row.is_active === true || String(row.is_active).toLowerCase() === 'true' || row.is_active === '';
+    var unameMatch = String(row.username || '').trim().toLowerCase() === cleanId || String(row.nic_number || '').trim().toLowerCase() === cleanId;
+    if (unameMatch && String(row.password_hash || '').trim() === inputHash && isActive) {
+      var linked = [];
+      try { if (row.linked_parcel_ids) linked = JSON.parse(String(row.linked_parcel_ids)); } catch (e) {}
+      return {
+        ok: true,
+        role: row.role,
+        full_name: row.full_name,
+        id: row.id,
+        nic_number: row.nic_number || row.username,
+        linked_parcel_ids: linked
+      };
     }
   }
   return { ok: false, error: 'Invalid credentials' };
@@ -176,13 +268,82 @@ function handleCreateUser_(payload) {
   return appendNonDestructive_('Users', {
     id: 'USR-' + Date.now(),
     username: payload.nic_number || payload.username,
-    password_hash: sha256Hex_(payload.password),
+    nic_number: payload.nic_number || payload.username,
+    password_hash: sha256Hex_(String(payload.password || '')),
     full_name: payload.full_name,
     role: payload.role,
     is_active: true,
+    ds_approved: payload.ds_approved !== false,
+    approval_ref: payload.approval_ref || '',
+    linked_parcel_ids: JSON.stringify(payload.linked_parcel_ids || []),
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString()
   });
+}
+
+function handleListUsers_(requesterRole) {
+  const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  const sheet = ss.getSheetByName('Users');
+  if (!sheet) return { ok: true, users: [] };
+  const data = sheet.getDataRange().getValues();
+  if (data.length < 2) return { ok: true, users: [] };
+  const headers = data[0];
+  const users = [];
+  for (var i = 1; i < data.length; i++) {
+    var row = {};
+    headers.forEach(function(h, idx) { row[h] = data[i][idx]; });
+    if (requesterRole !== 'super_admin' && row.role === 'super_admin') continue;
+    users.push({
+      id: row.id,
+      username: row.username,
+      nic_number: row.nic_number || row.username,
+      full_name: row.full_name,
+      role: row.role,
+      is_active: String(row.is_active).toLowerCase() !== 'false',
+      ds_approved: String(row.ds_approved).toLowerCase() !== 'false',
+      created_at: row.created_at
+    });
+  }
+  return { ok: true, users: users };
+}
+
+function handleToggleUser_(userId, isActive) {
+  return updateRowById_('Users', userId, { is_active: Boolean(isActive), updated_at: new Date().toISOString() });
+}
+
+function handleSubmitAccessRequest_(payload) {
+  const reqId = 'REQ-' + Date.now();
+  appendNonDestructive_('Access_Requests', {
+    id: reqId,
+    nic_number: payload.nic_number || '',
+    full_name: payload.full_name || '',
+    parcel_number: payload.parcel_number || '',
+    contact_number: payload.contact_number || '',
+    request_note: payload.request_note || '',
+    status: 'pending',
+    reviewed_by: '',
+    created_at: new Date().toISOString()
+  });
+  return { ok: true, request: { id: reqId } };
+}
+
+function handleListAccessRequests_() {
+  const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  const sheet = ss.getSheetByName('Access_Requests');
+  if (!sheet) return { ok: true, requests: [] };
+  const data = sheet.getDataRange().getValues();
+  if (data.length < 2) return { ok: true, requests: [] };
+  const headers = data[0];
+  const requests = data.slice(1).map(function(r) {
+    var obj = {};
+    headers.forEach(function(h, idx) { obj[h] = r[idx]; });
+    return obj;
+  });
+  return { ok: true, requests: requests };
+}
+
+function handleUpdateAccessRequest_(requestId, status, reviewedBy) {
+  return updateRowById_('Access_Requests', requestId, { status: status, reviewed_by: reviewedBy || '' });
 }
 
 function sha256Hex_(text) {
@@ -256,13 +417,13 @@ export function AppsScriptDeploymentView({ lang }: { lang: Language }) {
             </li>
             <li>
               <span className="font-bold text-violet-950 dark:text-amber-300">
-                {pickLang(lang, '3. Cloudflare Pages සම්බන්ධ කිරීම:', '3. Cloudflare Pages:', '3. Connect Cloudflare Pages:')}
+                {pickLang(lang, '3. Cloudflare Pages & Zero-Click Login:', '3. Cloudflare Pages:', '3. Cloudflare Pages & Zero-Click Login:')}
               </span>{' '}
               {pickLang(
                 lang,
-                'Cloudflare Dashboard → Workers & Pages → Create → Connect to Git තෝරා Build Command: npm run build සහ Output directory: dist ලබා දෙන්න. Google Cloud Console අවශ්‍ය නොවේ!',
-                'Cloudflare Dashboard → Workers & Pages → Connect to Git → Build: npm run build, Output: dist. Google Cloud தேவையில்லை!',
-                'In Cloudflare Dashboard → Workers & Pages → Connect to Git, set Build command: npm run build and Output directory: dist. Zero Google Cloud OAuth verification needed!'
+                'Cloudflare Dashboard → Workers & Pages → Settings → Environment Variables හි VITE_GAS_WEBAPP_URL ලෙස ඔබේ Apps Script Web App URL එක සකසා Build: npm run build, Output: dist දෙන්න. එවිට කිසිදු පරිශීලකයෙකුට Login පිටුවේ URL ඇතුළත් කිරීමට අවශ්‍ය නොවේ!',
+                'Cloudflare Settings → Environment Variables இல் VITE_GAS_WEBAPP_URL சேர்க்கவும். பயனர்கள் URL உள்ளிடத் தேவையில்லை!',
+                'In Cloudflare Pages → Settings → Environment Variables, add VITE_GAS_WEBAPP_URL with your Web App URL and redeploy (npm run build → dist). Staff will then sign in directly with NIC + Password without ever pasting a URL!'
               )}
             </li>
             <li className="flex items-start gap-2 rounded-xl border border-violet-200 bg-violet-50/70 p-2.5 dark:border-violet-700 dark:bg-violet-950/60">

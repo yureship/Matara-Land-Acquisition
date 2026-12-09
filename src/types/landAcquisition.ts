@@ -354,6 +354,10 @@ export interface LandParcel {
   created_at: string;
   gazette_reference_no: string;
   preliminary_plan_no: string;
+  sub_status?: string;
+  podu_status?: string;
+  allowed_days?: number;
+  period_label?: string;
 }
 
 export interface LandPerson {
@@ -464,6 +468,10 @@ export interface StatusWorkflowAlert {
   completed_at: string;
   created_at: string;
   updated_at: string;
+  sub_status?: string;
+  podu_status?: string;
+  period_label?: string;
+  status_note?: string;
 }
 
 export interface LandStatusHistory {
@@ -563,3 +571,388 @@ export interface LandAcquisitionDataset {
   audit_log: AuditLogEntry[];
   parcel_gis_media: Record<string, ParcelGisMeta>;
 }
+
+// ============================================================================
+// Form බි - 13 Complete Sub-Status Catalog + Left Podu Status + Right SLA Period
+// ============================================================================
+export type PoduStatusCode =
+  | '2'
+  | '4'
+  | '38'
+  | '5'
+  | '6'
+  | '7'
+  | '9'
+  | '10'
+  | '10(1)b'
+  | '15'
+  | '17'
+  | '33'
+  | '39'
+  | '44'
+  | 'රජයේ අයිතිය'
+  | '50'
+  | 'වන්දි'
+  | 'පොලී'
+  | '2 හෝ 6'
+  | '42';
+
+export const QUARTERLY_PODU_COLUMNS = [
+  '2',
+  '4',
+  '38',
+  '5',
+  '6',
+  '7',
+  '9',
+  '10',
+  '10(1)b',
+  '15',
+  '17',
+  '33',
+  '39',
+  '44',
+  'රජයේ අයිතිය',
+  '50',
+  'වන්දි',
+  'පොලී',
+] as const;
+
+export type QuarterlyPoduColumn = (typeof QUARTERLY_PODU_COLUMNS)[number];
+
+export interface BI13StatusOption {
+  id: string;
+  poduStatus: PoduStatusCode;
+  poduGroupLabel: string;
+  subStatusSi: string;
+  stageCode: AcquisitionStageCode;
+  allowedDays: number;
+  periodLabelSi: 'සති 02' | 'සති 03' | 'මාස 01';
+  optionalNote?: string;
+}
+
+export const BI13_SUB_STATUSES: BI13StatusOption[] = [
+  // Podu 2 (Page 1)
+  { id: 'BI13-2-01', poduStatus: '2', poduGroupLabel: 'පොදු 2 · 2 වන වගන්තිය', subStatusSi: '2 නියමය ඉඩම් අමාත්‍යාංශයෙන් ලැබුණ', stageCode: '03_SECTION_2', allowedDays: 30, periodLabelSi: 'මාස 01' },
+  { id: 'BI13-2-02', poduStatus: '2', poduGroupLabel: 'පොදු 2 · 2 වන වගන්තිය', subStatusSi: '2 දැන්වීම භාෂාත්‍රයෙන් පිළියෙල කළා', stageCode: '03_SECTION_2', allowedDays: 30, periodLabelSi: 'මාස 01' },
+  { id: 'BI13-2-03', poduStatus: '2', poduGroupLabel: 'පොදු 2 · 2 වන වගන්තිය', subStatusSi: '2 දැන්වීම පළකිරීමට ග්‍රා. නි. ට යැව්වා', stageCode: '03_SECTION_2', allowedDays: 30, periodLabelSi: 'මාස 01' },
+  { id: 'BI13-2-04', poduStatus: '2', poduGroupLabel: 'පොදු 2 · 2 වන වගන්තිය', subStatusSi: '2 දැන්වීම හිමිකම් කියන්නන්ට යැව්වා', stageCode: '03_SECTION_2', allowedDays: 30, periodLabelSi: 'මාස 01' },
+  { id: 'BI13-2-05', poduStatus: '2', poduGroupLabel: 'පොදු 2 · 2 වන වගන්තිය', subStatusSi: 'මැනුම් නියෝගය නිකුත් කළා (2 දැන්වීම සමඟ)', stageCode: '03_SECTION_2', allowedDays: 30, periodLabelSi: 'මාස 01' },
+  { id: 'BI13-2-06', poduStatus: '2', poduGroupLabel: 'පොදු 2 · 2 වන වගන්තිය', subStatusSi: 'ග්‍රා. නි. ගේ ප්‍රදර්ශන වාර්තාව ලැබුණා', stageCode: '03_SECTION_2', allowedDays: 30, periodLabelSi: 'මාස 01' },
+  { id: 'BI13-2-07', poduStatus: '2', poduGroupLabel: 'පොදු 2 · 2 වන වගන්තිය', subStatusSi: '2 දැන්වීම් කට්ටලය, මැ. නියෝගය, හා ප්‍ර. වාර්තාව ඉඩම් අමා. යැව්වා', stageCode: '03_SECTION_2', allowedDays: 30, periodLabelSi: 'මාස 01' },
+  { id: 'BI13-2-08', poduStatus: '2', poduGroupLabel: 'පොදු 2 · 2 වන වගන්තිය', subStatusSi: '2 දැන්වීම, කට්ටලය හා ප්‍රදර්ශන වාර්තාව ඉල්ලුම්අමාත්‍යාංශයට යැව්වා', stageCode: '03_SECTION_2', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-2-09', poduStatus: '2', poduGroupLabel: 'පොදු 2 · 2 වන වගන්තිය', subStatusSi: 'අමාත්‍යාංශයට යැව්වා ප්‍රගමන අනුරේඛනය ලැබුණා', stageCode: '04_ADVANCE_TRACING', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-2-10', poduStatus: '2', poduGroupLabel: 'පොදු 2 · 2 වන වගන්තිය', subStatusSi: 'ප්‍රගමන අනුරේඛනයේ පිටපතක් ඉඩම් අමාත්‍යාංශයට යැව්වා', stageCode: '04_ADVANCE_TRACING', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-2-11', poduStatus: '2', poduGroupLabel: 'පොදු 2 · 2 වන වගන්තිය', subStatusSi: 'ප්‍රගමන අනුරේඛනයේ පිටපතක් ඉල්ලුම් අමාත්‍යාංශයට යැව්වා', stageCode: '04_ADVANCE_TRACING', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 4 (Page 1)
+  { id: 'BI13-4-01', poduStatus: '4', poduGroupLabel: 'පොදු 4 · 4 වන වගන්තිය', subStatusSi: '4 නියමය ඉඩම් අමාත්‍යාංශයෙන් ලැබුණ', stageCode: '05_SECTION_4', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-4-02', poduStatus: '4', poduGroupLabel: 'පොදු 4 · 4 වන වගන්තිය', subStatusSi: '4 දැන්වීම භාෂාත්‍රයෙන් පිළියෙල කළා', stageCode: '05_SECTION_4', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-4-03', poduStatus: '4', poduGroupLabel: 'පොදු 4 · 4 වන වගන්තිය', subStatusSi: '4 දැන්වීම පළ කිරීමට ග්‍රා. නි. යැව්වා', stageCode: '05_SECTION_4', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-4-04', poduStatus: '4', poduGroupLabel: 'පොදු 4 · 4 වන වගන්තිය', subStatusSi: '4 දැන්වීම හිමිකම් කියන්නන්ට යැව්වා', stageCode: '05_SECTION_4', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-4-05', poduStatus: '4', poduGroupLabel: 'පොදු 4 · 4 වන වගන්තිය', subStatusSi: 'ප්‍රදර්ශන වාර්තාව ග්‍රා. නි. ගෙන් ලැබුණ', stageCode: '05_SECTION_4', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-4-06', poduStatus: '4', poduGroupLabel: 'පොදු 4 · 4 වන වගන්තිය', subStatusSi: '4 දැන්වීම් කට්ටලය, ප්‍රදර්ශන වාර්තාව ඉඩම් අමාත්‍යාංශයට යැව්වා', stageCode: '05_SECTION_4', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-4-07', poduStatus: '4', poduGroupLabel: 'පොදු 4 · 4 වන වගන්තිය', subStatusSi: '4 දැන්වීම් කට්ටලය හා ප්‍රදර්ශන වාර්තාව ඉල්ලුම්අමාත්‍යාංශයට යැව්වා', stageCode: '05_SECTION_4', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 38 — Urgent 38(a) Proviso (Page 1-2)
+  { id: 'BI13-38A-01', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) අතුරු විධාන (හදිසි)', subStatusSi: '38(අ) අතුරු විධාන ගැසට්පත් ඉඩම් අමාත්‍යාංශයෙන් ලැබුණ', stageCode: '16A_SECTION_38A_PROVISO', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-38A-02', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) අතුරු විධාන (හදිසි)', subStatusSi: '38(අ) ගැසට් ප්‍රසිද්ධ කරන ලෙස ග්‍රා. නි. ට යැව්වා', stageCode: '16A_SECTION_38A_PROVISO', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-38A-03', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) අතුරු විධාන (හදිසි)', subStatusSi: 'භුක්තිය භාර ගැනීම සඳහා දින නියම කර යැව්වා', stageCode: '16A_SECTION_38A_PROVISO', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-38A-04', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) අතුරු විධාන (හදිසි)', subStatusSi: 'තක්සේරුකරුට දැනුම් දුන්නා (ගැසට් පිටපත සමඟ)', stageCode: '16A_SECTION_38A_PROVISO', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-38A-05', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) අතුරු විධාන (හදිසි)', subStatusSi: 'අදාළ දෙපාර්තමේන්තුව / ආයතනය කැඳවීමේ ලිපි යැව්වා', stageCode: '16A_SECTION_38A_PROVISO', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-38A-06', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) අතුරු විධාන (හදිසි)', subStatusSi: 'භුක්තිය භාරගෙන අදාළ ආයතනයට භාර දුන්නා', stageCode: '16A_SECTION_38A_PROVISO', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-38A-07', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) අතුරු විධාන (හදිසි)', subStatusSi: 'ඉඩම් අමාත්‍යාංශයට වාර්තා කළා', stageCode: '16A_SECTION_38A_PROVISO', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-38A-08', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) අතුරු විධාන (හදිසි)', subStatusSi: 'ඉල්ලුම් අමාත්‍යාංශයට වාර්තා කළා', stageCode: '16A_SECTION_38A_PROVISO', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 5 (Page 2)
+  { id: 'BI13-5-01', poduStatus: '5', poduGroupLabel: 'පොදු 5 · 5 වන වගන්තිය', subStatusSi: '5 ප්‍රකාශය ඉඩම් අමාත්‍යාංශයෙන් ලැබුණ', stageCode: '07_SECTION_5', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-5-02', poduStatus: '5', poduGroupLabel: 'පොදු 5 · 5 වන වගන්තිය', subStatusSi: '5 ප්‍රකාශය භාෂාත්‍රයෙන් පිළියෙල කළා', stageCode: '07_SECTION_5', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-5-03', poduStatus: '5', poduGroupLabel: 'පොදු 5 · 5 වන වගන්තිය', subStatusSi: '5 ප්‍රකාශය මුද්‍රණය සඳහා භාර දුන්නා', stageCode: '07_SECTION_5', allowedDays: 21, periodLabelSi: 'සති 03' },
+  { id: 'BI13-5-04', poduStatus: '5', poduGroupLabel: 'පොදු 5 · 5 වන වගන්තිය', subStatusSi: '5 ප්‍රකාශය ගැසට් පත් රජයේ මුද්‍රණාලයෙන් ලැබුණ', stageCode: '07_SECTION_5', allowedDays: 30, periodLabelSi: 'මාස 01' },
+  { id: 'BI13-5-05', poduStatus: '5', poduGroupLabel: 'පොදු 5 · 5 වන වගන්තිය', subStatusSi: 'මූ. පි. සඳහා මැනුම් නියෝගයක් නිකුත් කළා (ගැසට් පිටපතක් සමඟ)', stageCode: '07_SECTION_5', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-5-06', poduStatus: '5', poduGroupLabel: 'පොදු 5 · 5 වන වගන්තිය', subStatusSi: 'ගැසට් ප්‍රදර්ශනය සඳහා ග්‍රා. නි. වෙත යැව්වා', stageCode: '07_SECTION_5', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-5-07', poduStatus: '5', poduGroupLabel: 'පොදු 5 · 5 වන වගන්තිය', subStatusSi: 'හිමිකම් කියන්නන්ට ගැසට්පත් තැපැල් කර යැව්වා', stageCode: '07_SECTION_5', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-5-08', poduStatus: '5', poduGroupLabel: 'පොදු 5 · 5 වන වගන්තිය', subStatusSi: 'ප්‍රදර්ශන වාර්තාව ග්‍රා. නි. ගෙන් ලැබුණ', stageCode: '07_SECTION_5', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-5-09', poduStatus: '5', poduGroupLabel: 'පොදු 5 · 5 වන වගන්තිය', subStatusSi: 'ගැසට් පිටපතක්, ප්‍ර. වාර්තාව, මැ. නි. පිටපත ඉඩම් අමා: යැව්වා', stageCode: '07_SECTION_5', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-5-10', poduStatus: '5', poduGroupLabel: 'පොදු 5 · 5 වන වගන්තිය', subStatusSi: 'ගැසට් පිටපත ඉල්ලුම් අමාත්‍යාංශයට යැව්වා', stageCode: '07_SECTION_5', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 6 (Page 2)
+  { id: 'BI13-6-01', poduStatus: '6', poduGroupLabel: 'පොදු 6 · 6 වන වගන්තිය', subStatusSi: 'මූලික පිඹුර ලැබුණා', stageCode: '08_SECTION_6_SURVEY', allowedDays: 30, periodLabelSi: 'මාස 01' },
+  { id: 'BI13-6-02', poduStatus: '6', poduGroupLabel: 'පොදු 6 · 6 වන වගන්තිය', subStatusSi: 'මූලික පිඹුර පිටපතක් ඉඩම් අමාත්‍යාංශයට යැව්වා', stageCode: '08_SECTION_6_SURVEY', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 7 (Page 2)
+  { id: 'BI13-7-01', poduStatus: '7', poduGroupLabel: 'පොදු 7 · 7 වන වගන්තිය', subStatusSi: '7 ගැසට් දැන්වීම් හා පුවත්පත් දැන්වීම් පිළියෙල කළා', stageCode: '09_SECTION_7', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-7-02', poduStatus: '7', poduGroupLabel: 'පොදු 7 · 7 වන වගන්තිය', subStatusSi: 'දැන්වීම් රජයේ මුද්‍රණාලයට භාර දුන්නා', stageCode: '09_SECTION_7', allowedDays: 30, periodLabelSi: 'මාස 01' },
+  { id: 'BI13-7-03', poduStatus: '7', poduGroupLabel: 'පොදු 7 · 7 වන වගන්තිය', subStatusSi: '7 ගැසට් පත් මුද්‍රණාලයෙන් ලැබුණ', stageCode: '09_SECTION_7', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-7-04', poduStatus: '7', poduGroupLabel: 'පොදු 7 · 7 වන වගන්තිය', subStatusSi: 'පුවත්පත් දැන්වීම් ලැබුණ, ගොනුකළා', stageCode: '09_SECTION_7', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-7-05', poduStatus: '7', poduGroupLabel: 'පොදු 7 · 7 වන වගන්තිය', subStatusSi: 'ගැසට්පත් ප්‍රදර්ශනයට ග්‍රා. නි. වෙත යැව්වා', stageCode: '09_SECTION_7', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-7-06', poduStatus: '7', poduGroupLabel: 'පොදු 7 · 7 වන වගන්තිය', subStatusSi: 'ගැසට් පිටපතක් ඉඩම් අමාත්‍යාංශයට යැව්වා', stageCode: '09_SECTION_7', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-7-07', poduStatus: '7', poduGroupLabel: 'පොදු 7 · 7 වන වගන්තිය', subStatusSi: 'ගැසට් පිටපතක් ඉල්ලුම් අමාත්‍යාංශයට යැව්වා', stageCode: '09_SECTION_7', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-7-08', poduStatus: '7', poduGroupLabel: 'පොදු 7 · 7 වන වගන්තිය', subStatusSi: 'හිමිකම් පරීක්ෂණ සඳහා කැඳවුම් ලිපි යැව්වා', stageCode: '09_SECTION_7', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-7-09', poduStatus: '7', poduGroupLabel: 'පොදු 7 · 7 වන වගන්තිය', subStatusSi: 'ගැසට් පත් ප්‍රදර්ශන වාර්තාව ග්‍රා. නි. ගෙන් ලැබුණ', stageCode: '09_SECTION_7', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-7-10', poduStatus: '7', poduGroupLabel: 'පොදු 7 · 7 වන වගන්තිය', subStatusSi: 'එක් එක් ඉඩම් කැබැල්ලක් සඳහා ලිපිගොනු විවෘත කළා', stageCode: '09_SECTION_7', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 9 (Page 2 & Page 4)
+  { id: 'BI13-9-01', poduStatus: '9', poduGroupLabel: 'පොදු 9 · 9 වන වගන්තිය', subStatusSi: '9 වගන්තියේ පරීක්ෂණ ඇරඹුවා', stageCode: '11_SECTION_9', allowedDays: 21, periodLabelSi: 'සති 03' },
+  { id: 'BI13-9-02', poduStatus: '9', poduGroupLabel: 'පොදු 9 · 9 පරීක්ෂණයේදී අයිතිය තීරණය කිරීම දුෂ්කර වීම', subStatusSi: 'අධිකරණයට යොමු කිරීම සඳහා නීතිපති උපදෙස් ඉල්ලුවා', stageCode: '11_SECTION_9', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-9-03', poduStatus: '9', poduGroupLabel: 'පොදු 9 · 9 පරීක්ෂණයේදී අයිතිය තීරණය කිරීම දුෂ්කර වීම', subStatusSi: 'නීතිපතිගේ උපදෙස් ලැබුණා', stageCode: '11_SECTION_9', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-9-04', poduStatus: '9', poduGroupLabel: 'පොදු 9 · 9 පරීක්ෂණයේදී අයිතිය තීරණය කිරීම දුෂ්කර වීම', subStatusSi: 'අධිකරණයට ඉදිරිපත් කළා', stageCode: '11_SECTION_9', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-9-05', poduStatus: '9', poduGroupLabel: 'පොදු 9 · 9 පරීක්ෂණයේදී අයිතිය තීරණය කිරීම දුෂ්කර වීම', subStatusSi: 'ඒ බව පාර්ශව කරුවන්ට දැනුම් දුන්නා', stageCode: '11_SECTION_9', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-9-06', poduStatus: '9', poduGroupLabel: 'පොදු 9 · 9 පරීක්ෂණයේදී අයිතිය තීරණය කිරීම දුෂ්කර වීම', subStatusSi: 'අධිකරණ තීරණය ලැබුණා', stageCode: '11_SECTION_9', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 10 (Page 2)
+  { id: 'BI13-10-01', poduStatus: '10', poduGroupLabel: 'පොදු 10 · 10(1) වගන්තිය', subStatusSi: '10 (1) (අ) තීරණය නිකුත් කළා', stageCode: '12_SECTION_10', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-10-02', poduStatus: '10', poduGroupLabel: 'පොදු 10 · 10(1) හා තක්සේරු', subStatusSi: 'තක්සේරු වාර්තාව ඉල්ලා යැව්වා (සැ.මු. දින සිට)', stageCode: '13_VALUATION', allowedDays: 14, periodLabelSi: 'සති 02', optionalNote: 'සැ.මු. දින සිට' },
+  { id: 'BI13-10-03', poduStatus: '10', poduGroupLabel: 'පොදු 10 · 10(1) හා තක්සේරු', subStatusSi: 'තක්සේරු වාර්තාව ලැබුණ', stageCode: '13_VALUATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 10(1)b (Page 4)
+  { id: 'BI13-10B-01', poduStatus: '10(1)b', poduGroupLabel: 'පොදු 10(1)b · 10(1)(අ) අනැකතත්වය පලවීම', subStatusSi: 'අධිකරණයට යොමු කරන ලෙස ඉල්ලීමක් ලැබුණ', stageCode: '12_SECTION_10', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-10B-02', poduStatus: '10(1)b', poduGroupLabel: 'පොදු 10(1)b · 10(1)(අ) අනැකතත්වය පලවීම', subStatusSi: 'අධිකරණයට යොමු කළා', stageCode: '12_SECTION_10', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-10B-03', poduStatus: '10(1)b', poduGroupLabel: 'පොදු 10(1)b · 10(1)(අ) අනැකතත්වය පලවීම', subStatusSi: 'පාර්ශව කරුවන්ට ඒ බව දැනුම් දුන්නා', stageCode: '12_SECTION_10', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-10B-04', poduStatus: '10(1)b', poduGroupLabel: 'පොදු 10(1)b · 10(1)(අ) අනැකතත්වය පලවීම', subStatusSi: 'අධිකරණ තීරණය ලැබුණ', stageCode: '12_SECTION_10', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 17 (Page 2)
+  { id: 'BI13-17-01', poduStatus: '17', poduGroupLabel: 'පොදු 17 · 17 වන වගන්තිය', subStatusSi: '17 වන්දි ප්‍රකාශ කළා', stageCode: '14_SECTION_17_AWARD', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-17-02', poduStatus: '17', poduGroupLabel: 'පොදු 17 · 17 වන වගන්තිය', subStatusSi: '17 වන්දි ප්‍රදානය නිකුත් කළා', stageCode: '14_SECTION_17_AWARD', allowedDays: 21, periodLabelSi: 'සති 03' },
+  { id: 'BI13-17-03', poduStatus: '17', poduGroupLabel: 'පොදු 17 · 17 වන වගන්තිය', subStatusSi: 'අදාළ ආයතනයෙන් වන්දි මුදල සපයා ගත්තා', stageCode: '14_SECTION_17_AWARD', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 33
+  { id: 'BI13-33-01', poduStatus: '33', poduGroupLabel: 'පොදු 33 · 33 වන වගන්තිය', subStatusSi: '33 වගන්තිය යටතේ ක්‍රියාමාර්ග ගත්තා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu වන්දි (Page 3 & Page 4)
+  { id: 'BI13-CMP-01', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · වන්දි ගෙවීම', subStatusSi: 'වන්දි ප්‍රතිපාදන ඉඩම් අමාත්‍යාංශයෙන් ඉල්ලා යැව්වා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-02', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · වන්දි ගෙවීම', subStatusSi: 'මුදල් ප්‍රතිපාදන දිස්ත්‍රික් ලේකම් වෙතින් ලැබුණ', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-03', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · වන්දි ගෙවීම', subStatusSi: 'වන්දි ගෙවීමේ වවුචර් අත්සන් කරවා ගත්තා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-04', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · වන්දි ගෙවීම', subStatusSi: 'ගණකාධිකාරිට යොමු කළා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-05', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · වන්දි ගෙවීම', subStatusSi: 'වන්දි චෙක්පත ලැබුණ', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-06', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · වන්දි ගෙවීම', subStatusSi: 'වන්දි චෙක්පත නිකුත් කළා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-07', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · සමාලෝචන මණ්ඩලයට අභියාචනා', subStatusSi: 'සමාලෝචන මණ්ඩලය වාර්තාවක් ඉල්ලා එව්වා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-08', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · සමාලෝචන මණ්ඩලයට අභියාචනා', subStatusSi: 'වාර්තාව යැව්වා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-09', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · සමාලෝචන මණ්ඩලයට අභියාචනා', subStatusSi: 'අදාළ තොරතුරු තක්සේරුකරුට ලබා දුන්නා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-10', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · සමාලෝචන මණ්ඩලයට අභියාචනා', subStatusSi: 'සමාලෝචන මණ්ඩල තීරණය ලැබුණ', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-11', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · සමාලෝචන මණ්ඩලයට අභියාචනා', subStatusSi: 'තීරණයේ පිටපතක් ඇතිව ඉඩම් අමාත්‍යාංශයට වාර්තා කළා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-12', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · උසාවියේ තැන්පත් කිරීම', subStatusSi: 'තැන්පත් සටහනක් අධිකරණයෙන් ඉල්ලා සිටියා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-13', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · උසාවියේ තැන්පත් කිරීම', subStatusSi: 'තැන්පත් සටහනක් ලැබුණ නඩු අංකය සමඟ', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-14', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · උසාවියේ තැන්පත් කිරීම', subStatusSi: 'නඩු අංකය යටතේ මුදල් තැන්පත් කළා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-15', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · උසාවියේ තැන්පත් කිරීම', subStatusSi: 'ඒ බව අධිකරණයට වාර්තා කළා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-16', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · උසාවියේ තැන්පත් කිරීම', subStatusSi: 'පුවත්පත්වල පල කරවූවා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-CMP-17', poduStatus: 'වන්දි', poduGroupLabel: 'පොදු වන්දි · උසාවියේ තැන්පත් කිරීම', subStatusSi: 'හිමිකම් / සම්බන්ධතාව දැන්වූ අයට දැනුම් දුන්නා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu පොලී (Page 3)
+  { id: 'BI13-INT-01', poduStatus: 'පොලී', poduGroupLabel: 'පොදු පොලී · පොලී ගෙවීම', subStatusSi: 'පොලී ගණනය කළා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-INT-02', poduStatus: 'පොලී', poduGroupLabel: 'පොදු පොලී · පොලී ගෙවීම', subStatusSi: 'පොලී මුදල අදාළ ආයතනයෙන් ලබා ගත්තා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-INT-03', poduStatus: 'පොලී', poduGroupLabel: 'පොදු පොලී · පොලී ගෙවීම', subStatusSi: 'පොලී ප්‍රතිපාදන ඉඩම් අමාත්‍යාංශයෙන් ඉල්ලා යැව්වා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-INT-04', poduStatus: 'පොලී', poduGroupLabel: 'පොදු පොලී · පොලී ගෙවීම', subStatusSi: 'මුදල් ප්‍රතිපාදන දිස්ත්‍රික් ලේකම් වෙතින් ලැබුණ', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-INT-05', poduStatus: 'පොලී', poduGroupLabel: 'පොදු පොලී · පොලී ගෙවීම', subStatusSi: 'පොලී ගෙවීමේ වවුචර් අත්සන් කරවා ගත්තා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-INT-06', poduStatus: 'පොලී', poduGroupLabel: 'පොදු පොලී · පොලී ගෙවීම', subStatusSi: 'ගණකාධිකාරිට යොමු කළා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-INT-07', poduStatus: 'පොලී', poduGroupLabel: 'පොදු පොලී · පොලී ගෙවීම', subStatusSi: 'පොලී චෙක්පත ලැබුණ', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-INT-08', poduStatus: 'පොලී', poduGroupLabel: 'පොදු පොලී · පොලී ගෙවීම', subStatusSi: 'පොලී චෙක්පත නිකුත් කළා', stageCode: '15_COMPENSATION', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 38 Regular Vesting (Page 3)
+  { id: 'BI13-38-01', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) ආඥාව', subStatusSi: '38 (අ) ආඥාව ඉඩම් අමාත්‍යාංශයෙන් ඉල්ලා යැව්වා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-38-02', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) ආඥාව', subStatusSi: '38 (අ) ආඥාවේ ගැසට් පත ලැබුණ', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-38-03', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) ආඥාව', subStatusSi: 'භුක්තිය භාර ගැනීම සඳහා දින නියම කර යැව්වා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-38-04', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) ආඥාව', subStatusSi: 'භුක්තිය භාරගෙන අදාළ ආයතනයට භාරදුන්නා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-38-05', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) ආඥාව', subStatusSi: 'භුක්තිය භාර ගැනීම ඉඩම් අමාත්‍යාංශයට වාර්තා කළා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-38-06', poduStatus: '38', poduGroupLabel: 'පොදු 38 · 38(අ) ආඥාව', subStatusSi: 'භුක්තිය භාර ගැනීම ඉල්ලුම් අමාත්‍යාංශයට වාර්තා කළා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu රජයේ අයිතිය (Page 3)
+  { id: 'BI13-GOV-01', poduStatus: 'රජයේ අයිතිය', poduGroupLabel: 'පොදු රජයේ අයිතිය · රජයේ ඉඩම් ලියාපදිංචිය', subStatusSi: 'මායිම් සහතිකයක් මැනුම් අධිකාරිගෙන් ඉල්ලා යැව්වා', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-GOV-02', poduStatus: 'රජයේ අයිතිය', poduGroupLabel: 'පොදු රජයේ අයිතිය · රජයේ ඉඩම් ලියාපදිංචිය', subStatusSi: 'මායිම් සහතිකය ලැබුණා', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-GOV-03', poduStatus: 'රජයේ අයිතිය', poduGroupLabel: 'පොදු රජයේ අයිතිය · රජයේ ඉඩම් ලියාපදිංචිය', subStatusSi: 'ඉඩම ලි. ප. කිරීම සඳහා ඉඩම් රෙජිස්ට්‍රාර් වෙතින් ඉල්ලීමක් කළා', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-GOV-04', poduStatus: 'රජයේ අයිතිය', poduGroupLabel: 'පොදු රජයේ අයිතිය · රජයේ ඉඩම් ලියාපදිංචිය', subStatusSi: 'ඉඩම ලියාපදිංචි කිරීමේ සහතිකය ලැබුණ', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-GOV-05', poduStatus: 'රජයේ අයිතිය', poduGroupLabel: 'පොදු රජයේ අයිතිය · රජයේ ඉඩම් ලියාපදිංචිය', subStatusSi: 'ලි. ප. කිරීමේ විස්තර ඉඩම් අමාත්‍යාංශයට වාර්තා කළා', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-GOV-06', poduStatus: 'රජයේ අයිතිය', poduGroupLabel: 'පොදු රජයේ අයිතිය · රජයේ ඉඩම් ලියාපදිංචිය', subStatusSi: 'ලි. ප. කිරීමේ විස්තර ඉල්ලුම් අමාත්‍යාංශයට වාර්තා කළා', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-GOV-07', poduStatus: 'රජයේ අයිතිය', poduGroupLabel: 'පොදු රජයේ අයිතිය · රජයේ ඉඩම් ලියාපදිංචිය', subStatusSi: 'ලිපිගොනුව වසා ලේඛණාගාරයට භාර දුන්නා', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 2 හෝ 6 (Page 3 - maps to වෙනත්)
+  { id: 'BI13-2OR6-01', poduStatus: '2 හෝ 6', poduGroupLabel: 'පොදු 2 හෝ 6 · මැනීමට අවහිර කිරීම', subStatusSi: 'මැනීමට අවහිර කිරීම', stageCode: '08_SECTION_6_SURVEY', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-2OR6-02', poduStatus: '2 හෝ 6', poduGroupLabel: 'පොදු 2 හෝ 6 · මැනීමට අවහිර කිරීම', subStatusSi: 'මැනීමට අවහිර කරන බවට මැනුම් අධිකාරියෙන් වාර්තා වුණා', stageCode: '08_SECTION_6_SURVEY', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-2OR6-03', poduStatus: '2 හෝ 6', poduGroupLabel: 'පොදු 2 හෝ 6 · මැනීමට අවහිර කිරීම', subStatusSi: 'මැනුම් කිරීමට ආරක්ෂාව සලසන ලෙස පොලිස් ස්ථානාධිපතිට දැනුම් දුන්නා', stageCode: '08_SECTION_6_SURVEY', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 15 (Page 3)
+  { id: 'BI13-15-01', poduStatus: '15', poduGroupLabel: 'පොදු 15 · 15 වගන්තිය', subStatusSi: '7 දැන්වීම යටතේ හිමිකම් කියන්නෙකු ඉදිරිපත් නොවීම', stageCode: '11_SECTION_9', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-15-02', poduStatus: '15', poduGroupLabel: 'පොදු 15 · 15 වගන්තිය', subStatusSi: '15 වගන්තියේ දැන්වීම පිළියෙල කළා', stageCode: '11_SECTION_9', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-15-03', poduStatus: '15', poduGroupLabel: 'පොදු 15 · 15 වගන්තිය', subStatusSi: 'ග්‍රා. නි. ලවා ඉඩමේ ප්‍රසිද්ධ කරවූවා', stageCode: '11_SECTION_9', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-15-04', poduStatus: '15', poduGroupLabel: 'පොදු 15 · 15 වගන්තිය', subStatusSi: 'නැවත පරීක්ෂණ ආරම්භ කළා', stageCode: '11_SECTION_9', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 44 (Page 4-5)
+  { id: 'BI13-44-01', poduStatus: '44', poduGroupLabel: 'පොදු 44 · 44 පැවරීම', subStatusSi: 'පැවරීම සඳහා ඉඩම් අමාත්‍යාංශයේ අනුමැතිය ඉල්ලුවා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-44-02', poduStatus: '44', poduGroupLabel: 'පොදු 44 · 44 පැවරීම', subStatusSi: 'අනුමැතිය ලැබුණ', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-44-03', poduStatus: '44', poduGroupLabel: 'පොදු 44 · 44 පැවරීම', subStatusSi: 'පැවරුම් සහතිකය පිළියෙල කළා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-44-04', poduStatus: '44', poduGroupLabel: 'පොදු 44 · 44 පැවරීම', subStatusSi: 'පැවරුම් සහතිකය මුද්‍රණය සඳහා භාර දුන්නා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-44-05', poduStatus: '44', poduGroupLabel: 'පොදු 44 · 44 පැවරීම', subStatusSi: 'මුද්‍රිත ගැසට් පත ලැබුණ', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-44-06', poduStatus: '44', poduGroupLabel: 'පොදු 44 · 44 පැවරීම', subStatusSi: 'අදාළ ආයතනයට දැනුම් දුන්නා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-44-07', poduStatus: '44', poduGroupLabel: 'පොදු 44 · 44 පැවරීම', subStatusSi: 'ඉඩම් අමාත්‍යාංශයට වාර්තා කළා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-44-08', poduStatus: '44', poduGroupLabel: 'පොදු 44 · 44 පැවරීම', subStatusSi: 'ඉල්ලුම් අමාත්‍යාංශයට වාර්තා කළා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 39 (Page 5: 39(1) & 39 අ (1))
+  { id: 'BI13-39-01', poduStatus: '39', poduGroupLabel: 'පොදු 39 · 39(1) ප්‍රත්‍යාදිෂ්ට කිරීම', subStatusSi: 'නියෝගය සහිත ගැසට් පත අමාත්‍යාංශයෙන් ලැබුණ', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-39-02', poduStatus: '39', poduGroupLabel: 'පොදු 39 · 39(1) ප්‍රත්‍යාදිෂ්ට කිරීම', subStatusSi: 'ඉඩම් හිමියන්ට දැනුම් දුන්නා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-39-03', poduStatus: '39', poduGroupLabel: 'පොදු 39 · 39(1) ප්‍රත්‍යාදිෂ්ට කිරීම', subStatusSi: 'ග්‍රා. නි. ලවා ප්‍රසිද්ධ කරවූවා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-39A-01', poduStatus: '39', poduGroupLabel: 'පොදු 39 · 39 අ (1) යටතේ අවසතු කිරීම', subStatusSi: 'ඉඩම් අමාත්‍යාංශයෙන් වාර්තාවක් කැඳවනු ලැබුවා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-39A-02', poduStatus: '39', poduGroupLabel: 'පොදු 39 · 39 අ (1) යටතේ අවසතු කිරීම', subStatusSi: 'වාර්තාව සැපයුවා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-39A-03', poduStatus: '39', poduGroupLabel: 'පොදු 39 · 39 අ (1) යටතේ අවසතු කිරීම', subStatusSi: 'අවසතු ආඥාව සහිත ගැසට්පත ලැබුණ', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-39A-04', poduStatus: '39', poduGroupLabel: 'පොදු 39 · 39 අ (1) යටතේ අවසතු කිරීම', subStatusSi: 'ග්‍රා. නි. ලවා ප්‍රසිද්ධ කරවූවා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-39A-05', poduStatus: '39', poduGroupLabel: 'පොදු 39 · 39 අ (1) යටතේ අවසතු කිරීම', subStatusSi: 'ආඥාව භාෂාත්‍රයෙන් පිළියෙල කළා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-39A-06', poduStatus: '39', poduGroupLabel: 'පොදු 39 · 39 අ (1) යටතේ අවසතු කිරීම', subStatusSi: 'පුවත්පත්වල පල කළා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-39A-07', poduStatus: '39', poduGroupLabel: 'පොදු 39 · 39 අ (1) යටතේ අවසතු කිරීම', subStatusSi: 'නියමය ඉඩමේද ප්‍රසිද්ධ කරවූවා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-39A-08', poduStatus: '39', poduGroupLabel: 'පොදු 39 · 39 අ (1) යටතේ අවසතු කිරීම', subStatusSi: 'අයිතිකරුවන්ට ඉඩමේ භුක්තිය ලිඛිතව භාර දුන්නා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-39A-09', poduStatus: '39', poduGroupLabel: 'පොදු 39 · 39 අ (1) යටතේ අවසතු කිරීම', subStatusSi: 'ඉඩම් අමාත්‍යාංශයට වාර්තා කළා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-39A-10', poduStatus: '39', poduGroupLabel: 'පොදු 39 · 39 අ (1) යටතේ අවසතු කිරීම', subStatusSi: 'ඉල්ලුම් අමාත්‍යාංශයට වාර්තා කළා', stageCode: '16_SECTION_38', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 42 (Page 5 - maps to වෙනත්)
+  { id: 'BI13-42-01', poduStatus: '42', poduGroupLabel: 'පොදු 42 · 42 ඉවත් කිරීම', subStatusSi: 'අදාළ ලියවිලි සහිත මෝසමක් පිළියෙල කළා', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-42-02', poduStatus: '42', poduGroupLabel: 'පොදු 42 · 42 ඉවත් කිරීම', subStatusSi: 'මහේස්ත්‍රාත් උසාවියට ඉදිරිපත් කළා', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-42-03', poduStatus: '42', poduGroupLabel: 'පොදු 42 · 42 ඉවත් කිරීම', subStatusSi: 'ඉවත් කිරීමේ උසාවි නියෝගය ලැබුණ', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-42-04', poduStatus: '42', poduGroupLabel: 'පොදු 42 · 42 ඉවත් කිරීම', subStatusSi: 'කැමැත්තෙන් ඉවත් වුණා', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-42-05', poduStatus: '42', poduGroupLabel: 'පොදු 42 · 42 ඉවත් කිරීම', subStatusSi: 'පිස්කල් මඟින් නිරවුල් භුක්තිය බාරගත්තා', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+
+  // Podu 50 (Page 5)
+  { id: 'BI13-50-01', poduStatus: '50', poduGroupLabel: 'පොදු 50 · 50 වගන්තිය', subStatusSi: 'ඉඩම් අමාත්‍යාංශයෙන් නියමය ලැබුණ', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-50-02', poduStatus: '50', poduGroupLabel: 'පොදු 50 · 50 වගන්තිය', subStatusSi: 'ඒ බව හිමිකම් කියන්නන්ට ලිඛිතව දැනුම් දුන්නා', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+  { id: 'BI13-50-03', poduStatus: '50', poduGroupLabel: 'පොදු 50 · 50 වගන්තිය', subStatusSi: 'ඉඩම් අමාත්‍යාංශයට වාර්තා කළා', stageCode: '17_HANDOVER', allowedDays: 14, periodLabelSi: 'සති 02' },
+];
+
+export function stageToDefaultPodu(stageCode?: AcquisitionStageCode): PoduStatusCode {
+  switch (stageCode) {
+    case '03_SECTION_2':
+    case '04_ADVANCE_TRACING':
+    case '01_APPLICATION':
+    case '02_MINISTRY_APPROVAL':
+      return '2';
+    case '05_SECTION_4':
+    case '06_OBJECTION_INQUIRY':
+      return '4';
+    case '07_SECTION_5':
+      return '5';
+    case '08_SECTION_6_SURVEY':
+      return '6';
+    case '09_SECTION_7':
+    case '10_SECTION_8':
+      return '7';
+    case '11_SECTION_9':
+      return '9';
+    case '12_SECTION_10':
+    case '13_VALUATION':
+      return '10';
+    case '14_SECTION_17_AWARD':
+      return '17';
+    case '15_COMPENSATION':
+      return 'වන්දි';
+    case '16_SECTION_38':
+    case '16A_SECTION_38A_PROVISO':
+      return '38';
+    case '17_HANDOVER':
+      return 'රජයේ අයිතිය';
+    default:
+      return '2';
+  }
+}
+
+export function resolveSubStatusDef(
+  subStatusText?: string,
+  fallbackStage?: AcquisitionStageCode
+): BI13StatusOption | undefined {
+  if (subStatusText) {
+    const clean = subStatusText.trim();
+    const byId = BI13_SUB_STATUSES.find((s) => s.id === clean);
+    if (byId) return byId;
+    const exact = BI13_SUB_STATUSES.find((s) => s.subStatusSi === clean);
+    if (exact) return exact;
+    const partial = BI13_SUB_STATUSES.find(
+      (s) => clean.includes(s.subStatusSi) || s.subStatusSi.includes(clean)
+    );
+    if (partial) return partial;
+  }
+  if (fallbackStage) {
+    return BI13_SUB_STATUSES.find((s) => s.stageCode === fallbackStage);
+  }
+  return undefined;
+}
+
+export function resolveParcelPoduStatus(
+  parcel: Pick<LandParcel, 'podu_status' | 'sub_status' | 'current_status'>
+): PoduStatusCode {
+  if (parcel.podu_status) {
+    const found = BI13_SUB_STATUSES.find((s) => s.poduStatus === parcel.podu_status);
+    if (found) return found.poduStatus;
+    if ((QUARTERLY_PODU_COLUMNS as readonly string[]).includes(parcel.podu_status)) {
+      return parcel.podu_status as PoduStatusCode;
+    }
+    if (parcel.podu_status === '2 හෝ 6' || parcel.podu_status === '42') {
+      return parcel.podu_status;
+    }
+  }
+  if (parcel.sub_status) {
+    const def = resolveSubStatusDef(parcel.sub_status, parcel.current_status);
+    if (def) return def.poduStatus;
+  }
+  return stageToDefaultPodu(parcel.current_status);
+}
+
+export function resolveMatrixPoduColumn(podu: PoduStatusCode): QuarterlyPoduColumn | 'වෙනත්' {
+  if (podu === '2 හෝ 6' || podu === '42') return 'වෙනත්';
+  if ((QUARTERLY_PODU_COLUMNS as readonly string[]).includes(podu)) {
+    return podu as QuarterlyPoduColumn;
+  }
+  return 'වෙනත්';
+}
+
+export function computeSlaDueDate(enteredDate: string, allowedDays: number): string {
+  const baseMs = enteredDate ? Date.parse(enteredDate) : Date.now();
+  const safeBase = Number.isFinite(baseMs) ? baseMs : Date.now();
+  return new Date(safeBase + Math.max(1, allowedDays) * 86400000).toISOString().slice(0, 10);
+}
+
+export function parseExtentToHectares(extentStr: string): number {
+  if (!extentStr) return 0;
+  const s = extentStr.trim();
+
+  // Direct Hectare formats: "0.245 ha", "1.2 Hectares", "0.50 හෙක්"
+  const haMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:ha|hectare|hectares|හෙක්)/i);
+  if (haMatch) {
+    const val = Number(haMatch[1]);
+    return Number.isFinite(val) ? val : 0;
+  }
+
+  // Sri Lankan A-R-P format: e.g. "0A-1R-14.5P" or "1A 2R 10P"
+  const arpMatch = s.match(/(\d+(?:\.\d+)?)\s*A[\s-]+(\d+(?:\.\d+)?)\s*R[\s-]+(\d+(?:\.\d+)?)\s*P/i);
+  if (arpMatch) {
+    const acres = Number(arpMatch[1] || 0);
+    const roods = Number(arpMatch[2] || 0);
+    const perches = Number(arpMatch[3] || 0);
+    const totalPerches = acres * 160 + roods * 40 + perches;
+    return Number((totalPerches * 0.002529285).toFixed(4));
+  }
+
+  // Perches format: e.g. "18.5 Perches" or "18.5 P"
+  const perchMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:perches|perch|p\b|පර්චස්)/i);
+  if (perchMatch) {
+    const perches = Number(perchMatch[1]);
+    return Number.isFinite(perches) ? Number((perches * 0.002529285).toFixed(4)) : 0;
+  }
+
+  return 0;
+}
+
+export function createEmptyDataset(): LandAcquisitionDataset {
+  return {
+    Land_projects: [],
+    land_parcel: [],
+    Land_person: [],
+    land_compensation: [],
+    land_interest: [],
+    land_payments: [],
+    Users: [],
+    notifications: [],
+    status_workflow_alerts: [],
+    land_status_history: [],
+    land_parcel_person_stages: [],
+    land_interest_status_history: [],
+    Parcels_persons_deadlines: [],
+    audit_log: [],
+    parcel_gis_media: {},
+  };
+}
+

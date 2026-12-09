@@ -44,12 +44,16 @@ import { ParcelMapAndKmlView } from './components/ParcelMapAndKmlView';
 import { DriveMediaAndStorageView } from './components/DriveMediaAndStorageView';
 import { QuarterlyReportAndAlertsView } from './components/QuarterlyReportAndAlertsView';
 import { AppsScriptDeploymentView } from './components/AppsScriptDeploymentView';
+import { CleanDataWorkbench } from './components/CleanDataWorkbench';
 import { createMataraSeedDataset } from './data/mataraSeedData';
 import { pickLang, stageLabel, stageResponsible, t } from './i18n/labels';
 import {
+  batchAppendViaAppsScript,
   ensureDriveFolderStructure,
   fetchDriveQuota,
   initGoogleWorkspaceAuth,
+  initializeCleanSheetViaAppsScript,
+  isValidAppsScriptUrl,
   loadDatasetFromAppsScript,
   loadDatasetFromGoogleSheet,
   mutateRecordViaAppsScript,
@@ -61,8 +65,14 @@ import {
 } from './services/googleWorkspace';
 import {
   ACQUISITION_STAGES,
+  BI13_SUB_STATUSES,
+  computeSlaDueDate,
+  createEmptyDataset,
+  resolveParcelPoduStatus,
+  resolveSubStatusDef,
   type AcquisitionStageCode,
   type AuditLogEntry,
+  type BI13StatusOption,
   type DriveMediaItem,
   type LandAcquisitionDataset,
   type LandCompensation,
@@ -74,6 +84,7 @@ import {
   type Language,
   type LatLngPoint,
   type ProjectStatus,
+  type StatusWorkflowAlert,
   type ThemeMode,
 } from './types/landAcquisition';
 import { buildFullDatasetWorkbook, downloadBlob } from './utils/excelExport';
@@ -84,6 +95,7 @@ const LAST_BACKUP_STORAGE_KEY = 'matara_la_last_excel_backup_iso';
 const THEME_STORAGE_KEY = 'matara_la_theme';
 const LANG_STORAGE_KEY = 'matara_la_lang';
 const DATASET_STORAGE_KEY = 'matara_la_dataset_v2';
+const GAS_URL_STORAGE_KEY = 'matara_la_gas_url';
 
 export default function App() {
   const [lang, setLang] = useState<Language>(() => {
@@ -149,7 +161,16 @@ export default function App() {
   const [workspaceToken, setWorkspaceToken] = useState<string | null>(null);
   const [workspaceEmail, setWorkspaceEmail] = useState<string | null>(null);
   const [spreadsheetInput, setSpreadsheetInput] = useState('');
-  const [gasUrlInput, setGasUrlInput] = useState('');
+  const [gasUrlInput, setGasUrlInput] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(GAS_URL_STORAGE_KEY);
+      if (saved && saved.trim()) return saved.trim();
+    } catch {
+      // ignore
+    }
+    return String(import.meta.env.VITE_GAS_WEBAPP_URL || '').trim();
+  });
+  const [showCleanWorkbench, setShowCleanWorkbench] = useState(false);
   const [sheetSyncStatus, setSheetSyncStatus] = useState<string | null>(null);
   const [driveQuota, setDriveQuota] = useState<DriveQuotaInfo | null>(null);
   const [driveFolders, setDriveFolders] = useState<DriveFolderBundle | null>(null);
@@ -187,6 +208,18 @@ export default function App() {
       // ignore storage quota errors on large attachments
     }
   }, [dataset]);
+
+  useEffect(() => {
+    try {
+      if (gasUrlInput.trim()) {
+        localStorage.setItem(GAS_URL_STORAGE_KEY, gasUrlInput.trim());
+      } else {
+        localStorage.removeItem(GAS_URL_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }, [gasUrlInput]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -257,26 +290,40 @@ export default function App() {
     if (!workspaceToken || !spreadsheetInput.trim()) return;
     setSheetSyncStatus('Reading Google Sheet non-destructively...');
     try {
-      const result = await loadDatasetFromGoogleSheet(workspaceToken, spreadsheetInput, dataset);
+      const result = await loadDatasetFromGoogleSheet(workspaceToken, spreadsheetInput, dataset, { cleanReplace: true });
       setDataset(result.dataset);
       setSheetSyncStatus(
-        `Connected "${result.title}" (${result.sheetTabs.length} tabs loaded without altering existing records).`
+        `Connected "${result.title}" (${result.sheetTabs.length} tabs loaded cleanly).`
       );
     } catch (err) {
       setSheetSyncStatus(err instanceof Error ? err.message : 'Failed to sync Google Sheet');
     }
   };
 
-  const handleSyncFromAppsScript = async () => {
-    if (!gasUrlInput.trim()) return;
-    setSheetSyncStatus('Connecting to Google Apps Script Web App...');
+  const handleSyncFromAppsScript = async (silent = false, urlOverride?: string) => {
+    const targetUrl = (urlOverride ?? gasUrlInput).trim();
+    if (!isValidAppsScriptUrl(targetUrl)) return;
+    if (!silent) setSheetSyncStatus('Connecting to Google Apps Script Web App...');
     try {
-      const result = await loadDatasetFromAppsScript(gasUrlInput, dataset);
-      setDataset(result.dataset);
+      const result = await loadDatasetFromAppsScript(targetUrl, dataset, { cleanReplace: true });
+      if (!silent || result.dataset.Land_projects.length > 0 || result.dataset.land_parcel.length > 0) {
+        setDataset(result.dataset);
+      }
       if (result.quota) setDriveQuota(result.quota);
-      setSheetSyncStatus('Connected via Google Apps Script Web App (existing Sheet data preserved).');
+      setSheetSyncStatus('Synced with Google Sheet via Apps Script Web App.');
     } catch (err) {
-      setSheetSyncStatus(err instanceof Error ? err.message : 'Failed to connect Apps Script URL');
+      if (!silent) {
+        setSheetSyncStatus(err instanceof Error ? err.message : 'Failed to connect Apps Script URL');
+      }
+    }
+  };
+
+  const handleAuthenticatedUser = (token: string, user: AuthSessionUser) => {
+    setAuthToken(token);
+    setCurrentUser(user);
+    setPreviewMode(false);
+    if (isValidAppsScriptUrl(gasUrlInput)) {
+      void handleSyncFromAppsScript(true, gasUrlInput);
     }
   };
 
@@ -448,11 +495,57 @@ export default function App() {
 
   const handleSaveParcel = (pcl: LandParcel, mode: 'create' | 'edit') => {
     if (!canMutateData) return;
+    const subDef = resolveSubStatusDef(pcl.sub_status, pcl.current_status);
+    const podu = resolveParcelPoduStatus(pcl);
+    const allowedDays = pcl.allowed_days || subDef?.allowedDays || 14;
+    const enteredDate = pcl.status_date || new Date().toISOString().slice(0, 10);
+    const enrichedParcel: LandParcel = {
+      ...pcl,
+      podu_status: podu,
+      allowed_days: allowedDays,
+      period_label: pcl.period_label || subDef?.periodLabelSi || 'සති 02',
+      status_date: enteredDate,
+    };
+    const prevParcel = dataset.land_parcel.find((p) => p.id === pcl.id);
+    const statusOrDateChanged =
+      mode === 'create' ||
+      !prevParcel ||
+      prevParcel.sub_status !== enrichedParcel.sub_status ||
+      prevParcel.current_status !== enrichedParcel.current_status ||
+      prevParcel.status_date !== enrichedParcel.status_date;
+
+    const createdAlert: StatusWorkflowAlert | null =
+      statusOrDateChanged && podu !== 'රජයේ අයිතිය'
+        ? {
+            id: `ALR-${Date.now()}`,
+            workflow_code: `BI13-${podu}`,
+            project_id: enrichedParcel.project_id,
+            parcel_id: enrichedParcel.id,
+            person_id: '',
+            compensation_id: '',
+            interest_id: '',
+            latest_status: enrichedParcel.current_status,
+            next_status: enrichedParcel.current_status,
+            allowed_days: allowedDays,
+            entered_date: enteredDate,
+            due_date: computeSlaDueDate(enteredDate, allowedDays),
+            is_completed: false,
+            completed_by: '',
+            completed_at: '',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            sub_status: enrichedParcel.sub_status,
+            podu_status: podu,
+            period_label: enrichedParcel.period_label,
+            status_note: subDef?.optionalNote,
+          }
+        : null;
+
     setDataset((prev) => {
       const nextGis = { ...prev.parcel_gis_media };
-      if (!nextGis[pcl.id]) {
-        nextGis[pcl.id] = {
-          parcel_id: pcl.id,
+      if (!nextGis[enrichedParcel.id]) {
+        nextGis[enrichedParcel.id] = {
+          parcel_id: enrichedParcel.id,
           centroid: { lat: 5.9485, lng: 80.5353 },
           polygon: [
             { lat: 5.9481, lng: 80.5349 },
@@ -466,12 +559,20 @@ export default function App() {
       return {
         ...prev,
         land_parcel:
-          mode === 'create' ? [pcl, ...prev.land_parcel] : prev.land_parcel.map((p) => (p.id === pcl.id ? pcl : p)),
+          mode === 'create'
+            ? [enrichedParcel, ...prev.land_parcel]
+            : prev.land_parcel.map((p) => (p.id === enrichedParcel.id ? enrichedParcel : p)),
+        status_workflow_alerts: createdAlert
+          ? [createdAlert, ...prev.status_workflow_alerts]
+          : prev.status_workflow_alerts,
         parcel_gis_media: nextGis,
-        audit_log: [makeAuditEntry(mode.toUpperCase(), 'land_parcel', pcl.id, pcl.parcel_number), ...prev.audit_log],
+        audit_log: [makeAuditEntry(mode.toUpperCase(), 'land_parcel', enrichedParcel.id, enrichedParcel.parcel_number), ...prev.audit_log],
       };
     });
-    syncGas(mode === 'create' ? 'appendRecord' : 'updateRecord', 'land_parcel', pcl as unknown as Record<string, unknown>, pcl.id);
+    syncGas(mode === 'create' ? 'appendRecord' : 'updateRecord', 'land_parcel', enrichedParcel as unknown as Record<string, unknown>, enrichedParcel.id);
+    if (createdAlert) {
+      syncGas('appendRecord', 'status_workflow_alerts', createdAlert as unknown as Record<string, unknown>, createdAlert.id);
+    }
   };
 
   const handleSavePerson = (per: LandPerson, mode: 'create' | 'edit') => {
@@ -560,67 +661,173 @@ export default function App() {
     syncGas('deleteRecord', sheetMap[entity], {}, id);
   };
 
-  const handleAdvanceParcelStage = (parcelId: string, nextStage: AcquisitionStageCode) => {
+  const handleResetEmptyDataset = () => {
     if (!canMutateData) return;
-    const today = new Date().toISOString().slice(0, 10);
-    setDataset((prev) => {
-      const target = prev.land_parcel.find((p) => p.id === parcelId);
-      if (!target) return prev;
-      const stageIdx = ACQUISITION_STAGES.findIndex((s) => s.code === nextStage);
-      const nextStageDef = ACQUISITION_STAGES[Math.min(ACQUISITION_STAGES.length - 1, Math.max(0, stageIdx + 1))];
-      const currentDef = ACQUISITION_STAGES[stageIdx];
-      const dueDate = new Date(Date.now() + (currentDef?.defaultAllowedDays || 14) * 86400000)
-        .toISOString()
-        .slice(0, 10);
+    setDataset(createEmptyDataset());
+    setInspectedProjectId(null);
+    setSelectedParcelId(null);
+  };
 
+  const handleInitializeCleanSheet = async (clearExisting: boolean) => {
+    if (!canMutateData || !isValidAppsScriptUrl(gasUrlInput)) return;
+    await initializeCleanSheetViaAppsScript(gasUrlInput, clearExisting);
+    if (clearExisting) {
+      setDataset(createEmptyDataset());
+      setInspectedProjectId(null);
+      setSelectedParcelId(null);
+    }
+    setSheetSyncStatus('Clean 14-tab headers initialized in Google Sheet.');
+  };
+
+  const handleCommitCleanedBatch = async (payload: {
+    projects: LandProject[];
+    parcels: LandParcel[];
+    persons: LandPerson[];
+    alerts: StatusWorkflowAlert[];
+    pushToGas: boolean;
+  }) => {
+    if (!canMutateData) return;
+    setDataset((prev) => {
+      const existingProjIds = new Set(prev.Land_projects.map((p) => p.id));
+      const nextProjects = [
+        ...payload.projects.filter((p) => !existingProjIds.has(p.id)),
+        ...prev.Land_projects,
+      ];
+      const nextGis = { ...prev.parcel_gis_media };
+      payload.parcels.forEach((pcl, idx) => {
+        if (!nextGis[pcl.id]) {
+          const offset = (idx % 6) * 0.0008;
+          nextGis[pcl.id] = {
+            parcel_id: pcl.id,
+            centroid: { lat: 5.9485 + offset, lng: 80.5353 + offset },
+            polygon: [
+              { lat: 5.9481 + offset, lng: 80.5349 + offset },
+              { lat: 5.9481 + offset, lng: 80.5357 + offset },
+              { lat: 5.9489 + offset, lng: 80.5357 + offset },
+              { lat: 5.9489 + offset, lng: 80.5349 + offset },
+            ],
+            media: [],
+          };
+        }
+      });
       return {
         ...prev,
-        land_parcel: prev.land_parcel.map((p) =>
-          p.id === parcelId ? { ...p, current_status: nextStage, status_date: today } : p
-        ),
-        land_status_history: [
-          {
-            id: `HIS-${Date.now()}`,
-            parcel_id: parcelId,
-            previous_status: target.current_status,
-            new_status: nextStage,
-            status_date: today,
-            action_note: `Stage updated by ${currentUser?.full_name || 'Subject Officer'}`,
-            created_at: new Date().toISOString(),
-          },
-          ...prev.land_status_history,
-        ],
-        status_workflow_alerts:
-          nextStage !== '17_HANDOVER' && nextStageDef
-            ? [
-                {
-                  id: `ALR-${Date.now()}`,
-                  workflow_code: `SLA-${nextStage}`,
-                  project_id: target.project_id,
-                  parcel_id: target.id,
-                  person_id: '',
-                  compensation_id: '',
-                  interest_id: '',
-                  latest_status: nextStage,
-                  next_status: nextStageDef.code,
-                  allowed_days: currentDef?.defaultAllowedDays || 14,
-                  entered_date: today,
-                  due_date: dueDate,
-                  is_completed: false,
-                  completed_by: '',
-                  completed_at: '',
-                  created_at: new Date().toISOString(),
-                  updated_at: new Date().toISOString(),
-                },
-                ...prev.status_workflow_alerts,
-              ]
-            : prev.status_workflow_alerts,
+        Land_projects: nextProjects,
+        land_parcel: [...payload.parcels, ...prev.land_parcel],
+        Land_person: [...payload.persons, ...prev.Land_person],
+        status_workflow_alerts: [...payload.alerts, ...prev.status_workflow_alerts],
+        parcel_gis_media: nextGis,
         audit_log: [
-          makeAuditEntry('STAGE_UPDATE', 'land_parcel', parcelId, `${target.parcel_number}: ${target.current_status} → ${nextStage}`),
+          makeAuditEntry(
+            'BATCH_CLEAN_IMPORT',
+            'land_parcel',
+            `${payload.projects.length}P/${payload.parcels.length}L`,
+            `Imported ${payload.projects.length} project(s), ${payload.parcels.length} parcel(s)`
+          ),
           ...prev.audit_log,
         ],
       };
     });
+
+    if (payload.pushToGas && isValidAppsScriptUrl(gasUrlInput)) {
+      await batchAppendViaAppsScript(gasUrlInput, {
+        Land_projects: payload.projects,
+        land_parcel: payload.parcels,
+        Land_person: payload.persons,
+        status_workflow_alerts: payload.alerts,
+      });
+      setSheetSyncStatus(`Pushed ${payload.parcels.length} normalized parcel(s) to Google Sheet.`);
+    }
+  };
+
+  const handleAdvanceParcelStage = (
+    parcelId: string,
+    nextStage: AcquisitionStageCode,
+    subStatusOpt?: BI13StatusOption,
+    customDate?: string
+  ) => {
+    if (!canMutateData) return;
+    const target = dataset.land_parcel.find((p) => p.id === parcelId);
+    if (!target) return;
+
+    const enteredDate = customDate || target.status_date || new Date().toISOString().slice(0, 10);
+    const stageIdx = ACQUISITION_STAGES.findIndex((s) => s.code === nextStage);
+    const nextStageDef = ACQUISITION_STAGES[Math.min(ACQUISITION_STAGES.length - 1, Math.max(0, stageIdx + 1))];
+    const currentDef = ACQUISITION_STAGES[stageIdx];
+    const allowedDays = subStatusOpt?.allowedDays || currentDef?.defaultAllowedDays || 14;
+    const dueDate = computeSlaDueDate(enteredDate, allowedDays);
+    const poduStatus = subStatusOpt?.poduStatus || resolveParcelPoduStatus({ ...target, current_status: nextStage });
+    const periodLabel = subStatusOpt?.periodLabelSi || (allowedDays >= 28 ? 'මාස 01' : allowedDays >= 21 ? 'සති 03' : 'සති 02');
+    const subStatusText = subStatusOpt?.subStatusSi || target.sub_status || '';
+
+    const updatedParcel: LandParcel = {
+      ...target,
+      current_status: nextStage,
+      status_date: enteredDate,
+      sub_status: subStatusText,
+      podu_status: poduStatus,
+      allowed_days: allowedDays,
+      period_label: periodLabel,
+    };
+
+    const newAlert: StatusWorkflowAlert | null =
+      poduStatus !== 'රජයේ අයිතිය' && nextStageDef
+        ? {
+            id: `ALR-${Date.now()}`,
+            workflow_code: subStatusOpt ? `BI13-${poduStatus}` : `SLA-${nextStage}`,
+            project_id: target.project_id,
+            parcel_id: target.id,
+            person_id: '',
+            compensation_id: '',
+            interest_id: '',
+            latest_status: nextStage,
+            next_status: nextStageDef.code,
+            allowed_days: allowedDays,
+            entered_date: enteredDate,
+            due_date: dueDate,
+            is_completed: false,
+            completed_by: '',
+            completed_at: '',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            sub_status: subStatusText,
+            podu_status: poduStatus,
+            period_label: periodLabel,
+            status_note: subStatusOpt?.optionalNote,
+          }
+        : null;
+
+    setDataset((prev) => ({
+      ...prev,
+      land_parcel: prev.land_parcel.map((p) => (p.id === parcelId ? updatedParcel : p)),
+      land_status_history: [
+        {
+          id: `HIS-${Date.now()}`,
+          parcel_id: parcelId,
+          previous_status: target.sub_status || target.current_status,
+          new_status: subStatusText || nextStage,
+          status_date: enteredDate,
+          action_note: `Updated by ${currentUser?.full_name || 'Subject Officer'} (Podu ${poduStatus})`,
+          created_at: new Date().toISOString(),
+        },
+        ...prev.land_status_history,
+      ],
+      status_workflow_alerts: newAlert ? [newAlert, ...prev.status_workflow_alerts] : prev.status_workflow_alerts,
+      audit_log: [
+        makeAuditEntry(
+          'STAGE_UPDATE',
+          'land_parcel',
+          parcelId,
+          `${target.parcel_number}: [Podu ${poduStatus}] ${subStatusText || nextStage}`
+        ),
+        ...prev.audit_log,
+      ],
+    }));
+
+    syncGas('updateRecord', 'land_parcel', updatedParcel as unknown as Record<string, unknown>, updatedParcel.id);
+    if (newAlert) {
+      syncGas('appendRecord', 'status_workflow_alerts', newAlert as unknown as Record<string, unknown>, newAlert.id);
+    }
   };
 
   const handleCompleteAlert = (alertId: string) => {
@@ -760,11 +967,7 @@ export default function App() {
         onChangeLang={setLang}
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-        onAuthenticated={(token, user) => {
-          setAuthToken(token);
-          setCurrentUser(user);
-          setPreviewMode(false);
-        }}
+        onAuthenticated={handleAuthenticatedUser}
         onEnterPreview={() => setPreviewMode(true)}
         gasUrlInput={gasUrlInput}
         onGasUrlInputChange={setGasUrlInput}
@@ -1350,14 +1553,24 @@ export default function App() {
                       </button>
 
                       {canMutateData && (
-                        <button
-                          type="button"
-                          onClick={() => setCrudModal({ entity: 'project', mode: 'create' })}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-700 via-purple-700 to-amber-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:opacity-95"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          {t(lang, 'newProject')}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setShowCleanWorkbench((v) => !v)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 bg-white/80 px-3.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-amber-400/30 dark:bg-violet-950 dark:text-amber-200"
+                          >
+                            <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+                            {pickLang(lang, 'දත්ත පිරිසිදු / අලුත් Sheet', 'தரவு சுத்திகரிப்பு / Sheet', 'Clean Sheet / Copy-Paste')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCrudModal({ entity: 'project', mode: 'create' })}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-700 via-purple-700 to-amber-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:opacity-95"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            {t(lang, 'newProject')}
+                          </button>
+                        </>
                       )}
 
                       {canPrintData && (
@@ -1373,6 +1586,18 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+
+                {(showCleanWorkbench || (canMutateData && dataset.Land_projects.length === 0)) && (
+                  <CleanDataWorkbench
+                    lang={lang}
+                    dataset={dataset}
+                    canMutate={canMutateData}
+                    gasUrlInput={gasUrlInput}
+                    onResetEmptyDataset={handleResetEmptyDataset}
+                    onInitializeCleanSheet={handleInitializeCleanSheet}
+                    onCommitCleanedBatch={handleCommitCleanedBatch}
+                  />
+                )}
 
                 {/* Projects Register Table */}
                 <div className="royal-glass overflow-hidden rounded-2xl">
@@ -1511,32 +1736,71 @@ export default function App() {
                           const owners = dataset.Land_person.filter((per) => per.parcel_id === pcl.id);
                           const comps = dataset.land_compensation.filter((c) => c.parcel_id === pcl.id);
                           const stageDef = ACQUISITION_STAGES.find((s) => s.code === pcl.current_status);
+                          const matchedSub = resolveSubStatusDef(pcl.sub_status, pcl.current_status);
+                          const poduCode = resolveParcelPoduStatus(pcl);
+                          const allowedDays = pcl.allowed_days || matchedSub?.allowedDays || stageDef?.defaultAllowedDays || 14;
+                          const periodLabel = pcl.period_label || matchedSub?.periodLabelSi || 'සති 02';
+                          const dueDate = computeSlaDueDate(pcl.status_date, allowedDays);
                           return (
                             <div key={pcl.id} className="rounded-2xl border border-violet-200/80 bg-white/60 p-4 text-xs dark:border-violet-700/60 dark:bg-violet-950/50">
-                              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-violet-200/60 pb-3 dark:border-violet-800">
+                              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-violet-200/60 pb-3 dark:border-violet-800">
                                 <div>
-                                  <p className="font-mono text-sm font-bold text-violet-950 dark:text-amber-200">
-                                    {pcl.parcel_number} ({pcl.lotNo}, {pcl.block})
-                                  </p>
-                                  <p className="text-violet-700 dark:text-violet-300">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="rounded-md bg-violet-700 px-2 py-0.5 font-mono text-[11px] font-bold text-white dark:bg-amber-500 dark:text-violet-950">
+                                      පොදු {poduCode}
+                                    </span>
+                                    <p className="font-mono text-sm font-bold text-violet-950 dark:text-amber-200">
+                                      {pcl.parcel_number} ({pcl.lotNo}, {pcl.block})
+                                    </p>
+                                    <span className="rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 font-mono text-[11px] font-bold text-rose-800 tabular-nums dark:border-amber-400/30 dark:bg-amber-950/50 dark:text-amber-200">
+                                      {periodLabel} · Alert: {dueDate}
+                                    </span>
+                                  </div>
+                                  <p className="mt-1 text-violet-700 dark:text-violet-300">
                                     {pcl.surveyPlan} · {pcl.land_extent} · {pcl.GnDivision}
                                   </p>
+                                  {pcl.sub_status && (
+                                    <p className="mt-1 text-[11px] font-semibold text-violet-950 dark:text-amber-100">
+                                      බි-13: {pcl.sub_status}
+                                      {matchedSub?.optionalNote && (
+                                        <span className="ml-2 text-amber-700 dark:text-amber-300">({matchedSub.optionalNote})</span>
+                                      )}
+                                    </p>
+                                  )}
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2">
                                   <select
                                     disabled={!canMutateData}
-                                    value={pcl.current_status}
-                                    onChange={(e) =>
-                                      handleAdvanceParcelStage(pcl.id, e.target.value as AcquisitionStageCode)
-                                    }
-                                    className="rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 disabled:opacity-70 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                                    value={matchedSub?.id || ''}
+                                    onChange={(e) => {
+                                      const opt = BI13_SUB_STATUSES.find((s) => s.id === e.target.value);
+                                      if (opt) {
+                                        handleAdvanceParcelStage(pcl.id, opt.stageCode, opt, pcl.status_date);
+                                      }
+                                    }}
+                                    className="max-w-xs rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 disabled:opacity-70 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
                                   >
-                                    {ACQUISITION_STAGES.map((st) => (
-                                      <option key={st.code} value={st.code}>
-                                        {st.stepNo}. {stageLabel(lang, st)}
+                                    <option value="">— බි-13 උප තත්ත්වය —</option>
+                                    {BI13_SUB_STATUSES.map((opt) => (
+                                      <option key={opt.id} value={opt.id}>
+                                        [පොදු {opt.poduStatus}] {opt.subStatusSi} ({opt.periodLabelSi})
                                       </option>
                                     ))}
                                   </select>
+                                  <input
+                                    type="date"
+                                    disabled={!canMutateData}
+                                    value={pcl.status_date || ''}
+                                    onChange={(e) =>
+                                      handleAdvanceParcelStage(
+                                        pcl.id,
+                                        pcl.current_status,
+                                        matchedSub,
+                                        e.target.value
+                                      )
+                                    }
+                                    className="rounded-xl border border-violet-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-900 disabled:opacity-70 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                                  />
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -1686,30 +1950,43 @@ export default function App() {
             )}
 
             {activeTab === 'media' && (
-              <DriveMediaAndStorageView
-                lang={lang}
-                parcels={visibleParcels}
-                gisMap={dataset.parcel_gis_media}
-                selectedParcelId={selectedParcelId}
-                onSelectParcel={setSelectedParcelId}
-                onAddMedia={handleAddMedia}
-                workspaceToken={workspaceToken}
-                workspaceEmail={workspaceEmail}
-                onGoogleSignIn={handleGoogleSignIn}
-                onGoogleSignOut={handleGoogleSignOut}
-                spreadsheetInput={spreadsheetInput}
-                onSpreadsheetInputChange={setSpreadsheetInput}
-                onSyncFromGoogleSheet={handleSyncFromGoogleSheet}
-                gasUrlInput={gasUrlInput}
-                onGasUrlInputChange={setGasUrlInput}
-                onSyncFromAppsScript={handleSyncFromAppsScript}
-                sheetSyncStatus={sheetSyncStatus}
-                driveQuota={driveQuota}
-                onUpdateDriveQuota={setDriveQuota}
-                driveFolders={driveFolders}
-                onUpdateDriveFolders={setDriveFolders}
-                canEdit={canMutateData}
-              />
+              <div className="space-y-6">
+                <DriveMediaAndStorageView
+                  lang={lang}
+                  parcels={visibleParcels}
+                  gisMap={dataset.parcel_gis_media}
+                  selectedParcelId={selectedParcelId}
+                  onSelectParcel={setSelectedParcelId}
+                  onAddMedia={handleAddMedia}
+                  workspaceToken={workspaceToken}
+                  workspaceEmail={workspaceEmail}
+                  onGoogleSignIn={handleGoogleSignIn}
+                  onGoogleSignOut={handleGoogleSignOut}
+                  spreadsheetInput={spreadsheetInput}
+                  onSpreadsheetInputChange={setSpreadsheetInput}
+                  onSyncFromGoogleSheet={handleSyncFromGoogleSheet}
+                  gasUrlInput={gasUrlInput}
+                  onGasUrlInputChange={setGasUrlInput}
+                  onSyncFromAppsScript={() => handleSyncFromAppsScript(false)}
+                  sheetSyncStatus={sheetSyncStatus}
+                  driveQuota={driveQuota}
+                  onUpdateDriveQuota={setDriveQuota}
+                  driveFolders={driveFolders}
+                  onUpdateDriveFolders={setDriveFolders}
+                  canEdit={canMutateData}
+                />
+                {canMutateData && (
+                  <CleanDataWorkbench
+                    lang={lang}
+                    dataset={dataset}
+                    canMutate={canMutateData}
+                    gasUrlInput={gasUrlInput}
+                    onResetEmptyDataset={handleResetEmptyDataset}
+                    onInitializeCleanSheet={handleInitializeCleanSheet}
+                    onCommitCleanedBatch={handleCommitCleanedBatch}
+                  />
+                )}
+              </div>
             )}
 
             {activeTab === 'users' && !isLandowner && (
@@ -1732,11 +2009,7 @@ export default function App() {
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         lang={lang}
-        onAuthenticated={(token, user) => {
-          setAuthToken(token);
-          setCurrentUser(user);
-          setPreviewMode(false);
-        }}
+        onAuthenticated={handleAuthenticatedUser}
         gasUrlInput={gasUrlInput}
         onGasUrlInputChange={setGasUrlInput}
       />

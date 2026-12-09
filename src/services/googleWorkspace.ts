@@ -238,7 +238,8 @@ function rowsToObjects(values: string[][] | undefined): Record<string, string>[]
 export async function loadDatasetFromGoogleSheet(
   accessToken: string,
   rawSpreadsheetIdOrUrl: string,
-  fallbackBase: LandAcquisitionDataset
+  fallbackBase: LandAcquisitionDataset,
+  options?: { cleanReplace?: boolean }
 ): Promise<{ dataset: LandAcquisitionDataset; title: string; sheetTabs: string[] }> {
   const spreadsheetId = extractSpreadsheetId(rawSpreadsheetIdOrUrl);
   const metaRes = await fetch(
@@ -277,9 +278,29 @@ export async function loadDatasetFromGoogleSheet(
     byTabLower[tabName.toLowerCase()] = rowsToObjects(vr?.values);
   });
 
+  const baseData: LandAcquisitionDataset = options?.cleanReplace
+    ? {
+        Land_projects: [],
+        land_parcel: [],
+        Land_person: [],
+        land_compensation: [],
+        land_interest: [],
+        land_payments: [],
+        Users: fallbackBase.Users,
+        notifications: [],
+        status_workflow_alerts: [],
+        land_status_history: [],
+        land_parcel_person_stages: [],
+        land_interest_status_history: [],
+        Parcels_persons_deadlines: [],
+        audit_log: [],
+        parcel_gis_media: {},
+      }
+    : fallbackBase;
+
   const next: LandAcquisitionDataset = {
-    ...fallbackBase,
-    parcel_gis_media: { ...fallbackBase.parcel_gis_media },
+    ...baseData,
+    parcel_gis_media: { ...baseData.parcel_gis_media },
   };
 
   if (byTabLower['land_projects']?.length) {
@@ -323,6 +344,10 @@ export async function loadDatasetFromGoogleSheet(
       created_at: r.created_at || '',
       gazette_reference_no: r.gazette_reference_no || '',
       preliminary_plan_no: r.preliminary_plan_no || '',
+      sub_status: r.sub_status || '',
+      podu_status: r.podu_status || '',
+      allowed_days: r.allowed_days ? Number(r.allowed_days) : undefined,
+      period_label: r.period_label || '',
     }));
   }
 
@@ -419,6 +444,10 @@ export async function loadDatasetFromGoogleSheet(
       completed_at: r.completed_at || '',
       created_at: r.created_at || '',
       updated_at: r.updated_at || '',
+      sub_status: r.sub_status || '',
+      podu_status: r.podu_status || '',
+      period_label: r.period_label || '',
+      status_note: r.status_note || '',
     }));
   }
 
@@ -479,7 +508,8 @@ export function isValidAppsScriptUrl(rawUrl: string): boolean {
 
 export async function loadDatasetFromAppsScript(
   gasUrl: string,
-  fallbackBase: LandAcquisitionDataset
+  fallbackBase: LandAcquisitionDataset,
+  options?: { cleanReplace?: boolean }
 ): Promise<{ dataset: LandAcquisitionDataset; quota: DriveQuotaInfo | null }> {
   if (!isValidAppsScriptUrl(gasUrl)) {
     throw new Error('Invalid Apps Script Web App URL. It must start with https://script.google.com/macros/s/...');
@@ -493,9 +523,29 @@ export async function loadDatasetFromAppsScript(
     throw new Error(`Apps Script returned status ${dataRes.status}. Ensure deployment access is set to "Anyone".`);
   }
   const raw = (await dataRes.json()) as Record<string, Record<string, unknown>[]>;
+  const baseData: LandAcquisitionDataset = options?.cleanReplace
+    ? {
+        Land_projects: [],
+        land_parcel: [],
+        Land_person: [],
+        land_compensation: [],
+        land_interest: [],
+        land_payments: [],
+        Users: fallbackBase.Users,
+        notifications: [],
+        status_workflow_alerts: [],
+        land_status_history: [],
+        land_parcel_person_stages: [],
+        land_interest_status_history: [],
+        Parcels_persons_deadlines: [],
+        audit_log: [],
+        parcel_gis_media: {},
+      }
+    : fallbackBase;
+
   const next: LandAcquisitionDataset = {
-    ...fallbackBase,
-    parcel_gis_media: { ...fallbackBase.parcel_gis_media },
+    ...baseData,
+    parcel_gis_media: { ...baseData.parcel_gis_media },
   };
 
   if (Array.isArray(raw.Land_projects) && raw.Land_projects.length > 0) {
@@ -540,6 +590,10 @@ export async function loadDatasetFromAppsScript(
       created_at: String(r.created_at || ''),
       gazette_reference_no: String(r.gazette_reference_no || ''),
       preliminary_plan_no: String(r.preliminary_plan_no || ''),
+      sub_status: r.sub_status ? String(r.sub_status) : '',
+      podu_status: r.podu_status ? String(r.podu_status) : '',
+      allowed_days: r.allowed_days ? Number(r.allowed_days) : undefined,
+      period_label: r.period_label ? String(r.period_label) : '',
     }));
   }
 
@@ -636,6 +690,10 @@ export async function loadDatasetFromAppsScript(
       completed_at: String(r.completed_at || ''),
       created_at: String(r.created_at || ''),
       updated_at: String(r.updated_at || ''),
+      sub_status: r.sub_status ? String(r.sub_status) : '',
+      podu_status: r.podu_status ? String(r.podu_status) : '',
+      period_label: r.period_label ? String(r.period_label) : '',
+      status_note: r.status_note ? String(r.status_note) : '',
     }));
   }
 
@@ -717,4 +775,47 @@ export async function uploadMediaViaAppsScript(
   }
   return (await res.json()) as { id: string; url: string; folder: string };
 }
+
+export async function initializeCleanSheetViaAppsScript(
+  gasUrl: string,
+  clearExisting = false
+): Promise<{ ok: boolean; initialized?: string[]; error?: string }> {
+  if (!isValidAppsScriptUrl(gasUrl)) {
+    throw new Error('Invalid Apps Script Web App URL.');
+  }
+  const res = await fetch(gasUrl.trim(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'setupCleanHeaders',
+      clearExisting,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Apps Script returned status ${res.status}`);
+  }
+  return (await res.json()) as { ok: boolean; initialized?: string[]; error?: string };
+}
+
+export async function batchAppendViaAppsScript(
+  gasUrl: string,
+  tables: Record<string, unknown[]>
+): Promise<{ ok: boolean; appended?: Record<string, number>; error?: string }> {
+  if (!isValidAppsScriptUrl(gasUrl)) {
+    throw new Error('Invalid Apps Script Web App URL.');
+  }
+  const res = await fetch(gasUrl.trim(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'batchAppend',
+      tables,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Apps Script returned status ${res.status}`);
+  }
+  return (await res.json()) as { ok: boolean; appended?: Record<string, number>; error?: string };
+}
+
 

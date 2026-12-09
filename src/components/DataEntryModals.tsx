@@ -3,7 +3,13 @@ import { Calculator, Edit3, Plus, Printer, ShieldAlert, Trash2, X } from 'lucide
 import { pickLang, stageLabel } from '../i18n/labels';
 import {
   ACQUISITION_STAGES,
+  BI13_SUB_STATUSES,
+  computeSlaDueDate,
+  resolveParcelPoduStatus,
+  resolveSubStatusDef,
+  stageToDefaultPodu,
   type AcquisitionStageCode,
+  type BI13StatusOption,
   type LandAcquisitionDataset,
   type LandCompensation,
   type LandInterest,
@@ -411,26 +417,58 @@ function ParcelForm({
   onSave: (p: LandParcel) => void;
 }) {
   const defaultProject = dataset.Land_projects.find((p) => p.id === (initial?.project_id || parentProjectId)) || dataset.Land_projects[0];
+  const initialMatchedSub = resolveSubStatusDef(initial?.sub_status, initial?.current_status);
   const [form, setForm] = useState<LandParcel>(
-    initial || {
-      id: `PCL-${String(Date.now()).slice(-6)}`,
-      parcel_number: `${defaultProject?.project_code || 'MTR-LA'}/L-${dataset.land_parcel.length + 1}`,
-      project_id: parentProjectId || defaultProject?.id || '',
-      lotNo: `Lot ${dataset.land_parcel.length + 1}`,
-      block: 'Block A',
-      surveyPlan: '',
-      village: defaultProject?.gn_division || '',
-      GnDivision: defaultProject?.gn_division || '',
-      land_extent: '',
-      location: 'Matara',
-      acquisition_reference: defaultProject?.acquisition_ref || '',
-      current_status: '03_SECTION_2',
-      status_date: new Date().toISOString().slice(0, 10),
-      created_at: new Date().toISOString(),
-      gazette_reference_no: defaultProject?.gazette_number || '',
-      preliminary_plan_no: '',
-    }
+    initial
+      ? {
+          ...initial,
+          sub_status: initial.sub_status || initialMatchedSub?.subStatusSi || '',
+          podu_status: initial.podu_status || resolveParcelPoduStatus(initial),
+          allowed_days: initial.allowed_days || initialMatchedSub?.allowedDays || 14,
+          period_label: initial.period_label || initialMatchedSub?.periodLabelSi || 'සති 02',
+        }
+      : {
+          id: `PCL-${String(Date.now()).slice(-6)}`,
+          parcel_number: `${defaultProject?.project_code || 'MTR-LA'}/L-${dataset.land_parcel.length + 1}`,
+          project_id: parentProjectId || defaultProject?.id || '',
+          lotNo: `Lot ${dataset.land_parcel.length + 1}`,
+          block: 'Block A',
+          surveyPlan: '',
+          village: defaultProject?.gn_division || '',
+          GnDivision: defaultProject?.gn_division || '',
+          land_extent: '',
+          location: 'Matara',
+          acquisition_reference: defaultProject?.acquisition_ref || '',
+          current_status: '03_SECTION_2',
+          status_date: new Date().toISOString().slice(0, 10),
+          created_at: new Date().toISOString(),
+          gazette_reference_no: defaultProject?.gazette_number || '',
+          preliminary_plan_no: '',
+          sub_status: BI13_SUB_STATUSES[0].subStatusSi,
+          podu_status: BI13_SUB_STATUSES[0].poduStatus,
+          allowed_days: BI13_SUB_STATUSES[0].allowedDays,
+          period_label: BI13_SUB_STATUSES[0].periodLabelSi,
+        }
   );
+
+  const groupedSubStatuses = useMemo(() => {
+    const groups = new Map<string, BI13StatusOption[]>();
+    for (const item of BI13_SUB_STATUSES) {
+      const list = groups.get(item.poduGroupLabel) || [];
+      list.push(item);
+      groups.set(item.poduGroupLabel, list);
+    }
+    return Array.from(groups.entries());
+  }, []);
+
+  const selectedSubOption = useMemo(
+    () => resolveSubStatusDef(form.sub_status, form.current_status),
+    [form.sub_status, form.current_status]
+  );
+  const activePodu = resolveParcelPoduStatus(form);
+  const activeDays = form.allowed_days || selectedSubOption?.allowedDays || 14;
+  const activePeriodLabel = form.period_label || selectedSubOption?.periodLabelSi || 'සති 02';
+  const computedDueDate = computeSlaDueDate(form.status_date, activeDays);
 
   return (
     <form
@@ -496,12 +534,84 @@ function ParcelForm({
         </div>
       </div>
 
+      <div>
+        <label className={labelCls}>
+          {pickLang(
+            lang,
+            'බි - 13 උප තත්ත්වය (Form බි-13 Sub-Status)',
+            'படிவம் பி-13 துணை நிலை',
+            'Form බි - 13 Sub-Status'
+          )}
+        </label>
+        <select
+          value={selectedSubOption?.id || ''}
+          onChange={(e) => {
+            const opt = BI13_SUB_STATUSES.find((s) => s.id === e.target.value);
+            if (!opt) return;
+            setForm({
+              ...form,
+              sub_status: opt.subStatusSi,
+              podu_status: opt.poduStatus,
+              current_status: opt.stageCode,
+              allowed_days: opt.allowedDays,
+              period_label: opt.periodLabelSi,
+            });
+          }}
+          className={inputCls}
+        >
+          <option value="">— {pickLang(lang, 'උප තත්ත්වය තෝරන්න', 'துணை நிலையைத் தேர்ந்தெடுக்கவும்', 'Select Form බි-13 Sub-Status')} —</option>
+          {groupedSubStatuses.map(([groupLabel, options]) => (
+            <optgroup key={groupLabel} label={groupLabel}>
+              {options.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.subStatusSi} [{opt.periodLabelSi}]
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+      </div>
+
+      {/* Left Podu Status & Right Time Period + Calculated Alert Due Date */}
+      <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-violet-200/80 bg-violet-50/75 p-3 sm:grid-cols-2 dark:border-amber-400/25 dark:bg-violet-950/60">
+        <div>
+          <p className="text-[10px] font-semibold uppercase tracking-wide text-violet-700 dark:text-violet-300">
+            {pickLang(lang, 'වම් පස · අදාළ පොදු තත්ත්වය (Podu Status)', 'இடது · பொது நிலை (Podu)', 'Left · Podu Status')}
+          </p>
+          <p className="mt-1 inline-flex items-center rounded-lg bg-violet-700 px-2.5 py-1 font-mono text-xs font-bold text-white dark:bg-amber-500 dark:text-violet-950">
+            පොදු {activePodu}
+          </p>
+        </div>
+        <div>
+          <p className="text-[10px] font-semibold uppercase tracking-wide text-violet-700 dark:text-violet-300">
+            {pickLang(lang, 'දකුණු පස · කාලසීමාව සහ Alert දිනය', 'வலது · கால அளவு & Alert திகதி', 'Right · SLA Period & Alert Date')}
+          </p>
+          <p className="mt-1 text-xs font-bold text-rose-700 tabular-nums dark:text-amber-300">
+            {activePeriodLabel} ({activeDays} {pickLang(lang, 'දින', 'நாட்கள்', 'days')}) · Alert: {computedDueDate}
+          </p>
+          {selectedSubOption?.optionalNote && (
+            <p className="mt-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-200">
+              {selectedSubOption.optionalNote}
+            </p>
+          )}
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label className={labelCls}>{pickLang(lang, 'වත්මන් නීතිමය අදියර', 'தற்போதைய சட்ட நிலை', 'Current Legal Stage')}</label>
           <select
             value={form.current_status}
-            onChange={(e) => setForm({ ...form, current_status: e.target.value as AcquisitionStageCode })}
+            onChange={(e) => {
+              const nextCode = e.target.value as AcquisitionStageCode;
+              const stageMeta = ACQUISITION_STAGES.find((s) => s.code === nextCode);
+              setForm({
+                ...form,
+                current_status: nextCode,
+                podu_status: form.sub_status ? form.podu_status : stageToDefaultPodu(nextCode),
+                allowed_days: form.sub_status ? form.allowed_days : stageMeta?.defaultAllowedDays || 14,
+              });
+            }}
             className={inputCls}
           >
             {ACQUISITION_STAGES.map((st) => (
@@ -1213,6 +1323,11 @@ export function OfficialNoticePrintModal({
             <h4 className="mt-1 text-base font-bold text-slate-900">
               {stageLabel(lang, stage)}
             </h4>
+            {parcel.sub_status && (
+              <p className="mt-1 text-xs font-semibold text-violet-800">
+                [පොදු {resolveParcelPoduStatus(parcel)}] {parcel.sub_status}
+              </p>
+            )}
             <p className="mt-1 font-mono text-slate-600">
               Ref: {parcel.acquisition_reference || project?.acquisition_ref} · Gazette: {parcel.gazette_reference_no || project?.gazette_number}
             </p>

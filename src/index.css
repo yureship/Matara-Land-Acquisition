@@ -72,6 +72,10 @@
 }
 
 @media print {
+  @page {
+    size: landscape;
+    margin: 8mm;
+  }
   .no-print {
     display: none !important;
   }
@@ -89,7 +93,15 @@
     border-color: #cbd5e1 !important;
     box-shadow: none !important;
   }
+  .quarterly-matrix-table th,
+  .quarterly-matrix-table td {
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+    padding: 3px 4px !important;
+    font-size: 9px !important;
+  }
   .print-break-inside-avoid {
     break-inside: avoid;
   }
 }
+

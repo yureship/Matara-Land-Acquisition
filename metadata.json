@@ -1,0 +1,6 @@
+{
+  "name": "Matara Divisional Secretariat – Land Acquisition System",
+  "description": "Land Acquisition & Compensation Information Management System for Matara Divisional Secretariat under the Land Acquisition Act No. 9 of 1950.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

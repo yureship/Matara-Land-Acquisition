@@ -292,6 +292,10 @@ export function buildFullDatasetWorkbook(dataset: LandAcquisitionDataset): Blob 
       'created_at',
       'gazette_reference_no',
       'preliminary_plan_no',
+      'sub_status',
+      'podu_status',
+      'allowed_days',
+      'period_label',
     ]),
     objectsToSheet('Land_person', dataset.Land_person, [
       'id',
@@ -373,6 +377,10 @@ export function buildFullDatasetWorkbook(dataset: LandAcquisitionDataset): Blob 
       'completed_at',
       'created_at',
       'updated_at',
+      'sub_status',
+      'podu_status',
+      'period_label',
+      'status_note',
     ]),
     objectsToSheet('notifications', dataset.notifications, [
       'id',
@@ -449,6 +457,24 @@ export function buildSingleTableWorkbook(name: string, headers: string[], rows: 
   });
 }
 
+export function buildQuarterlyMatrixWorkbook(
+  title: string,
+  headers: string[],
+  rows: CellValue[][]
+): Blob {
+  const sheets: SheetInput[] = [
+    {
+      name: 'Quarterly_Progress',
+      headers: [title],
+      rows: [headers, ...rows],
+    },
+  ];
+  const bytes = buildXlsxBytes(sheets);
+  return new Blob([bytes.buffer as ArrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}
+
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -459,3 +485,4 @@ export function downloadBlob(blob: Blob, filename: string): void {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
+
