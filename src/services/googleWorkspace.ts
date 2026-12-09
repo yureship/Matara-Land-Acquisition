@@ -8,6 +8,7 @@ import {
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
+  deriveParcelWorkflowAlerts,
   extractTotalExtentFromRemarks,
   mergeTotalExtentIntoRemarks,
   normalizeStageFromSheetStatus,
@@ -358,8 +359,12 @@ function mapNormalizedDataset(
 
   const projectByCode = new Map<string, LandProject>();
   for (const pr of next.Land_projects) {
-    projectByCode.set(pr.project_code.trim().toLowerCase(), pr);
-    projectByCode.set(pr.id.trim().toLowerCase(), pr);
+    const codeKey = pr.project_code.trim().toLowerCase();
+    const idKey = pr.id.trim().toLowerCase();
+    projectByCode.set(codeKey, pr);
+    projectByCode.set(codeKey.replace(/\s+/g, ''), pr);
+    projectByCode.set(idKey, pr);
+    projectByCode.set(idKey.replace(/\s+/g, ''), pr);
   }
 
   const parcelRows = getTabRows(byTabNormalized, ['land_parcel', 'land-parcel']);
@@ -369,8 +374,14 @@ function mapNormalizedDataset(
       const pCode = getStr(r, ['project_code']);
       const pidRef = getStr(r, ['project_id']);
       const matchedProject: LandProject | undefined =
-        (pCode ? projectByCode.get(pCode.toLowerCase()) : undefined) ||
-        (pidRef ? projectByCode.get(pidRef.toLowerCase()) : undefined);
+        (pCode
+          ? projectByCode.get(pCode.toLowerCase()) ||
+            projectByCode.get(pCode.replace(/\s+/g, '').toLowerCase())
+          : undefined) ||
+        (pidRef
+          ? projectByCode.get(pidRef.toLowerCase()) ||
+            projectByCode.get(pidRef.replace(/\s+/g, '').toLowerCase())
+          : undefined);
       const rawStatus = getStr(r, ['current_status'], '03_SECTION_2');
       const rawSubStatus = getStr(r, ['sub_status']);
       const normalizedStage = normalizeStageFromSheetStatus(rawSubStatus || rawStatus);
@@ -421,9 +432,12 @@ function mapNormalizedDataset(
 
   const parcelLookup = new Map<string, LandParcel>();
   for (const pcl of next.land_parcel) {
-    parcelLookup.set(pcl.id.trim().toLowerCase(), pcl);
-    if (pcl.parcel_id) parcelLookup.set(pcl.parcel_id.trim().toLowerCase(), pcl);
-    if (pcl.parcel_number) parcelLookup.set(pcl.parcel_number.trim().toLowerCase(), pcl);
+    for (const rawKey of [pcl.id, pcl.parcel_id, pcl.parcel_number]) {
+      if (!rawKey) continue;
+      const lower = rawKey.trim().toLowerCase();
+      parcelLookup.set(lower, pcl);
+      parcelLookup.set(lower.replace(/\s+/g, ''), pcl);
+    }
   }
 
   const personRows = getTabRows(byTabNormalized, ['land_person', 'Land_person', 'land-person']);
@@ -431,7 +445,10 @@ function mapNormalizedDataset(
     next.Land_person = personRows.map((r, idx): LandPerson => {
       const personalId = getStr(r, ['personal_id', 'person_id', 'id'], `PER-${idx + 1}`);
       const rawParcelRef = getStr(r, ['parcel_id', 'parcel_number']);
-      const matchedParcel = rawParcelRef ? parcelLookup.get(rawParcelRef.toLowerCase()) : undefined;
+      const matchedParcel = rawParcelRef
+        ? parcelLookup.get(rawParcelRef.toLowerCase()) ||
+          parcelLookup.get(rawParcelRef.replace(/\s+/g, '').toLowerCase())
+        : undefined;
       return {
         id: getStr(r, ['id', 'personal_id', 'person_id'], personalId),
         personal_id: personalId,
@@ -609,6 +626,9 @@ function mapNormalizedDataset(
       };
     }
   });
+
+  // Automatically generate Form බි-13 timeline alerts from active parcels when no separate alerts tab exists
+  next.status_workflow_alerts = deriveParcelWorkflowAlerts(next);
 
   // Collect custom GN divisions & custom statuses seen in sheet
   const gnSet = new Set(next.custom_gn_divisions || []);

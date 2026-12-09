@@ -72,6 +72,8 @@ import {
   ACQUISITION_STAGES,
   BI13_SUB_STATUSES,
   computeSlaDueDate,
+  deriveParcelWorkflowAlerts,
+  parseFlexibleDateMs,
   resolveParcelPoduStatus,
   resolveSubStatusDef,
   type AcquisitionStageCode,
@@ -147,6 +149,7 @@ export default function App() {
     return params.get('parcel') || 'PCL-001';
   });
   const [inspectedProjectId, setInspectedProjectId] = useState<string | null>(null);
+  const [dossierSearch, setDossierSearch] = useState('');
   const [crudModal, setCrudModal] = useState<CrudModalTarget | null>(null);
   const [noticePrintParcel, setNoticePrintParcel] = useState<LandParcel | null>(null);
 
@@ -468,9 +471,12 @@ export default function App() {
 
   const metrics = useMemo(() => {
     const nowMs = Date.now();
-    const overdueAlerts = dataset.status_workflow_alerts.filter(
-      (a) => !a.is_completed && nowMs > Date.parse(a.due_date || a.entered_date)
-    ).length;
+    const derivedAlerts = deriveParcelWorkflowAlerts(dataset);
+    const overdueAlerts = derivedAlerts.filter((a) => {
+      if (a.is_completed) return false;
+      const dueMs = parseFlexibleDateMs(a.due_date || a.entered_date);
+      return Number.isFinite(dueMs) && nowMs > dueMs;
+    }).length;
 
     const totalCompAwarded = dataset.land_compensation.reduce((s, c) => s + c.compensation_amount, 0);
     const totalCompPaid = dataset.land_compensation
@@ -1037,20 +1043,41 @@ export default function App() {
   const handleCompleteAlert = (alertId: string) => {
     if (!canMutateData) return;
     const now = new Date().toISOString();
-    setDataset((prev) => ({
-      ...prev,
-      status_workflow_alerts: prev.status_workflow_alerts.map((a) =>
-        a.id === alertId
-          ? {
-              ...a,
-              is_completed: true,
-              completed_by: currentUser?.full_name || 'Subject Officer',
-              completed_at: now,
-              updated_at: now,
-            }
-          : a
-      ),
-    }));
+    setDataset((prev) => {
+      const exists = prev.status_workflow_alerts.some((a) => a.id === alertId);
+      if (exists) {
+        return {
+          ...prev,
+          status_workflow_alerts: prev.status_workflow_alerts.map((a) =>
+            a.id === alertId
+              ? {
+                  ...a,
+                  is_completed: true,
+                  completed_by: currentUser?.full_name || 'Subject Officer',
+                  completed_at: now,
+                  updated_at: now,
+                }
+              : a
+          ),
+        };
+      }
+      const derived = deriveParcelWorkflowAlerts(prev).find((a) => a.id === alertId);
+      if (!derived) return prev;
+      return {
+        ...prev,
+        status_workflow_alerts: [
+          {
+            ...derived,
+            id: `CLR-${Date.now()}`,
+            is_completed: true,
+            completed_by: currentUser?.full_name || 'Subject Officer',
+            completed_at: now,
+            updated_at: now,
+          },
+          ...prev.status_workflow_alerts,
+        ],
+      };
+    });
   };
 
   const handleUpdateParcelPolygon = (
@@ -1162,6 +1189,26 @@ export default function App() {
     () => visibleProjects.find((p) => p.id === inspectedProjectId) || null,
     [visibleProjects, inspectedProjectId]
   );
+
+  const openProjectDossier = (proj: LandProject) => {
+    setInspectedProjectId(proj.id);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) {
+      setDossierSearch('');
+      return;
+    }
+    const projMatchesDirectly =
+      proj.project_code.toLowerCase().includes(q) ||
+      proj.project_name.toLowerCase().includes(q) ||
+      proj.gn_division.toLowerCase().includes(q) ||
+      proj.gazette_number.toLowerCase().includes(q) ||
+      proj.acquisition_ref.toLowerCase().includes(q);
+    if (projMatchesDirectly) {
+      setDossierSearch('');
+      return;
+    }
+    setDossierSearch(searchQuery.trim());
+  };
 
   // Show eye-catching Login Page first when unauthenticated and not in guest preview
   if (!currentUser && !previewMode) {
@@ -1921,10 +1968,10 @@ export default function App() {
                                 <td className="px-4 py-3 text-right whitespace-nowrap">
                                   <button
                                     type="button"
-                                    onClick={() => setInspectedProjectId(proj.id)}
-                                    className="mr-3 font-bold text-violet-700 hover:underline dark:text-amber-300"
+                                    onClick={() => openProjectDossier(proj)}
+                                    className="mr-3 inline-flex items-center gap-1 rounded-lg bg-violet-100 px-2.5 py-1 font-bold text-violet-800 hover:bg-violet-200 dark:bg-violet-900/60 dark:text-amber-300 dark:hover:bg-violet-800"
                                   >
-                                    {pickLang(lang, 'බිම් කොටස් බලන්න', 'விவரம் பார்', 'Inspect Lots')}
+                                    {pickLang(lang, 'බිම් කොටස් බලන්න', 'விவரம் பார்', 'Inspect Lots')} ({projParcels.length})
                                   </button>
                                   {canMutateData && (
                                     <>
@@ -1956,333 +2003,436 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Project & Parcel Dossier Inspector */}
-                {inspectedProject && (
-                  <div className="royal-glass rounded-2xl p-5">
-                    <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
-                      <div>
-                        <p className="font-mono text-xs text-amber-700 dark:text-amber-300">
-                          {inspectedProject.project_code} · {inspectedProject.acquisition_ref}
-                          {inspectedProject.total_land_extent ? ` · මුළු භූමි ප්‍රමාණය: ${inspectedProject.total_land_extent}` : ''}
-                        </p>
-                        <h3 className="text-base font-bold text-violet-950 dark:text-white">{inspectedProject.project_name}</h3>
-                        <p className="mt-1 text-xs text-violet-700 dark:text-violet-300">{inspectedProject.project_description}</p>
-                        {inspectedProject.remarks && (
-                          <p className="mt-1 text-xs font-medium text-amber-800 dark:text-amber-200">
-                            {pickLang(lang, 'සටහන්', 'குறிப்புகள்', 'Remarks')}: {inspectedProject.remarks}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {canMutateData && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCrudModal({
-                                entity: 'parcel',
-                                mode: 'create',
-                                parentProjectId: inspectedProject.id,
-                              })
-                            }
-                            className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-3 py-1.5 text-xs font-semibold text-white"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            {pickLang(lang, 'නව බිම් කොටසක්', 'புதிய காணி', 'Add Lot')}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setInspectedProjectId(null)}
-                          className="rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
-                        >
-                          {t(lang, 'close')}
-                        </button>
-                      </div>
-                    </div>
+                {/* Project & Parcel Dossier Modal Overlay */}
+                {inspectedProject && (() => {
+                  const allProjectParcels = visibleParcels.filter(
+                    (pcl) =>
+                      pcl.project_id === inspectedProject.id ||
+                      (Boolean(inspectedProject.project_code) &&
+                        pcl.project_code?.trim().toLowerCase() ===
+                          inspectedProject.project_code.trim().toLowerCase())
+                  );
+                  const dq = dossierSearch.trim().toLowerCase();
+                  const matchesParcelRef = (pcl: LandParcel, refId?: string) =>
+                    Boolean(refId) &&
+                    (refId === pcl.id || refId === pcl.parcel_id || refId === pcl.parcel_number);
 
-                    <div className="space-y-4">
-                      {visibleParcels
-                        .filter((pcl) => pcl.project_id === inspectedProject.id)
-                        .map((pcl) => {
-                          const customStatuses = dataset.custom_statuses || [];
-                          const allStatusCatalog = [...customStatuses, ...BI13_SUB_STATUSES];
-                          const owners = dataset.Land_person.filter((per) => per.parcel_id === pcl.id);
-                          const comps = dataset.land_compensation.filter((c) => c.parcel_id === pcl.id);
-                          const interests = dataset.land_interest.filter((i) => i.parcel_id === pcl.id);
-                          const stageDef = ACQUISITION_STAGES.find((s) => s.code === pcl.current_status);
-                          const matchedSub = resolveSubStatusDef(pcl.sub_status, pcl.current_status, customStatuses);
-                          const poduCode = resolveParcelPoduStatus(pcl, customStatuses);
-                          const allowedDays = pcl.allowed_days || matchedSub?.allowedDays || stageDef?.defaultAllowedDays || 14;
-                          const periodLabel = pcl.period_label || matchedSub?.periodLabelSi || 'සති 02';
-                          const dueDate = computeSlaDueDate(pcl.status_date, allowedDays);
-                          return (
-                            <div key={pcl.id} className="rounded-2xl border border-violet-200/80 bg-white/60 p-4 text-xs dark:border-violet-700/60 dark:bg-violet-950/50">
-                              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-violet-200/60 pb-3 dark:border-violet-800">
-                                <div>
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className="rounded-md bg-violet-700 px-2 py-0.5 font-mono text-[11px] font-bold text-white dark:bg-amber-500 dark:text-violet-950">
-                                      පොදු {poduCode}
-                                    </span>
-                                    <p className="font-mono text-sm font-bold text-violet-950 dark:text-amber-200">
-                                      {pcl.parcel_id || pcl.parcel_number} ({pcl.lotNo}, {pcl.block})
-                                    </p>
-                                    <span className="rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 font-mono text-[11px] font-bold text-rose-800 tabular-nums dark:border-amber-400/30 dark:bg-amber-950/50 dark:text-amber-200">
-                                      {periodLabel} · Alert: {dueDate}
-                                    </span>
-                                  </div>
-                                  <p className="mt-1 text-violet-700 dark:text-violet-300">
-                                    {pcl.surveyPlan} · {pcl.land_extent} · {pcl.GnDivision}
-                                  </p>
-                                  {pcl.sub_status && (
-                                    <p className="mt-1 text-[11px] font-semibold text-violet-950 dark:text-amber-100">
-                                      බි-13: {pcl.sub_status}
-                                      {matchedSub?.optionalNote && (
-                                        <span className="ml-2 text-amber-700 dark:text-amber-300">({matchedSub.optionalNote})</span>
-                                      )}
-                                    </p>
-                                  )}
-                                </div>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <select
-                                    disabled={!canMutateData}
-                                    value={matchedSub?.id || ''}
-                                    onChange={(e) => {
-                                      const opt = allStatusCatalog.find((s) => s.id === e.target.value);
-                                      if (opt) {
-                                        handleAdvanceParcelStage(pcl.id, opt.stageCode, opt, pcl.status_date);
-                                      }
-                                    }}
-                                    className="max-w-xs rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 disabled:opacity-70 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                                  >
-                                    <option value="">— බි-13 උප තත්ත්වය —</option>
-                                    {allStatusCatalog.map((opt) => (
-                                      <option key={opt.id} value={opt.id}>
-                                        [පොදු {opt.poduStatus}] {opt.subStatusSi} ({opt.periodLabelSi})
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <input
-                                    type="date"
-                                    disabled={!canMutateData}
-                                    value={pcl.status_date || ''}
-                                    onChange={(e) =>
-                                      handleAdvanceParcelStage(
-                                        pcl.id,
-                                        pcl.current_status,
-                                        matchedSub,
-                                        e.target.value
-                                      )
-                                    }
-                                    className="rounded-xl border border-violet-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-900 disabled:opacity-70 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSelectedParcelId(pcl.id);
-                                      setActiveTab('map');
-                                    }}
-                                    className="rounded-xl border border-violet-300 px-2.5 py-1.5 font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
-                                  >
-                                    {pickLang(lang, 'සිතියම', 'வரைபடம்', 'Map')}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSelectedParcelId(pcl.id);
-                                      setActiveTab('media');
-                                    }}
-                                    className="rounded-xl border border-violet-300 px-2.5 py-1.5 font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
-                                  >
-                                    {pickLang(lang, 'පිඹුරු/ඡායාරූප', 'படம்/புகைப்படம்', 'Plans & Photos')}
-                                  </button>
-                                  {canPrintData && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setNoticePrintParcel(pcl)}
-                                      className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-50 px-2.5 py-1.5 font-semibold text-amber-950 dark:bg-amber-500/20 dark:text-amber-200"
-                                    >
-                                      <Printer className="h-3.5 w-3.5" />
-                                      {pickLang(lang, 'දැන්වීම මුද්‍රණය', 'அறிக்கை அச்சிடு', 'Notice Print')}
-                                    </button>
-                                  )}
-                                  {canMutateData && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() => setCrudModal({ entity: 'parcel', mode: 'edit', record: pcl })}
-                                        className="rounded-lg p-1.5 text-violet-700 hover:bg-violet-100 dark:text-amber-300"
-                                      >
-                                        <Edit3 className="h-3.5 w-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDeleteRecord('parcel', pcl.id, pcl.parcel_number)}
-                                        className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 dark:text-rose-400"
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      </button>
-                                    </>
-                                  )}
-                                </div>
-                              </div>
+                  const shownProjectParcels = dq
+                    ? allProjectParcels.filter((pcl) => {
+                        const pOwners = dataset.Land_person.filter((per) =>
+                          matchesParcelRef(pcl, per.parcel_id)
+                        );
+                        return (
+                          (pcl.parcel_id || '').toLowerCase().includes(dq) ||
+                          (pcl.parcel_number || '').toLowerCase().includes(dq) ||
+                          (pcl.lotNo || '').toLowerCase().includes(dq) ||
+                          (pcl.GnDivision || '').toLowerCase().includes(dq) ||
+                          pOwners.some(
+                            (o) =>
+                              o.person_name.toLowerCase().includes(dq) ||
+                              o.nic_number.toLowerCase().includes(dq) ||
+                              (o.personal_id || '').toLowerCase().includes(dq)
+                          )
+                        );
+                      })
+                    : allProjectParcels;
 
-                              <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-3">
-                                <div>
-                                  <div className="mb-1 flex items-center justify-between">
-                                    <p className="font-bold text-violet-900 dark:text-violet-200">
-                                      {pickLang(lang, 'හිමිකම්කරුවන් / ඉඩම් හිමියන්', 'உரிமையாளர்கள்', 'Claimants / Landowners')}
-                                    </p>
-                                    {canMutateData && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setCrudModal({ entity: 'person', mode: 'create', parentParcelId: pcl.id })
-                                        }
-                                        className="text-[11px] font-bold text-violet-700 hover:underline dark:text-amber-300"
-                                      >
-                                        + {pickLang(lang, 'හිමිකරුවෙකු එක් කරන්න', 'சேர்', 'Add Claimant')}
-                                      </button>
-                                    )}
-                                  </div>
-                                  {owners.map((o) => (
-                                    <div key={o.id} className="mt-1 flex items-center justify-between gap-2 text-violet-800 dark:text-violet-300">
-                                      <span>
-                                        <span className="font-mono text-[10px] text-amber-700 dark:text-amber-300">{o.personal_id || o.id}</span> ·{' '}
-                                        {o.person_name} ({o.nic_number || o.ownership_type})
-                                      </span>
-                                      {canMutateData && (
-                                        <span className="flex items-center gap-1 shrink-0">
-                                          <button
-                                            type="button"
-                                            onClick={() => setCrudModal({ entity: 'person', mode: 'edit', record: o })}
-                                            className="text-violet-700 hover:text-amber-500 dark:text-amber-300"
-                                            title={t(lang, 'edit')}
-                                          >
-                                            <Edit3 className="h-3 w-3" />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => handleDeleteRecord('person', o.id, o.person_name)}
-                                            className="text-rose-600 hover:text-rose-500 dark:text-rose-400"
-                                            title={t(lang, 'delete')}
-                                          >
-                                            <Trash2 className="h-3 w-3" />
-                                          </button>
+                  return (
+                    <div
+                      className="fixed inset-0 z-40 flex items-center justify-center bg-violet-950/65 p-3 backdrop-blur-sm sm:p-6"
+                      onClick={() => setInspectedProjectId(null)}
+                    >
+                      <div
+                        className="royal-glass flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl shadow-2xl"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-violet-200/70 bg-white/80 p-5 dark:border-amber-400/20 dark:bg-violet-950/90">
+                          <div className="min-w-0 flex-1">
+                            <p className="font-mono text-xs text-amber-700 dark:text-amber-300">
+                              {inspectedProject.project_code}
+                              {inspectedProject.acquisition_ref ? ` · ${inspectedProject.acquisition_ref}` : ''}
+                              {inspectedProject.total_land_extent
+                                ? ` · මුළු භූමි ප්‍රමාණය: ${inspectedProject.total_land_extent}`
+                                : ''}
+                              {` · ${allProjectParcels.length} ${pickLang(lang, 'බිම් කොටස්', 'காணிகள்', 'Lots')}`}
+                            </p>
+                            <h3 className="mt-0.5 text-base font-bold text-violet-950 dark:text-white">
+                              {inspectedProject.project_name}
+                            </h3>
+                            {inspectedProject.project_description && (
+                              <p className="mt-1 text-xs text-violet-700 dark:text-violet-300">
+                                {inspectedProject.project_description}
+                              </p>
+                            )}
+                            {inspectedProject.remarks && (
+                              <p className="mt-1 text-xs font-medium text-amber-800 dark:text-amber-200">
+                                {pickLang(lang, 'සටහන්', 'குறிப்புகள்', 'Remarks')}: {inspectedProject.remarks}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {canMutateData && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCrudModal({
+                                    entity: 'parcel',
+                                    mode: 'create',
+                                    parentProjectId: inspectedProject.id,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-3 py-1.5 text-xs font-semibold text-white"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                                {pickLang(lang, 'නව බිම් කොටසක්', 'புதிய காணி', 'Add Lot')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setInspectedProjectId(null)}
+                              className="inline-flex items-center gap-1 rounded-xl border border-violet-300 bg-white px-3 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900 dark:text-violet-200"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                              {t(lang, 'close')}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/60 bg-violet-50/70 px-5 py-2.5 dark:border-violet-800 dark:bg-violet-950/60">
+                          <div className="relative flex-1 min-w-[220px] max-w-md">
+                            <Search className="absolute left-3 top-2 h-3.5 w-3.5 text-violet-400" />
+                            <input
+                              type="text"
+                              value={dossierSearch}
+                              onChange={(e) => setDossierSearch(e.target.value)}
+                              placeholder={pickLang(
+                                lang,
+                                'බිම් කොටස, හිමිකරුගේ නම හෝ NIC අංකය සොයන්න...',
+                                'காணி, உரிமையாளர் அல்லது NIC தேடுக...',
+                                'Filter parcels by Parcel ID, Lot, Owner name, or NIC...'
+                              )}
+                              className="w-full rounded-xl border border-violet-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                            />
+                          </div>
+                          {dq && (
+                            <button
+                              type="button"
+                              onClick={() => setDossierSearch('')}
+                              className="rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200"
+                            >
+                              {pickLang(
+                                lang,
+                                `සියලු බිම් කොටස් (${allProjectParcels.length}) පෙන්වන්න`,
+                                `அனைத்தையும் (${allProjectParcels.length}) காட்டு`,
+                                `Show all (${allProjectParcels.length})`
+                              )}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex-1 space-y-4 overflow-y-auto p-5">
+                          {shownProjectParcels.length === 0 ? (
+                            <div className="rounded-2xl border border-dashed border-violet-300 p-8 text-center text-xs text-violet-700 dark:border-violet-700 dark:text-violet-300">
+                              {allProjectParcels.length === 0
+                                ? pickLang(
+                                    lang,
+                                    'මෙම ව්‍යාපෘතියට බිම් කොටස් තවම ඇතුළත් කර නැත.',
+                                    'இந்தத் திட்டத்தில் காணிகள் இல்லை.',
+                                    'No parcels recorded for this project yet.'
+                                  )
+                                : pickLang(
+                                    lang,
+                                    'සෙවුමට ගැළපෙන බිම් කොටස් හමු නොවීය. ඉහතින් සියලු බිම් කොටස් පෙන්වන්න.',
+                                    'தேடலுக்குப் பொருந்தும் காணிகள் இல்லை.',
+                                    'No parcels match the filter inside this project.'
+                                  )}
+                            </div>
+                          ) : (
+                            shownProjectParcels.map((pcl) => {
+                              const customStatuses = dataset.custom_statuses || [];
+                              const allStatusCatalog = [...customStatuses, ...BI13_SUB_STATUSES];
+                              const owners = dataset.Land_person.filter((per) => matchesParcelRef(pcl, per.parcel_id));
+                              const comps = dataset.land_compensation.filter((c) => matchesParcelRef(pcl, c.parcel_id));
+                              const interests = dataset.land_interest.filter((i) => matchesParcelRef(pcl, i.parcel_id));
+                              const stageDef = ACQUISITION_STAGES.find((s) => s.code === pcl.current_status);
+                              const matchedSub = resolveSubStatusDef(pcl.sub_status, pcl.current_status, customStatuses);
+                              const poduCode = resolveParcelPoduStatus(pcl, customStatuses);
+                              const allowedDays = pcl.allowed_days || matchedSub?.allowedDays || stageDef?.defaultAllowedDays || 14;
+                              const periodLabel = pcl.period_label || matchedSub?.periodLabelSi || 'සති 02';
+                              const dueDate = computeSlaDueDate(pcl.status_date || pcl.created_at, allowedDays);
+                              return (
+                                <div key={pcl.id} className="rounded-2xl border border-violet-200/80 bg-white/80 p-4 text-xs dark:border-violet-700/60 dark:bg-violet-950/60">
+                                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-violet-200/60 pb-3 dark:border-violet-800">
+                                    <div>
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="rounded-md bg-violet-700 px-2 py-0.5 font-mono text-[11px] font-bold text-white dark:bg-amber-500 dark:text-violet-950">
+                                          පොදු {poduCode}
                                         </span>
+                                        <p className="font-mono text-sm font-bold text-violet-950 dark:text-amber-200">
+                                          {pcl.parcel_id || pcl.parcel_number} ({pcl.lotNo || '-'}, {pcl.block || '-'})
+                                        </p>
+                                        <span className="rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 font-mono text-[11px] font-bold text-rose-800 tabular-nums dark:border-amber-400/30 dark:bg-amber-950/50 dark:text-amber-200">
+                                          {periodLabel} · Alert: {dueDate}
+                                        </span>
+                                      </div>
+                                      <p className="mt-1 text-violet-700 dark:text-violet-300">
+                                        {pcl.surveyPlan} · {pcl.land_extent} · {pcl.GnDivision}
+                                      </p>
+                                      {pcl.sub_status && (
+                                        <p className="mt-1 text-[11px] font-semibold text-violet-950 dark:text-amber-100">
+                                          බි-13: {pcl.sub_status}
+                                          {matchedSub?.optionalNote && (
+                                            <span className="ml-2 text-amber-700 dark:text-amber-300">({matchedSub.optionalNote})</span>
+                                          )}
+                                        </p>
                                       )}
                                     </div>
-                                  ))}
-                                </div>
-                                <div>
-                                  <div className="mb-1 flex items-center justify-between">
-                                    <p className="font-bold text-violet-900 dark:text-violet-200">
-                                      {pickLang(lang, 'වන්දි සහ වත්මන් අදියර', 'நட்டஈடு & நிலை', 'Compensation')} ({stageDef?.stepNo})
-                                    </p>
-                                    {canMutateData && (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <select
+                                        disabled={!canMutateData}
+                                        value={matchedSub?.id || ''}
+                                        onChange={(e) => {
+                                          const opt = allStatusCatalog.find((s) => s.id === e.target.value);
+                                          if (opt) {
+                                            handleAdvanceParcelStage(pcl.id, opt.stageCode, opt, pcl.status_date);
+                                          }
+                                        }}
+                                        className="max-w-xs rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 disabled:opacity-70 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                                      >
+                                        <option value="">— බි-13 උප තත්ත්වය —</option>
+                                        {allStatusCatalog.map((opt) => (
+                                          <option key={opt.id} value={opt.id}>
+                                            [පොදු {opt.poduStatus}] {opt.subStatusSi} ({opt.periodLabelSi})
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <input
+                                        type="date"
+                                        disabled={!canMutateData}
+                                        value={pcl.status_date || ''}
+                                        onChange={(e) =>
+                                          handleAdvanceParcelStage(
+                                            pcl.id,
+                                            pcl.current_status,
+                                            matchedSub,
+                                            e.target.value
+                                          )
+                                        }
+                                        className="rounded-xl border border-violet-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-900 disabled:opacity-70 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                                      />
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          setCrudModal({ entity: 'compensation', mode: 'create', parentParcelId: pcl.id })
-                                        }
-                                        className="text-[11px] font-bold text-violet-700 hover:underline dark:text-amber-300"
+                                        onClick={() => {
+                                          setSelectedParcelId(pcl.id);
+                                          setInspectedProjectId(null);
+                                          setActiveTab('map');
+                                        }}
+                                        className="rounded-xl border border-violet-300 px-2.5 py-1.5 font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
                                       >
-                                        + {pickLang(lang, 'වන්දි එක් කරන්න', 'நட்டஈடு சேர்', 'Add Valuation')}
+                                        {pickLang(lang, 'සිතියම', 'வரைபடம்', 'Map')}
                                       </button>
-                                    )}
-                                  </div>
-                                  {comps.length === 0 ? (
-                                    <p className="text-violet-600 dark:text-violet-300">
-                                      {stageLabel(lang, stageDef)}
-                                    </p>
-                                  ) : (
-                                    comps.map((c) => (
-                                      <div key={c.id} className="mt-1 flex items-center justify-between gap-2 font-mono font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
-                                        <span>
-                                          LKR {c.compensation_amount.toLocaleString()} · {c.current_status}
-                                          {c.voucher_number ? ` (${c.voucher_number})` : ''}
-                                        </span>
-                                        {canMutateData && (
-                                          <span className="flex items-center gap-1 shrink-0">
-                                            <button
-                                              type="button"
-                                              onClick={() => setCrudModal({ entity: 'compensation', mode: 'edit', record: c })}
-                                              className="text-violet-700 hover:text-amber-500 dark:text-amber-300"
-                                              title={t(lang, 'edit')}
-                                            >
-                                              <Edit3 className="h-3 w-3" />
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => handleDeleteRecord('compensation', c.id, c.id)}
-                                              className="text-rose-600 hover:text-rose-500 dark:text-rose-400"
-                                              title={t(lang, 'delete')}
-                                            >
-                                              <Trash2 className="h-3 w-3" />
-                                            </button>
-                                          </span>
-                                        )}
-                                      </div>
-                                    ))
-                                  )}
-                                </div>
-                                <div>
-                                  <div className="mb-1 flex items-center justify-between">
-                                    <p className="font-bold text-violet-900 dark:text-violet-200">
-                                      {pickLang(lang, 'පොලී වාර්තා (land-interest)', 'வட்டி விவரம்', 'Interest Records')}
-                                    </p>
-                                    {canMutateData && (
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          setCrudModal({ entity: 'interest', mode: 'create', parentParcelId: pcl.id })
-                                        }
-                                        className="text-[11px] font-bold text-violet-700 hover:underline dark:text-amber-300"
+                                        onClick={() => {
+                                          setSelectedParcelId(pcl.id);
+                                          setInspectedProjectId(null);
+                                          setActiveTab('media');
+                                        }}
+                                        className="rounded-xl border border-violet-300 px-2.5 py-1.5 font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
                                       >
-                                        + {pickLang(lang, 'පොලී එක් කරන්න', 'வட்டி சேர்', 'Add Interest')}
+                                        {pickLang(lang, 'පිඹුරු/ඡායාරූප', 'படம்/புகைப்படம்', 'Plans & Photos')}
                                       </button>
-                                    )}
+                                      {canPrintData && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setNoticePrintParcel(pcl)}
+                                          className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-50 px-2.5 py-1.5 font-semibold text-amber-950 dark:bg-amber-500/20 dark:text-amber-200"
+                                        >
+                                          <Printer className="h-3.5 w-3.5" />
+                                          {pickLang(lang, 'දැන්වීම මුද්‍රණය', 'அறிக்கை அச்சிடு', 'Notice Print')}
+                                        </button>
+                                      )}
+                                      {canMutateData && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => setCrudModal({ entity: 'parcel', mode: 'edit', record: pcl })}
+                                            className="rounded-lg p-1.5 text-violet-700 hover:bg-violet-100 dark:text-amber-300"
+                                          >
+                                            <Edit3 className="h-3.5 w-3.5" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDeleteRecord('parcel', pcl.id, pcl.parcel_number)}
+                                            className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 dark:text-rose-400"
+                                          >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
                                   </div>
-                                  {interests.length === 0 ? (
-                                    <p className="text-violet-500 dark:text-violet-400">
-                                      {pickLang(lang, 'පොලී සටහන් නැත', 'பதிவு இல்லை', 'No interest records')}
-                                    </p>
-                                  ) : (
-                                    interests.map((intr) => (
-                                      <div key={intr.id} className="mt-1 flex items-center justify-between gap-2 font-mono font-bold text-amber-700 tabular-nums dark:text-amber-300">
-                                        <span>
-                                          LKR {(intr.interest_amount || intr.compensation_amount || 0).toLocaleString()} · {intr.current_status}
-                                        </span>
+
+                                  <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-3">
+                                    <div>
+                                      <div className="mb-1 flex items-center justify-between">
+                                        <p className="font-bold text-violet-900 dark:text-violet-200">
+                                          {pickLang(lang, 'හිමිකම්කරුවන් / ඉඩම් හිමියන්', 'உரிமையாளர்கள்', 'Claimants / Landowners')}
+                                        </p>
                                         {canMutateData && (
-                                          <span className="flex items-center gap-1 shrink-0">
-                                            <button
-                                              type="button"
-                                              onClick={() => setCrudModal({ entity: 'interest', mode: 'edit', record: intr })}
-                                              className="text-violet-700 hover:text-amber-500 dark:text-amber-300"
-                                              title={t(lang, 'edit')}
-                                            >
-                                              <Edit3 className="h-3 w-3" />
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => handleDeleteRecord('interest', intr.id, intr.id)}
-                                              className="text-rose-600 hover:text-rose-500 dark:text-rose-400"
-                                              title={t(lang, 'delete')}
-                                            >
-                                              <Trash2 className="h-3 w-3" />
-                                            </button>
-                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setCrudModal({ entity: 'person', mode: 'create', parentParcelId: pcl.id })
+                                            }
+                                            className="text-[11px] font-bold text-violet-700 hover:underline dark:text-amber-300"
+                                          >
+                                            + {pickLang(lang, 'හිමිකරුවෙකු එක් කරන්න', 'சேர்', 'Add Claimant')}
+                                          </button>
                                         )}
                                       </div>
-                                    ))
-                                  )}
+                                      {owners.map((o) => (
+                                        <div key={o.id} className="mt-1 flex items-center justify-between gap-2 text-violet-800 dark:text-violet-300">
+                                          <span>
+                                            <span className="font-mono text-[10px] text-amber-700 dark:text-amber-300">{o.personal_id || o.id}</span> ·{' '}
+                                            {o.person_name} ({o.nic_number || o.ownership_type})
+                                          </span>
+                                          {canMutateData && (
+                                            <span className="flex items-center gap-1 shrink-0">
+                                              <button
+                                                type="button"
+                                                onClick={() => setCrudModal({ entity: 'person', mode: 'edit', record: o })}
+                                                className="text-violet-700 hover:text-amber-500 dark:text-amber-300"
+                                                title={t(lang, 'edit')}
+                                              >
+                                                <Edit3 className="h-3 w-3" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleDeleteRecord('person', o.id, o.person_name)}
+                                                className="text-rose-600 hover:text-rose-500 dark:text-rose-400"
+                                                title={t(lang, 'delete')}
+                                              >
+                                                <Trash2 className="h-3 w-3" />
+                                              </button>
+                                            </span>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                    <div>
+                                      <div className="mb-1 flex items-center justify-between">
+                                        <p className="font-bold text-violet-900 dark:text-violet-200">
+                                          {pickLang(lang, 'වන්දි සහ වත්මන් අදියර', 'நட்டஈடு & நிலை', 'Compensation')} ({stageDef?.stepNo})
+                                        </p>
+                                        {canMutateData && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setCrudModal({ entity: 'compensation', mode: 'create', parentParcelId: pcl.id })
+                                            }
+                                            className="text-[11px] font-bold text-violet-700 hover:underline dark:text-amber-300"
+                                          >
+                                            + {pickLang(lang, 'වන්දි එක් කරන්න', 'நட்டஈடு சேர்', 'Add Valuation')}
+                                          </button>
+                                        )}
+                                      </div>
+                                      {comps.length === 0 ? (
+                                        <p className="text-violet-600 dark:text-violet-300">
+                                          {stageLabel(lang, stageDef)}
+                                        </p>
+                                      ) : (
+                                        comps.map((c) => (
+                                          <div key={c.id} className="mt-1 flex items-center justify-between gap-2 font-mono font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
+                                            <span>
+                                              LKR {c.compensation_amount.toLocaleString()} · {c.current_status}
+                                              {c.voucher_number ? ` (${c.voucher_number})` : ''}
+                                            </span>
+                                            {canMutateData && (
+                                              <span className="flex items-center gap-1 shrink-0">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setCrudModal({ entity: 'compensation', mode: 'edit', record: c })}
+                                                  className="text-violet-700 hover:text-amber-500 dark:text-amber-300"
+                                                  title={t(lang, 'edit')}
+                                                >
+                                                  <Edit3 className="h-3 w-3" />
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleDeleteRecord('compensation', c.id, c.id)}
+                                                  className="text-rose-600 hover:text-rose-500 dark:text-rose-400"
+                                                  title={t(lang, 'delete')}
+                                                >
+                                                  <Trash2 className="h-3 w-3" />
+                                                </button>
+                                              </span>
+                                            )}
+                                          </div>
+                                        ))
+                                      )}
+                                    </div>
+                                    <div>
+                                      <div className="mb-1 flex items-center justify-between">
+                                        <p className="font-bold text-violet-900 dark:text-violet-200">
+                                          {pickLang(lang, 'පොලී වාර්තා (land-interest)', 'வட்டி விவரம்', 'Interest Records')}
+                                        </p>
+                                        {canMutateData && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setCrudModal({ entity: 'interest', mode: 'create', parentParcelId: pcl.id })
+                                            }
+                                            className="text-[11px] font-bold text-violet-700 hover:underline dark:text-amber-300"
+                                          >
+                                            + {pickLang(lang, 'පොලී එක් කරන්න', 'வட்டி சேர்', 'Add Interest')}
+                                          </button>
+                                        )}
+                                      </div>
+                                      {interests.length === 0 ? (
+                                        <p className="text-violet-500 dark:text-violet-400">
+                                          {pickLang(lang, 'පොලී සටහන් නැත', 'பதிவு இல்லை', 'No interest records')}
+                                        </p>
+                                      ) : (
+                                        interests.map((intr) => (
+                                          <div key={intr.id} className="mt-1 flex items-center justify-between gap-2 font-mono font-bold text-amber-700 tabular-nums dark:text-amber-300">
+                                            <span>
+                                              LKR {(intr.interest_amount || intr.compensation_amount || 0).toLocaleString()} · {intr.current_status}
+                                            </span>
+                                            {canMutateData && (
+                                              <span className="flex items-center gap-1 shrink-0">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setCrudModal({ entity: 'interest', mode: 'edit', record: intr })}
+                                                  className="text-violet-700 hover:text-amber-500 dark:text-amber-300"
+                                                  title={t(lang, 'edit')}
+                                                >
+                                                  <Edit3 className="h-3 w-3" />
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleDeleteRecord('interest', intr.id, intr.id)}
+                                                  className="text-rose-600 hover:text-rose-500 dark:text-rose-400"
+                                                  title={t(lang, 'delete')}
+                                                >
+                                                  <Trash2 className="h-3 w-3" />
+                                                </button>
+                                              </span>
+                                            )}
+                                          </div>
+                                        ))
+                                      )}
+                                    </div>
+                                  </div>
                                 </div>
-                              </div>
-                            </div>
-                          );
-                        })}
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Complete Full-Schema Data Entry & Audit Registers Workbench */}
                 <AllRegistersWorkbench

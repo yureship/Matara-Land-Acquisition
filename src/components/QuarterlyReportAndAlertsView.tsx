@@ -4,7 +4,9 @@ import { pickLang, stageLabel } from '../i18n/labels';
 import {
   ACQUISITION_STAGES,
   QUARTERLY_PODU_COLUMNS,
+  deriveParcelWorkflowAlerts,
   parseExtentToHectares,
+  parseFlexibleDateMs,
   resolveMatrixPoduColumn,
   resolveParcelPoduStatus,
   resolveSubStatusDef,
@@ -39,18 +41,25 @@ export function QuarterlyReportAndAlertsView({
   canEdit,
   canPrint,
 }: QuarterlyReportAndAlertsViewProps) {
-  const [alertFilter, setAlertFilter] = useState<'all' | 'overdue' | 'upcoming' | 'completed'>('overdue');
+  const [alertFilter, setAlertFilter] = useState<'all' | 'overdue' | 'upcoming' | 'completed' | null>(null);
   const [reportYear, setReportYear] = useState('2026');
   const [reportQuarter, setReportQuarter] = useState<'Q1' | 'Q2' | 'Q3' | 'Q4'>('Q3');
   const [divisionName, setDivisionName] = useState('මාතර කඩවත්සතර');
 
+  const allWorkflowAlerts = useMemo(() => deriveParcelWorkflowAlerts(dataset), [dataset]);
+
   const enrichedAlerts = useMemo(() => {
-    return dataset.status_workflow_alerts.map((alr) => {
-      const dueMs = Date.parse(alr.due_date || alr.entered_date);
-      const diffDays = Math.floor((REFERENCE_TODAY_MS - dueMs) / 86400000);
-      const isOverdue = !alr.is_completed && diffDays > 0;
-      const parcel = dataset.land_parcel.find((p) => p.id === alr.parcel_id);
-      const project = dataset.Land_projects.find((pr) => pr.id === alr.project_id);
+    return allWorkflowAlerts.map((alr) => {
+      const dueMs = parseFlexibleDateMs(alr.due_date || alr.entered_date);
+      const safeDueMs = Number.isFinite(dueMs) ? dueMs : REFERENCE_TODAY_MS;
+      const diffDays = Math.floor((REFERENCE_TODAY_MS - safeDueMs) / 86400000);
+      const isOverdue = !alr.is_completed && Number.isFinite(dueMs) && diffDays > 0;
+      const parcel = dataset.land_parcel.find(
+        (p) => p.id === alr.parcel_id || p.parcel_id === alr.parcel_id || p.parcel_number === alr.parcel_id
+      );
+      const project = dataset.Land_projects.find(
+        (pr) => pr.id === alr.project_id || (parcel?.project_code && pr.project_code === parcel.project_code)
+      );
       const stage = ACQUISITION_STAGES.find((s) => s.code === alr.latest_status);
       const nextStage = ACQUISITION_STAGES.find((s) => s.code === alr.next_status);
       const customStatuses = dataset.custom_statuses || [];
@@ -74,16 +83,26 @@ export function QuarterlyReportAndAlertsView({
         statusNote,
       };
     });
-  }, [dataset]);
+  }, [allWorkflowAlerts, dataset]);
+
+  const alertCounts = useMemo(() => {
+    const overdue = enrichedAlerts.filter((a) => a.isOverdue).length;
+    const upcoming = enrichedAlerts.filter((a) => !a.is_completed && !a.isOverdue).length;
+    const completed = enrichedAlerts.filter((a) => a.is_completed).length;
+    return { overdue, upcoming, completed, all: enrichedAlerts.length };
+  }, [enrichedAlerts]);
+
+  const activeAlertFilter: 'all' | 'overdue' | 'upcoming' | 'completed' =
+    alertFilter ?? (alertCounts.overdue > 0 ? 'overdue' : 'all');
 
   const filteredAlerts = useMemo(() => {
     return enrichedAlerts.filter((a) => {
-      if (alertFilter === 'overdue') return a.isOverdue;
-      if (alertFilter === 'upcoming') return !a.is_completed && !a.isOverdue;
-      if (alertFilter === 'completed') return a.is_completed;
+      if (activeAlertFilter === 'overdue') return a.isOverdue;
+      if (activeAlertFilter === 'upcoming') return !a.is_completed && !a.isOverdue;
+      if (activeAlertFilter === 'completed') return a.is_completed;
       return true;
     });
-  }, [enrichedAlerts, alertFilter]);
+  }, [enrichedAlerts, activeAlertFilter]);
 
   const quarterCutoff = `${reportYear}${QUARTER_META[reportQuarter].cutoffSuffix}`;
   const matrixTitle = `${reportYear} වර්ෂයේ ${QUARTER_META[reportQuarter].num} වන කාර්තුවට අදාළ අත්පත් ප්‍රගතිය - ${divisionName}`;
@@ -251,18 +270,18 @@ export function QuarterlyReportAndAlertsView({
                 type="button"
                 onClick={() => setAlertFilter(tab)}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
-                  alertFilter === tab
+                  activeAlertFilter === tab
                     ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-xs'
                     : 'text-violet-800 hover:bg-white/60 dark:text-violet-200 dark:hover:bg-violet-900/50'
                 }`}
               >
                 {tab === 'overdue'
-                  ? pickLang(lang, 'ප්‍රමාද වූ', 'காலாவதியான', 'Overdue')
+                  ? `${pickLang(lang, 'ප්‍රමාද වූ', 'காலாவதியான', 'Overdue')} (${alertCounts.overdue})`
                   : tab === 'upcoming'
-                    ? pickLang(lang, 'ඉදිරි', 'வரவிருக்கும்', 'Upcoming')
+                    ? `${pickLang(lang, 'ඉදිරි', 'வரவிருக்கும்', 'Upcoming')} (${alertCounts.upcoming})`
                     : tab === 'completed'
-                      ? pickLang(lang, 'සම්පූර්ණ', 'முடிந்தது', 'Completed')
-                      : pickLang(lang, 'සියල්ල', 'அனைத்தும்', 'All')}
+                      ? `${pickLang(lang, 'සම්පූර්ණ', 'முடிந்தது', 'Completed')} (${alertCounts.completed})`
+                      : `${pickLang(lang, 'සියල්ල', 'அனைத்தும்', 'All')} (${alertCounts.all})`}
               </button>
             ))}
           </div>

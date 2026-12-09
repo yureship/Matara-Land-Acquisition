@@ -1039,10 +1039,122 @@ export function mergeTotalExtentIntoRemarks(remarks: string, totalExtent: string
   return cleanRemarks ? `[මුළු භූමි ප්‍රමාණය: ${ext}] ${cleanRemarks}` : `[මුළු භූමි ප්‍රමාණය: ${ext}]`;
 }
 
+export function parseFlexibleDateMs(dateStr?: string): number {
+  const raw = String(dateStr || '').trim();
+  if (!raw || raw === '-' || raw === '—') return NaN;
+
+  // Handle ISO or dot/slash YYYY-MM-DD / YYYY.MM.DD / YYYY/MM/DD (with optional time)
+  const ymdMatch = raw.match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})(?:[T\s].*)?$/);
+  if (ymdMatch) {
+    const y = Number(ymdMatch[1]);
+    const m = Number(ymdMatch[2]);
+    const d = Number(ymdMatch[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return Date.UTC(y, m - 1, d);
+    }
+  }
+
+  // Handle DD/MM/YYYY or MM/DD/YYYY or DD.MM.YYYY (common in Excel/Google Sheets exports)
+  const dmyMatch = raw.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})(?:[T\s].*)?$/);
+  if (dmyMatch) {
+    const p1 = Number(dmyMatch[1]);
+    const p2 = Number(dmyMatch[2]);
+    const y = Number(dmyMatch[3]);
+    // If first part > 12, it's definitely DD/MM/YYYY; otherwise prefer DD/MM/YYYY for Sri Lankan sheets unless second part > 12
+    const day = p2 > 12 ? p2 : p1;
+    const month = p2 > 12 ? p1 : p2;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return Date.UTC(y, month - 1, day);
+    }
+  }
+
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+
+export function normalizeIsoDate(dateStr?: string): string {
+  const ms = parseFlexibleDateMs(dateStr);
+  if (!Number.isFinite(ms)) return '';
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
 export function computeSlaDueDate(enteredDate: string, allowedDays: number): string {
-  const baseMs = enteredDate ? Date.parse(enteredDate) : Date.now();
+  const baseMs = parseFlexibleDateMs(enteredDate);
   const safeBase = Number.isFinite(baseMs) ? baseMs : Date.now();
   return new Date(safeBase + Math.max(1, allowedDays) * 86400000).toISOString().slice(0, 10);
+}
+
+export function deriveParcelWorkflowAlerts(
+  dataset: Pick<LandAcquisitionDataset, 'land_parcel' | 'status_workflow_alerts' | 'custom_statuses'>
+): StatusWorkflowAlert[] {
+  const customStatuses = dataset.custom_statuses || [];
+  const explicitAlerts = dataset.status_workflow_alerts || [];
+  const coveredParcelKeys = new Set<string>();
+  for (const alr of explicitAlerts) {
+    if (alr.parcel_id) coveredParcelKeys.add(alr.parcel_id.trim().toLowerCase());
+  }
+
+  const derived: StatusWorkflowAlert[] = [...explicitAlerts];
+
+  for (const pcl of dataset.land_parcel || []) {
+    const key1 = pcl.id?.trim().toLowerCase();
+    const key2 = pcl.parcel_id?.trim().toLowerCase();
+    const key3 = pcl.parcel_number?.trim().toLowerCase();
+    if (
+      (key1 && coveredParcelKeys.has(key1)) ||
+      (key2 && coveredParcelKeys.has(key2)) ||
+      (key3 && coveredParcelKeys.has(key3))
+    ) {
+      continue;
+    }
+
+    const poduStatus = resolveParcelPoduStatus(pcl, customStatuses);
+    if (poduStatus === 'රජයේ අයිතිය' || pcl.current_status === '17_HANDOVER') {
+      continue;
+    }
+
+    const enteredIso = normalizeIsoDate(pcl.status_date) || normalizeIsoDate(pcl.created_at);
+    if (!enteredIso) continue;
+
+    const stageIdx = ACQUISITION_STAGES.findIndex((s) => s.code === pcl.current_status);
+    const currentDef = stageIdx >= 0 ? ACQUISITION_STAGES[stageIdx] : ACQUISITION_STAGES[2];
+    const nextStageDef =
+      ACQUISITION_STAGES[Math.min(ACQUISITION_STAGES.length - 1, Math.max(0, stageIdx + 1))] ||
+      currentDef;
+    const subDef = resolveSubStatusDef(pcl.sub_status || pcl.sheet_raw_status, pcl.current_status, customStatuses);
+    const allowedDays = pcl.allowed_days || subDef?.allowedDays || currentDef?.defaultAllowedDays || 14;
+    const dueDate = computeSlaDueDate(enteredIso, allowedDays);
+    const periodLabel =
+      pcl.period_label ||
+      subDef?.periodLabelSi ||
+      (allowedDays >= 28 ? 'මාස 01' : allowedDays >= 21 ? 'සති 03' : 'සති 02');
+
+    derived.push({
+      id: `AUTO-ALR-${pcl.id}`,
+      workflow_code: subDef ? `BI13-${poduStatus}` : `SLA-${pcl.current_status}`,
+      project_id: pcl.project_id,
+      parcel_id: pcl.id,
+      person_id: '',
+      compensation_id: '',
+      interest_id: '',
+      latest_status: pcl.current_status,
+      next_status: nextStageDef.code,
+      allowed_days: allowedDays,
+      entered_date: enteredIso,
+      due_date: dueDate,
+      is_completed: false,
+      completed_by: '',
+      completed_at: '',
+      created_at: pcl.created_at || enteredIso,
+      updated_at: pcl.status_date || enteredIso,
+      sub_status: pcl.sub_status || subDef?.subStatusSi || '',
+      podu_status: poduStatus,
+      period_label: periodLabel,
+      status_note: subDef?.optionalNote,
+    });
+  }
+
+  return derived;
 }
 
 export function parseExtentToHectares(extentStr: string): number {
