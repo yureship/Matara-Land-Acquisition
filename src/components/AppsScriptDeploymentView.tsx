@@ -14,6 +14,7 @@ const CONFIG = {
   ROOT_FOLDER_NAME: 'Matara_LA_System',
   PLANS_FOLDER_NAME: 'Survey_Plans',
   PHOTOS_FOLDER_NAME: 'Parcel_Before_After_Photos',
+  GAZETTES_FOLDER_NAME: 'Project_Gazettes',
   BACKUPS_FOLDER_NAME: 'Monthly_Backups',
   LOW_DRIVE_THRESHOLD_BYTES: 5 * 1024 * 1024 * 1024, // 5 GB
   ADMIN_ALERT_EMAIL: 'matara.ds.land@example.gov.lk'
@@ -208,7 +209,12 @@ function ensureFolder_(name, parent) {
 
 function uploadMediaToFolder_(payload) {
   const root = ensureFolder_(CONFIG.ROOT_FOLDER_NAME, null);
-  const subName = payload.category === 'survey_plan' ? CONFIG.PLANS_FOLDER_NAME : CONFIG.PHOTOS_FOLDER_NAME;
+  const subName =
+    payload.category === 'survey_plan'
+      ? CONFIG.PLANS_FOLDER_NAME
+      : payload.category === 'project_gazette'
+        ? CONFIG.GAZETTES_FOLDER_NAME
+        : CONFIG.PHOTOS_FOLDER_NAME;
   const targetFolder = ensureFolder_(subName, root);
   const bytes = Utilities.base64Decode(payload.base64Data);
   const blob = Utilities.newBlob(bytes, payload.mimeType, payload.fileName);

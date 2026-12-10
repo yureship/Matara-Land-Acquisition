@@ -378,6 +378,9 @@ export function DriveMediaAndStorageView({
                     <FolderOpen className="h-3.5 w-3.5 text-amber-600" /> Matara_LA_System / Parcel_Before_After_Photos
                   </p>
                   <p className="flex items-center gap-1.5 font-medium">
+                    <FolderOpen className="h-3.5 w-3.5 text-amber-600" /> Matara_LA_System / Project_Gazettes
+                  </p>
+                  <p className="flex items-center gap-1.5 font-medium">
                     <FolderOpen className="h-3.5 w-3.5 text-amber-600" /> Matara_LA_System / Monthly_Backups
                   </p>
                 </div>

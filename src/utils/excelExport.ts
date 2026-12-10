@@ -292,6 +292,9 @@ export function buildFullDatasetWorkbook(dataset: LandAcquisitionDataset): Blob 
       'created_at',
       'gazette_reference_no',
       'preliminary_plan_no',
+      'provisions_received_date',
+      'ds_deposited_date',
+      'receipt_number',
       'podu_status',
       'allowed_days',
       'period_label',
@@ -338,6 +341,9 @@ export function buildFullDatasetWorkbook(dataset: LandAcquisitionDataset): Blob 
       'person_id',
       'compensation_amount',
       'interest_amount',
+      'withholding_tax_rate',
+      'withholding_tax_amount',
+      'net_interest_amount',
       'current_status',
       'status_date',
       'voucher_number',
@@ -492,5 +498,31 @@ export function downloadBlob(blob: Blob, filename: string): void {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+export function downloadWordHtmlDoc(filename: string, title: string, htmlBody: string): void {
+  const docHtml = `<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+<meta charset="utf-8" />
+<title>${title}</title>
+<style>
+  body { font-family: 'Iskoola Pota', 'Nirmala UI', 'Calibri', sans-serif; font-size: 11pt; color: #1e1b4b; line-height: 1.45; margin: 24px; }
+  h1 { font-size: 15pt; margin: 0 0 4px 0; color: #3b0764; }
+  h2 { font-size: 12pt; margin: 16px 0 6px 0; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; color: #4c1d95; }
+  p { margin: 3px 0; }
+  table { width: 100%; border-collapse: collapse; margin-top: 6px; margin-bottom: 12px; font-size: 10pt; }
+  th, td { border: 1px solid #cbd5e1; padding: 5px 8px; text-align: left; vertical-align: top; }
+  th { background-color: #f3e8ff; font-weight: bold; }
+  .num { text-align: right; font-family: Consolas, monospace; }
+  .header-box { text-align: center; border-bottom: 2px solid #4c1d95; padding-bottom: 10px; margin-bottom: 14px; }
+</style>
+</head>
+<body>
+${htmlBody}
+</body>
+</html>`;
+  const blob = new Blob(['\uFEFF', docHtml], { type: 'application/msword;charset=utf-8' });
+  downloadBlob(blob, filename.endsWith('.doc') ? filename : `${filename}.doc`);
 }
 

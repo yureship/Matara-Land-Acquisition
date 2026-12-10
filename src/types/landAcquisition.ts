@@ -134,7 +134,7 @@ export const ACQUISITION_STAGES: StageDefinition[] = [
   {
     code: '07_SECTION_5',
     stepNo: '07',
-    phase: 3,
+    phase: 4,
     labelEn: 'Section 5 Declaration',
     labelSi: '5 වන වගන්තිය – අත්පත් කර ගැනීමේ ප්‍රකාශය',
     labelTa: 'பிரிவு 5 பிரகடனம் (வர்த்தமானி)',
@@ -164,7 +164,7 @@ export const ACQUISITION_STAGES: StageDefinition[] = [
   {
     code: '09_SECTION_7',
     stepNo: '09',
-    phase: 4,
+    phase: 5,
     labelEn: 'Section 7 Gazette & Claims',
     labelSi: '7 වන වගන්තිය – හිමිකම්කරුවන් කැඳවීම',
     labelTa: 'பிரிவு 7 வர்த்தமானி மற்றும் உரிமை கோரல்',
@@ -313,6 +313,17 @@ export const ACQUISITION_STAGES: StageDefinition[] = [
   },
 ];
 
+export interface ProjectGazetteFile {
+  id: string;
+  name: string;
+  url?: string;
+  driveFileId?: string;
+  previewDataUrl?: string;
+  mimeType?: string;
+  uploadedAt: string;
+  uploadedBy: string;
+}
+
 // Exact 14-table Google Sheets Schema from Google_sheets_column_names_5898408e.pdf
 export interface LandProject {
   id: string;
@@ -333,6 +344,8 @@ export interface LandProject {
   acquisition_ref: string;
   project_code: string;
   total_land_extent?: string;
+  gazette_files?: ProjectGazetteFile[];
+  assigned_officer?: string;
   // Non-destructive app tracking metadata
   sheet_row?: number;
   data_entry_completed?: boolean;
@@ -358,6 +371,9 @@ export interface LandParcel {
   created_at: string;
   gazette_reference_no: string;
   preliminary_plan_no: string;
+  provisions_received_date?: string;
+  ds_deposited_date?: string;
+  receipt_number?: string;
   sub_status?: string;
   podu_status?: string;
   allowed_days?: number;
@@ -419,6 +435,9 @@ export interface LandInterest {
   interest_period_to: string;
   interest_rate: number;
   interest_amount: number;
+  withholding_tax_rate?: number;
+  withholding_tax_amount?: number;
+  net_interest_amount?: number;
   current_status: string;
   status_date: string;
   voucher_number: string;
@@ -560,8 +579,8 @@ export interface LatLngPoint {
 export interface DriveMediaItem {
   id: string;
   name: string;
-  category: 'survey_plan' | 'before_photo' | 'after_photo';
-  folderName: 'Survey_Plans' | 'Parcel_Before_After_Photos';
+  category: 'survey_plan' | 'before_photo' | 'after_photo' | 'project_gazette';
+  folderName: 'Survey_Plans' | 'Parcel_Before_After_Photos' | 'Project_Gazettes';
   driveFileId?: string;
   webViewLink?: string;
   previewDataUrl?: string;
@@ -1022,21 +1041,254 @@ export function generateNextPersonId(parcelId: string, existingPersons: LandPers
   return `${cleanParcel}/P-${maxNum + 1}`;
 }
 
-export function extractTotalExtentFromRemarks(remarks: string): { cleanRemarks: string; totalExtent: string } {
-  const raw = String(remarks || '');
-  const match = raw.match(/\[(?:Total Extent|මුළු භූමි ප්‍රමාණය)\s*:\s*([^\]]+)\]/i);
-  if (!match) {
-    return { cleanRemarks: raw.trim(), totalExtent: '' };
+export function extractTotalExtentFromRemarks(remarks: string): {
+  cleanRemarks: string;
+  totalExtent: string;
+  gazetteDriveUrls: Array<{ name: string; url: string }>;
+} {
+  let clean = String(remarks || '');
+  let totalExtent = '';
+  const extentMatch = clean.match(/\[(?:Total Extent|මුළු භූමි ප්‍රමාණය)\s*:\s*([^\]]+)\]/i);
+  if (extentMatch) {
+    totalExtent = extentMatch[1].trim();
+    clean = clean.replace(extentMatch[0], '').trim();
   }
-  const cleanRemarks = raw.replace(match[0], '').trim();
-  return { cleanRemarks, totalExtent: match[1].trim() };
+
+  const gazetteDriveUrls: Array<{ name: string; url: string }> = [];
+  const gazRegex = /\[GazetteFile\s*:\s*([^|\]]+)\|\s*([^\]]+)\]/gi;
+  let m: RegExpExecArray | null;
+  while ((m = gazRegex.exec(clean)) !== null) {
+    gazetteDriveUrls.push({ name: m[1].trim(), url: m[2].trim() });
+  }
+  clean = clean.replace(/\[GazetteFile\s*:[^\]]+\]/gi, '').trim();
+
+  return { cleanRemarks: clean, totalExtent, gazetteDriveUrls };
 }
 
-export function mergeTotalExtentIntoRemarks(remarks: string, totalExtent: string): string {
+export function mergeTotalExtentIntoRemarks(
+  remarks: string,
+  totalExtent: string,
+  gazetteFiles?: ProjectGazetteFile[]
+): string {
   const { cleanRemarks } = extractTotalExtentFromRemarks(remarks);
+  const parts: string[] = [];
   const ext = String(totalExtent || '').trim();
-  if (!ext) return cleanRemarks;
-  return cleanRemarks ? `[මුළු භූමි ප්‍රමාණය: ${ext}] ${cleanRemarks}` : `[මුළු භූමි ප්‍රමාණය: ${ext}]`;
+  if (ext) parts.push(`[මුළු භූමි ප්‍රමාණය: ${ext}]`);
+  for (const gf of gazetteFiles || []) {
+    if (gf.url) {
+      parts.push(`[GazetteFile: ${gf.name} | ${gf.url}]`);
+    }
+  }
+  if (cleanRemarks) parts.push(cleanRemarks);
+  return parts.join(' ').trim();
+}
+
+export interface BilingualOption {
+  code: string;
+  si: string;
+  ta: string;
+  en: string;
+}
+
+export const OWNERSHIP_TYPE_OPTIONS: BilingualOption[] = [
+  { code: 'Sole Owner', si: 'තනි හිමිකරු', ta: 'தனி உரிமையாளர்', en: 'Sole Owner' },
+  { code: 'Co-Owner', si: 'සම හිමිකරු', ta: 'இணை உரிமையாளர்', en: 'Co-Owner' },
+  { code: 'Heir', si: 'උරුමක්කරු', ta: 'வாரிசுதாரர்', en: 'Heir' },
+  { code: 'Mortgagee', si: 'උකස්කරු', ta: 'அடகுதாரர்', en: 'Mortgagee' },
+  { code: 'Lessee', si: 'බදුකරු', ta: 'குத்தகைதாரர்', en: 'Lessee' },
+  { code: 'Tenant', si: 'පදිංචිකරු', ta: 'குடியிருப்பாளர்', en: 'Tenant' },
+];
+
+export const PERSON_STATUS_OPTIONS: BilingualOption[] = [
+  {
+    code: '9 වගන්තියේ පරීක්ෂණ ඇරඹුවා',
+    si: '9 වගන්තියේ පරීක්ෂණ ඇරඹුවා',
+    ta: 'பிரிவு 9 விசாரணை ஆரம்பம்',
+    en: 'Section 9 Inquiry Started',
+  },
+  {
+    code: 'අධිකරණය වෙත යොමු කර ඇත',
+    si: 'අධිකරණය වෙත යොමු කර ඇත',
+    ta: 'நீதிமன்றத்திற்கு அனுப்பப்பட்டது',
+    en: 'Referred to Court',
+  },
+  {
+    code: '10(1)(අ) තීරණය නිකුත් කළා',
+    si: '10(1)(අ) තීරණය නිකුත් කළා',
+    ta: '10(1)(அ) தீர்மானம் வெளியிடப்பட்டது',
+    en: '10(1)(a) Decision Issued',
+  },
+  {
+    code: 'තක්සේරු වාර්තාව ඉල්ලා යැව්වා',
+    si: 'තක්සේරු වාර්තාව ඉල්ලා යැව්වා',
+    ta: 'மதிப்பீட்டு அறிக்கை கோரப்பட்டது',
+    en: 'Valuation Report Requested',
+  },
+  {
+    code: 'තක්සේරු වාර්තාව ලැබුණා',
+    si: 'තක්සේරු වාර්තාව ලැබුණා',
+    ta: 'மதிப்பீட்டு அறிக்கை கிடைத்தது',
+    en: 'Valuation Report Received',
+  },
+  {
+    code: '17 වන්දි ප්‍රකාශ කළා',
+    si: '17 වන්දි ප්‍රකාශ කළා',
+    ta: 'பிரிவு 17 நட்டஈடு அறிவிக்கப்பட்டது',
+    en: 'Section 17 Compensation Declared',
+  },
+  {
+    code: '17 වන්දි නිකුත් කළා',
+    si: '17 වන්දි නිකුත් කළා',
+    ta: 'பிரிவு 17 நட்டஈடு வழங்கப்பட்டது',
+    en: 'Section 17 Compensation Issued',
+  },
+];
+
+export const COMPENSATION_STATUS_OPTIONS: BilingualOption[] = [
+  {
+    code: 'අදාළ ආයතනයෙන් වන්දි මුදල සපයා ගත්තා',
+    si: 'අදාළ ආයතනයෙන් වන්දි මුදල සපයා ගත්තා',
+    ta: 'தொடர்புடைய நிறுவனத்திலிருந்து நட்டஈடு பெறப்பட்டது',
+    en: 'Compensation Amount Obtained from Institution',
+  },
+  {
+    code: 'වන්දි ප්‍රතිපාදන ඉඩම් අමාත්‍යාංශයෙන් ඉල්ලා යැව්වා',
+    si: 'වන්දි ප්‍රතිපාදන ඉඩම් අමාත්‍යාංශයෙන් ඉල්ලා යැව්වා',
+    ta: 'காணி அமைச்சிடம் நட்டஈட்டு நிதி கோரப்பட்டது',
+    en: 'Compensation Provisions Requested from Ministry of Lands',
+  },
+  {
+    code: 'මුදල් ප්‍රතිපාදන දිස්ත්‍රික් ලේකම් වෙතින් ලැබුණා',
+    si: 'මුදල් ප්‍රතිපාදන දිස්ත්‍රික් ලේකම් වෙතින් ලැබුණා',
+    ta: 'மாவட்ட செயலாளரிடமிருந்து நிதி கிடைத்தது',
+    en: 'Provisions Received from District Secretary',
+  },
+  {
+    code: 'වන්දි ගෙවීමේ වවුචර් අත්සන් කරවා ගත්තා',
+    si: 'වන්දි ගෙවීමේ වවුචර් අත්සන් කරවා ගත්තා',
+    ta: 'நட்டஈடு கொடுப்பனவு வவுச்சர் கையொப்பமிடப்பட்டது',
+    en: 'Compensation Payment Voucher Signed',
+  },
+  {
+    code: 'වන්දි චෙක්පත නිකුත් කළා',
+    si: 'වන්දි චෙක්පත නිකුත් කළා',
+    ta: 'நட்டஈடு காசோலை வழங்கப்பட்டது',
+    en: 'Compensation Cheque Issued',
+  },
+];
+
+export const INTEREST_STATUS_OPTIONS: BilingualOption[] = [
+  {
+    code: 'පොලී ගණනය කළා',
+    si: 'පොලී ගණනය කළා',
+    ta: 'வட்டி கணக்கிடப்பட்டது',
+    en: 'Interest Calculated',
+  },
+  {
+    code: 'පොලී මුදල අදාළ ආයතනයෙන් ලබා ගත්තා',
+    si: 'පොලී මුදල අදාළ ආයතනයෙන් ලබා ගත්තා',
+    ta: 'தொடர்புடைய நிறுவனத்திலிருந்து வட்டி பெறப்பட்டது',
+    en: 'Interest Amount Obtained from Institution',
+  },
+  {
+    code: 'පොලී මුදල දිස්ත්‍රික් ලේකම් වෙතින් ලැබුණා',
+    si: 'පොලී මුදල දිස්ත්‍රික් ලේකම් වෙතින් ලැබුණා',
+    ta: 'மாவட்ட செயலாளரிடமிருந்து வட்டி நிதி கிடைத்தது',
+    en: 'Interest Amount Received from District Secretary',
+  },
+  {
+    code: 'පොලී මුදල් වවුචර් අත්සන් කරවා ගත්තා',
+    si: 'පොලී මුදල් වවුචර් අත්සන් කරවා ගත්තා',
+    ta: 'வட்டி கொடுப்பனவு வவுச்சர் கையொப்பமிடப்பட்டது',
+    en: 'Interest Payment Voucher Signed',
+  },
+  {
+    code: 'පොලී චෙක්පත නිකුත් කළා',
+    si: 'පොලී චෙක්පත නිකුත් කළා',
+    ta: 'வட்டி காசோலை வழங்கப்பட்டது',
+    en: 'Interest Cheque Issued',
+  },
+  {
+    code: 'අධිකරණයේ තැන්පත් කළා',
+    si: 'අධිකරණයේ තැන්පත් කළා',
+    ta: 'நீதிமன்றத்தில் வைப்பு செய்யப்பட்டது',
+    en: 'Deposited in Court',
+  },
+];
+
+export function formatOptionByLang(
+  raw: string | undefined,
+  options: BilingualOption[],
+  lang: Language
+): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '—';
+  const low = clean.toLowerCase();
+  const match = options.find(
+    (o) =>
+      o.code.toLowerCase() === low ||
+      o.si.toLowerCase() === low ||
+      o.en.toLowerCase() === low ||
+      o.ta.toLowerCase() === low
+  );
+  if (!match) return clean;
+  if (lang === 'si') return match.si;
+  if (lang === 'ta') return match.ta;
+  return match.en;
+}
+
+export function isPerson10_1aStatus(status?: string): boolean {
+  const s = String(status || '').trim().toLowerCase();
+  if (!s) return false;
+  return (
+    s.includes('10(1)(අ)') ||
+    s.includes('10(1)(a)') ||
+    s.includes('10 (1) (අ)') ||
+    s.includes('12_section_10') ||
+    s.includes('section 10')
+  );
+}
+
+export function isRecordSettledStatus(status?: string): boolean {
+  const s = String(status || '').trim().toLowerCase();
+  if (!s) return false;
+  return (
+    s === 'paid' ||
+    s === 'completed' ||
+    s.includes('චෙක්පත නිකුත් කළා') ||
+    s.includes('cheque issued') ||
+    s.includes('අධිකරණයේ තැන්පත් කළා') ||
+    s.includes('deposited in court') ||
+    s.includes('compensation_issued') ||
+    s.includes('17 වන්දි නිකුත් කළා')
+  );
+}
+
+export function extractWhtFromNotes(notes?: string): {
+  rate: number;
+  taxAmount: number;
+  netAmount: number | null;
+} {
+  const raw = String(notes || '');
+  const m = raw.match(/\[WHT:\s*([\d.]+)%\s*\|\s*Tax:\s*([\d.,]+)\s*\|\s*Net:\s*([\d.,]+)\]/i);
+  if (!m) return { rate: 0, taxAmount: 0, netAmount: null };
+  return {
+    rate: Number(m[1]) || 0,
+    taxAmount: Number(m[2].replace(/,/g, '')) || 0,
+    netAmount: Number(m[3].replace(/,/g, '')) || 0,
+  };
+}
+
+export function mergeWhtIntoNotes(
+  notes: string,
+  rate: number,
+  taxAmount: number,
+  netAmount: number
+): string {
+  const clean = String(notes || '').replace(/\[WHT:[^\]]+\]/gi, '').trim();
+  if (!rate && !taxAmount) return clean;
+  const tag = `[WHT: ${rate}% | Tax: ${taxAmount} | Net: ${netAmount}]`;
+  return clean ? `${tag} ${clean}` : tag;
 }
 
 export function parseFlexibleDateMs(dateStr?: string): number {

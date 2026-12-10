@@ -6,7 +6,9 @@ import {
   Database,
   Download,
   Edit3,
+  ExternalLink,
   FileSpreadsheet,
+  FileText,
   FolderKanban,
   HardDrive,
   Landmark,
@@ -24,7 +26,8 @@ import {
   Sparkles,
   Sun,
   Trash2,
-  TrendingUp,
+  Upload,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -65,14 +68,22 @@ import {
   signInWithGoogleWorkspace,
   signOutGoogleWorkspace,
   uploadFileToDriveFolder,
+  uploadMediaViaAppsScript,
   type DriveFolderBundle,
   type DriveQuotaInfo,
 } from './services/googleWorkspace';
 import {
   ACQUISITION_STAGES,
   BI13_SUB_STATUSES,
+  COMPENSATION_STATUS_OPTIONS,
+  INTEREST_STATUS_OPTIONS,
+  OWNERSHIP_TYPE_OPTIONS,
+  PERSON_STATUS_OPTIONS,
   computeSlaDueDate,
   deriveParcelWorkflowAlerts,
+  formatOptionByLang,
+  isPerson10_1aStatus,
+  isRecordSettledStatus,
   parseFlexibleDateMs,
   resolveParcelPoduStatus,
   resolveSubStatusDef,
@@ -89,6 +100,7 @@ import {
   type LandProject,
   type Language,
   type LatLngPoint,
+  type ProjectGazetteFile,
   type ProjectStatus,
   type StatusWorkflowAlert,
   type ThemeMode,
@@ -151,7 +163,8 @@ export default function App() {
   const [inspectedProjectId, setInspectedProjectId] = useState<string | null>(null);
   const [dossierSearch, setDossierSearch] = useState('');
   const [crudModal, setCrudModal] = useState<CrudModalTarget | null>(null);
-  const [noticePrintParcel, setNoticePrintParcel] = useState<LandParcel | null>(null);
+  const [noticePrintTarget, setNoticePrintTarget] = useState<{ parcel: LandParcel; person?: LandPerson | null } | null>(null);
+  const [gazettePreviewTarget, setGazettePreviewTarget] = useState<{ file: ProjectGazetteFile; project: LandProject } | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -478,40 +491,127 @@ export default function App() {
       return Number.isFinite(dueMs) && nowMs > dueMs;
     }).length;
 
-    const totalCompAwarded = dataset.land_compensation.reduce((s, c) => s + c.compensation_amount, 0);
-    const totalCompPaid = dataset.land_compensation
-      .filter((c) => c.current_status === 'Paid')
-      .reduce((s, c) => s + c.compensation_amount, 0);
-    const totalInterest = dataset.land_interest.reduce((s, i) => s + i.interest_amount, 0);
+    const totalCompAwarded = dataset.land_compensation.reduce((s, c) => s + (c.compensation_amount || 0), 0);
+    const totalInterest = dataset.land_interest.reduce((s, i) => s + (i.interest_amount || i.compensation_amount || 0), 0);
+    const settledComp = dataset.land_compensation
+      .filter((c) => isRecordSettledStatus(c.current_status) || Boolean(c.payment_date))
+      .reduce((s, c) => s + (c.compensation_amount || 0), 0);
+    const settledInterest = dataset.land_interest
+      .filter((i) => isRecordSettledStatus(i.current_status) || Boolean(i.payment_date))
+      .reduce((s, i) => s + (i.net_interest_amount ?? (i.interest_amount || i.compensation_amount || 0)), 0);
+    const explicitPayments = dataset.land_payments.reduce((s, p) => s + (p.amount || 0), 0);
+    const totalPaid = Math.max(explicitPayments, settledComp + settledInterest);
+    const totalCompPaid = Math.max(settledComp, explicitPayments);
+    const totalDue = Math.max(0, totalCompAwarded + totalInterest - totalPaid);
 
     const phaseCounts = [1, 2, 3, 4, 5, 6].map((ph) => {
       const codes = new Set(ACQUISITION_STAGES.filter((s) => s.phase === ph).map((s) => s.code));
       return visibleParcels.filter((pcl) => codes.has(pcl.current_status)).length;
     });
 
-    const gnExposureMap = new Map<string, { gn: string; parcels: number; awarded: number }>();
-    for (const pcl of visibleParcels) {
-      const prev = gnExposureMap.get(pcl.GnDivision) || { gn: pcl.GnDivision, parcels: 0, awarded: 0 };
-      const compSum = dataset.land_compensation
-        .filter((c) => c.parcel_id === pcl.id)
-        .reduce((s, c) => s + c.compensation_amount, 0);
-      prev.parcels += 1;
-      prev.awarded += compSum;
-      gnExposureMap.set(pcl.GnDivision, prev);
+    const officerMap = new Map<
+      string,
+      {
+        officer: string;
+        projectsCount: number;
+        parcelsCount: number;
+        completedParcels: number;
+        actionsCount: number;
+        totalHandledAmount: number;
+      }
+    >();
+
+    const ensureOfficer = (name: string) => {
+      const key = name.trim() || 'විෂය නිලධාරි (Subject Officer)';
+      const existing = officerMap.get(key);
+      if (existing) return existing;
+      const created = {
+        officer: key,
+        projectsCount: 0,
+        parcelsCount: 0,
+        completedParcels: 0,
+        actionsCount: 0,
+        totalHandledAmount: 0,
+      };
+      officerMap.set(key, created);
+      return created;
+    };
+
+    for (const u of dataset.Users) {
+      if (u.role === 'subject_officer' && u.full_name?.trim()) {
+        ensureOfficer(u.full_name.trim());
+      }
     }
-    const topGnExposure = Array.from(gnExposureMap.values())
-      .sort((a, b) => b.awarded - a.awarded)
-      .slice(0, 5);
+    if (currentUser?.role === 'subject_officer' && currentUser.full_name?.trim()) {
+      ensureOfficer(currentUser.full_name.trim());
+    }
+
+    const defaultOfficerName =
+      dataset.Users.find((u) => u.role === 'subject_officer')?.full_name ||
+      currentUser?.full_name ||
+      'විෂය නිලධාරි (Subject Officer)';
+
+    for (const proj of visibleProjects) {
+      const officerName = proj.assigned_officer?.trim() || defaultOfficerName;
+      const bucket = ensureOfficer(officerName);
+      bucket.projectsCount += 1;
+      const projParcels = visibleParcels.filter((pcl) => pcl.project_id === proj.id);
+      bucket.parcelsCount += projParcels.length;
+      bucket.completedParcels += projParcels.filter(
+        (pcl) => pcl.current_status === '16_SECTION_38' || pcl.current_status === '17_HANDOVER'
+      ).length;
+      const parcelIds = new Set(projParcels.map((pcl) => pcl.id));
+      const compSum = dataset.land_compensation
+        .filter((c) => parcelIds.has(c.parcel_id) || c.project_code === proj.project_code)
+        .reduce((s, c) => s + (c.compensation_amount || 0), 0);
+      bucket.totalHandledAmount += compSum;
+    }
+
+    for (const pay of dataset.land_payments) {
+      if (pay.entered_by?.trim()) {
+        const bucket = ensureOfficer(pay.entered_by.trim());
+        bucket.actionsCount += 1;
+      }
+    }
+
+    for (const aud of dataset.audit_log) {
+      if (aud.username?.trim() && aud.username !== 'SYSTEM') {
+        const bucket = ensureOfficer(aud.username.trim());
+        bucket.actionsCount += 1;
+      }
+    }
+
+    const officerPerformance = Array.from(officerMap.values()).sort(
+      (a, b) =>
+        b.projectsCount + b.parcelsCount + b.actionsCount -
+        (a.projectsCount + a.parcelsCount + a.actionsCount)
+    );
 
     return {
       overdueAlerts,
       totalCompAwarded,
       totalCompPaid,
       totalInterest,
+      totalPaid,
+      totalDue,
       phaseCounts,
-      topGnExposure,
+      officerPerformance,
     };
-  }, [dataset, visibleParcels]);
+  }, [dataset, visibleProjects, visibleParcels, currentUser]);
+
+  const officerOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const u of dataset.Users) {
+      if (u.full_name?.trim() && (u.role === 'subject_officer' || u.role === 'administrative_officer_2')) {
+        names.add(u.full_name.trim());
+      }
+    }
+    for (const p of dataset.Land_projects) {
+      if (p.assigned_officer?.trim()) names.add(p.assigned_officer.trim());
+    }
+    if (currentUser?.full_name?.trim()) names.add(currentUser.full_name.trim());
+    return Array.from(names).sort();
+  }, [dataset.Users, dataset.Land_projects, currentUser]);
 
   const handleAddCustomGnDivision = (gnName: string) => {
     if (!canMutateData) return;
@@ -539,6 +639,112 @@ export default function App() {
         audit_log: [makeAuditEntry('ADD_CUSTOM_STATUS', 'BI13_Statuses', opt.id, `[පොදු ${opt.poduStatus}] ${opt.subStatusSi}`), ...prev.audit_log],
       };
     });
+  };
+
+  const readFileAsDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed reading file'));
+      reader.readAsDataURL(file);
+    });
+
+  const handleUploadProjectGazette = async (
+    project: LandProject,
+    file: File
+  ): Promise<ProjectGazetteFile | null> => {
+    if (!canMutateData) return null;
+    const nowIso = new Date().toISOString();
+    const mimeType = file.type || 'application/pdf';
+    try {
+      if (workspaceToken) {
+        let folders = driveFolders;
+        if (!folders) {
+          folders = await ensureDriveFolderStructure(workspaceToken);
+          setDriveFolders(folders);
+        }
+        const uploaded = await uploadFileToDriveFolder(
+          workspaceToken,
+          folders.gazettesFolderId,
+          `${project.project_code}_${file.name}`,
+          mimeType,
+          file
+        );
+        const quota = await fetchDriveQuota(workspaceToken);
+        setDriveQuota(quota);
+        setSheetSyncStatus(`Gazette uploaded to Google Drive (${uploaded.name})`);
+        return {
+          id: `GAZ-${Date.now()}`,
+          name: file.name,
+          mimeType,
+          url: uploaded.webViewLink || `https://drive.google.com/file/d/${uploaded.id}/view`,
+          driveFileId: uploaded.id,
+          uploadedAt: nowIso,
+          uploadedBy: currentUser?.full_name || currentUser?.username || 'Subject Officer',
+        };
+      }
+
+      if (isValidAppsScriptUrl(gasUrlInput)) {
+        const res = await uploadMediaViaAppsScript(
+          gasUrlInput,
+          'project_gazette',
+          `${project.project_code}_${file.name}`,
+          mimeType,
+          file
+        );
+        setSheetSyncStatus(`Gazette uploaded to Drive folder ${res.folder || 'Project_Gazettes'}`);
+        return {
+          id: `GAZ-${Date.now()}`,
+          name: file.name,
+          mimeType,
+          url: res.url,
+          driveFileId: res.id,
+          uploadedAt: nowIso,
+          uploadedBy: currentUser?.full_name || currentUser?.username || 'Subject Officer',
+        };
+      }
+
+      const previewDataUrl = await readFileAsDataUrl(file);
+      setSheetSyncStatus(`Gazette "${file.name}" attached locally (connect Google Drive for cloud link).`);
+      return {
+        id: `GAZ-${Date.now()}`,
+        name: file.name,
+        mimeType,
+        url: '',
+        previewDataUrl,
+        uploadedAt: nowIso,
+        uploadedBy: currentUser?.full_name || currentUser?.username || 'Subject Officer',
+      };
+    } catch (err) {
+      try {
+        const previewDataUrl = await readFileAsDataUrl(file);
+        setSheetSyncStatus(
+          err instanceof Error ? `${err.message} — saved locally for direct preview.` : 'Saved Gazette locally.'
+        );
+        return {
+          id: `GAZ-${Date.now()}`,
+          name: file.name,
+          mimeType,
+          url: '',
+          previewDataUrl,
+          uploadedAt: nowIso,
+          uploadedBy: currentUser?.full_name || currentUser?.username || 'Subject Officer',
+        };
+      } catch {
+        setSheetSyncStatus(err instanceof Error ? err.message : 'Gazette upload failed');
+        return null;
+      }
+    }
+  };
+
+  const handleQuickAttachGazetteToProject = async (project: LandProject, file: File) => {
+    const uploaded = await handleUploadProjectGazette(project, file);
+    if (!uploaded) return;
+    const nextProject: LandProject = {
+      ...project,
+      gazette_files: [uploaded, ...(project.gazette_files || [])],
+    };
+    handleSaveProject(nextProject, 'edit');
   };
 
   // CRUD Handlers (Strictly Subject Officer)
@@ -1040,6 +1246,40 @@ export default function App() {
     }
   };
 
+  const handleAdvance10_1aAfterPrint = (parcel: LandParcel, person?: LandPerson | null) => {
+    if (!canMutateData) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const targets = person
+      ? [person]
+      : dataset.Land_person.filter(
+          (o) =>
+            (o.parcel_id === parcel.id || o.parcel_id === parcel.parcel_id) &&
+            isPerson10_1aStatus(o.current_status)
+        );
+    for (const owner of targets) {
+      handleSavePerson(
+        {
+          ...owner,
+          current_status: 'තක්සේරු වාර්තාව ඉල්ලා යැව්වා',
+          status_date: today,
+        },
+        'edit'
+      );
+    }
+    const valuationSub =
+      BI13_SUB_STATUSES.find((s) => s.id === 'BI13-10-02') ||
+      BI13_SUB_STATUSES.find((s) => s.stageCode === '13_VALUATION');
+    handleAdvanceParcelStage(parcel.id, '13_VALUATION', valuationSub, today);
+    setSheetSyncStatus(
+      pickLang(
+        lang,
+        '10(1)(අ) තීරණය මුද්‍රණය කළ බැවින් ඊළඟ අදියර (තක්සේරු වාර්තාව ඉල්ලා යැව්වා) වෙත ස්වයංක්‍රීයව යාවත්කාලීන විය.',
+        '10(1)(அ) தீர்மானம் அச்சிடப்பட்டதால் அடுத்த நிலைக்கு தானாக மாற்றப்பட்டது.',
+        '10(1)(a) Decision printed — automatically advanced to Valuation Report Requested.'
+      )
+    );
+  };
+
   const handleCompleteAlert = (alertId: string) => {
     if (!canMutateData) return;
     const now = new Date().toISOString();
@@ -1227,12 +1467,12 @@ export default function App() {
   }
 
   const phaseDefinitions: Array<{ phase: number; si: string; ta: string; en: string; gradient: string }> = [
-    { phase: 1, si: 'අදියර 1 · යෝජනාව', ta: 'நிலை 1 · விண்ணப்பம்', en: 'Phase 1 · Request', gradient: 'from-violet-600 to-purple-700' },
-    { phase: 2, si: 'අදියර 2 · 2 වගන්තිය', ta: 'நிலை 2 · பிரிவு 2', en: 'Phase 2 · Sec 2', gradient: 'from-indigo-600 to-blue-700' },
-    { phase: 3, si: 'අදියර 3 · 4–5 වගන්ති', ta: 'நிலை 3 · பிரிவு 4–5', en: 'Phase 3 · Sec 4–5', gradient: 'from-amber-500 to-orange-600' },
-    { phase: 4, si: 'අදියර 4 · 6–7 මැනුම්', ta: 'நிலை 4 · பிரிவு 6–7', en: 'Phase 4 · Sec 6–7', gradient: 'from-fuchsia-600 to-pink-600' },
-    { phase: 5, si: 'අදියර 5 · 8–17 තක්සේරු', ta: 'நிலை 5 · பிரிவு 8–17', en: 'Phase 5 · Valuation', gradient: 'from-cyan-600 to-sky-700' },
-    { phase: 6, si: 'අදියර 6 · වන්දි / 38', ta: 'நிலை 6 · நட்டஈடு / 38', en: 'Phase 6 · Handover', gradient: 'from-emerald-600 to-teal-700' },
+    { phase: 1, si: 'අදියර 1 · යෝජනා', ta: 'நிலை 1 · முன்மொழிவுகள்', en: 'Phase 1 · Proposals', gradient: 'from-violet-600 to-purple-700' },
+    { phase: 2, si: 'අදියර 2 · 2 වගන්තිය', ta: 'நிலை 2 · பிரிவு 2', en: 'Phase 2 · Section 2', gradient: 'from-indigo-600 to-blue-700' },
+    { phase: 3, si: 'අදියර 3 · 4 වගන්තිය', ta: 'நிலை 3 · பிரிவு 4', en: 'Phase 3 · Section 4', gradient: 'from-amber-500 to-orange-600' },
+    { phase: 4, si: 'අදියර 4 · 5–6 වගන්තිය', ta: 'நிலை 4 · பிரிவு 5–6', en: 'Phase 4 · Section 5–6', gradient: 'from-fuchsia-600 to-pink-600' },
+    { phase: 5, si: 'අදියර 5 · 7–9 වගන්තිය', ta: 'நிலை 5 · பிரிவு 7–9', en: 'Phase 5 · Section 7–9', gradient: 'from-cyan-600 to-sky-700' },
+    { phase: 6, si: 'අදියර 6 · 38 / 38(අ) වගන්තිය', ta: 'நிலை 6 · பிரிவு 38 / 38(அ)', en: 'Phase 6 · Sec 38 / 38(a)', gradient: 'from-emerald-600 to-teal-700' },
   ];
 
   return (
@@ -1549,18 +1789,64 @@ export default function App() {
 
                   <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-600 via-teal-600 to-cyan-700 p-5 text-white shadow-lg">
                     <p className="text-xs font-medium text-emerald-100">
-                      {pickLang(lang, 'ගෙවූ වන්දි මුදල (LKR)', 'வழங்கப்பட்ட நட்டஈடு (LKR)', 'Compensation Disbursed')}
+                      {pickLang(lang, 'ගෙවූ මුළු මුදල (LKR)', 'வழங்கப்பட்ட மொத்தத் தொகை', 'Total Amount Paid')}
                     </p>
                     <p className="mt-2 font-mono text-2xl font-extrabold tabular-nums">
-                      LKR {metrics.totalCompPaid.toLocaleString()}
+                      LKR {metrics.totalPaid.toLocaleString()}
                     </p>
                     <p className="mt-1.5 text-xs text-emerald-100/90 tabular-nums">
-                      {pickLang(lang, 'මුළු තීරණය', 'மொத்தத் தீர்மானம்', 'of')} LKR {metrics.totalCompAwarded.toLocaleString()}
+                      {pickLang(lang, 'මුළු හිඟ මුදල', 'நிலுவைத் தொகை', 'Due')}: LKR {metrics.totalDue.toLocaleString()}
                     </p>
                   </div>
                 </section>
 
-                {/* Smart Analytics Row: 6-Phase Funnel + GN Exposure */}
+                {/* Compensation & Interest Financial Summary Strip */}
+                <section className="royal-glass rounded-2xl p-5">
+                  <div className="mb-3 flex items-center justify-between border-b border-violet-200/70 pb-2.5 dark:border-amber-400/20">
+                    <div className="flex items-center gap-2">
+                      <Landmark className="h-4 w-4 text-emerald-600 dark:text-amber-400" />
+                      <h3 className="text-sm font-bold text-violet-950 dark:text-white">
+                        {pickLang(lang, 'වන්දි පිළිබඳ සාරාංශය', 'நட்டஈடு சுருக்கம்', 'Compensation & Interest Summary')}
+                      </h3>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-xl border border-violet-200/70 bg-white/70 p-3.5 dark:border-violet-800 dark:bg-violet-950/50">
+                      <p className="text-xs font-semibold text-violet-700 dark:text-violet-300">
+                        {pickLang(lang, 'මුළු වන්දිය', 'மொத்த நட்டஈடு', 'Total Compensation')}
+                      </p>
+                      <p className="mt-1 font-mono text-lg font-extrabold text-violet-950 tabular-nums dark:text-white">
+                        LKR {metrics.totalCompAwarded.toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-amber-200/80 bg-white/70 p-3.5 dark:border-amber-500/30 dark:bg-violet-950/50">
+                      <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                        {pickLang(lang, 'මුළු පොලිය', 'மொத்த வட்டி', 'Total Interest')}
+                      </p>
+                      <p className="mt-1 font-mono text-lg font-extrabold text-amber-800 tabular-nums dark:text-amber-300">
+                        LKR {metrics.totalInterest.toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-emerald-200/80 bg-white/70 p-3.5 dark:border-emerald-500/30 dark:bg-violet-950/50">
+                      <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                        {pickLang(lang, 'ගෙවූ මුළු මුදල', 'வழங்கப்பட்ட மொத்தத் தொகை', 'Total Paid')}
+                      </p>
+                      <p className="mt-1 font-mono text-lg font-extrabold text-emerald-700 tabular-nums dark:text-emerald-400">
+                        LKR {metrics.totalPaid.toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-rose-200/80 bg-white/70 p-3.5 dark:border-rose-500/30 dark:bg-violet-950/50">
+                      <p className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                        {pickLang(lang, 'මුළු හිඟ මුදල', 'மொத்த நிலுவைத் தொகை', 'Total Balance Due')}
+                      </p>
+                      <p className="mt-1 font-mono text-lg font-extrabold text-rose-700 tabular-nums dark:text-rose-400">
+                        LKR {metrics.totalDue.toLocaleString()}
+                      </p>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Smart Analytics Row: 6-Phase Funnel + Subject Officer Performance */}
                 <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
                   <div className="royal-glass rounded-2xl p-5 lg:col-span-7">
                     <div className="mb-4 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
@@ -1569,9 +1855,9 @@ export default function App() {
                         <h3 className="text-sm font-bold text-violet-950 dark:text-white">
                           {pickLang(
                             lang,
-                            'ප්‍රධාන අදියර 6 හරහා බිම් කොටස් ප්‍රගතිය',
-                            '6 கட்ட சட்ட முன்னேற்றப் பாய்வு',
-                            '6-Phase Statutory Acquisition Funnel'
+                            'ප්‍රධාන අදියර හරහා බිම් කොටස් ප්‍රගතිය',
+                            'முக்கிய சட்டப் படிநிலைகள்',
+                            'Main Acquisition Phases Funnel'
                           )}
                         </h3>
                       </div>
@@ -1622,33 +1908,38 @@ export default function App() {
                   <div className="royal-glass rounded-2xl p-5 lg:col-span-5">
                     <div className="mb-4 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
                       <div className="flex items-center gap-2">
-                        <TrendingUp className="h-4 w-4 text-violet-700 dark:text-amber-400" />
+                        <UserCheck className="h-4 w-4 text-violet-700 dark:text-amber-400" />
                         <h3 className="text-sm font-bold text-violet-950 dark:text-white">
                           {pickLang(
                             lang,
-                            'GN වසම් අනුව වන්දි හා පොලී සාරාංශය',
-                            'கிராம சேவகர் பிரிவு வாரியான நட்டஈடு',
-                            'Top GN Divisions by Awarded Value'
+                            'විෂය නිලධාරියාගේ නම අනුව කාර්යසාධනය',
+                            'விடய அலுவலர் செயல்திறன்',
+                            'Subject Officer Performance'
                           )}
                         </h3>
                       </div>
                       <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums dark:text-amber-300">
-                        {pickLang(lang, 'පොලී', 'வட்டி', 'Interest')}: LKR {metrics.totalInterest.toLocaleString()}
+                        {metrics.officerPerformance.length} {pickLang(lang, 'නිලධාරීන්', 'அலுவலர்கள்', 'Officers')}
                       </span>
                     </div>
 
-                    <div className="space-y-3">
-                      {metrics.topGnExposure.map((item) => (
-                        <div key={item.gn} className="flex items-center justify-between rounded-xl border border-violet-200/60 bg-white/50 px-3.5 py-2.5 text-xs dark:border-violet-800 dark:bg-violet-950/45">
-                          <div>
-                            <p className="font-bold text-violet-950 dark:text-white">{item.gn}</p>
-                            <p className="text-[11px] text-violet-700 dark:text-violet-300">
-                              {item.parcels} {pickLang(lang, 'බිම් කොටස්', 'காணிகள்', 'parcels')}
+                    <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                      {metrics.officerPerformance.map((item) => (
+                        <div key={item.officer} className="flex items-center justify-between gap-2 rounded-xl border border-violet-200/60 bg-white/60 px-3.5 py-2.5 text-xs dark:border-violet-800 dark:bg-violet-950/45">
+                          <div className="min-w-0">
+                            <p className="truncate font-bold text-violet-950 dark:text-white">{item.officer}</p>
+                            <p className="mt-0.5 text-[11px] text-violet-700 dark:text-violet-300 tabular-nums">
+                              {item.projectsCount} {pickLang(lang, 'ව්‍යාපෘති', 'திட்டம்', 'projects')} · {item.parcelsCount} {pickLang(lang, 'බිම් කොටස්', 'காணிகள்', 'parcels')} · {item.actionsCount} {pickLang(lang, 'ක්‍රියා', 'செயல்கள்', 'actions')}
                             </p>
                           </div>
-                          <p className="font-mono font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
-                            LKR {item.awarded.toLocaleString()}
-                          </p>
+                          <div className="text-right shrink-0">
+                            <p className="font-mono font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
+                              {item.completedParcels}/{item.parcelsCount}
+                            </p>
+                            <p className="text-[10px] text-violet-600 dark:text-violet-300">
+                              {pickLang(lang, 'සම්පූර්ණ', 'முடிந்தது', 'Completed')}
+                            </p>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1947,8 +2238,50 @@ export default function App() {
                                   )}
                                 </td>
                                 <td className="px-4 py-3 text-violet-800 whitespace-nowrap dark:text-violet-200">{proj.gn_division}</td>
-                                <td className="px-4 py-3 font-mono text-violet-700 whitespace-nowrap dark:text-violet-300">
-                                  {proj.gazette_number}
+                                <td className="px-4 py-3 font-mono text-violet-700 dark:text-violet-300">
+                                  <div>{proj.gazette_number || '—'}</div>
+                                  <div className="mt-1 flex flex-wrap items-center gap-1.5 font-sans">
+                                    {(proj.gazette_files || []).map((gf) =>
+                                      gf.url ? (
+                                        <a
+                                          key={gf.id}
+                                          href={gf.url}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200"
+                                        >
+                                          <ExternalLink className="h-3 w-3" />
+                                          {pickLang(lang, 'ගැසට් බලන්න', 'பார்க்க', 'View Gazette')}
+                                        </a>
+                                      ) : (
+                                        <button
+                                          key={gf.id}
+                                          type="button"
+                                          onClick={() => setGazettePreviewTarget({ file: gf, project: proj })}
+                                          className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200"
+                                        >
+                                          <FileText className="h-3 w-3" />
+                                          {pickLang(lang, 'ගැසට් බලන්න', 'பார்க்க', 'View Gazette')}
+                                        </button>
+                                      )
+                                    )}
+                                    {canMutateData && (
+                                      <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-violet-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900 dark:text-amber-200">
+                                        <Upload className="h-3 w-3" />
+                                        {pickLang(lang, 'ගැසට් Upload', 'பதிவேற்றம்', 'Upload')}
+                                        <input
+                                          type="file"
+                                          accept=".pdf,image/*"
+                                          className="hidden"
+                                          onChange={(e) => {
+                                            const file = e.target.files?.[0];
+                                            if (file) void handleQuickAttachGazetteToProject(proj, file);
+                                            e.target.value = '';
+                                          }}
+                                        />
+                                      </label>
+                                    )}
+                                  </div>
                                 </td>
                                 <td className="px-4 py-3 whitespace-nowrap">
                                   <span
@@ -2069,8 +2402,50 @@ export default function App() {
                                 {pickLang(lang, 'සටහන්', 'குறிப்புகள்', 'Remarks')}: {inspectedProject.remarks}
                               </p>
                             )}
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                              {(inspectedProject.gazette_files || []).map((gf) =>
+                                gf.url ? (
+                                  <a
+                                    key={gf.id}
+                                    href={gf.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200"
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                    {gf.name}
+                                  </a>
+                                ) : (
+                                  <button
+                                    key={gf.id}
+                                    type="button"
+                                    onClick={() => setGazettePreviewTarget({ file: gf, project: inspectedProject })}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200"
+                                  >
+                                    <FileText className="h-3.5 w-3.5" />
+                                    {gf.name}
+                                  </button>
+                                )
+                              )}
+                            </div>
                           </div>
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {canMutateData && (
+                              <label className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-emerald-400 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/20 dark:text-emerald-200">
+                                <Upload className="h-3.5 w-3.5" />
+                                {pickLang(lang, 'ගැසට් Upload', 'பதிவேற்றம்', 'Upload Gazette')}
+                                <input
+                                  type="file"
+                                  accept=".pdf,image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (file) void handleQuickAttachGazetteToProject(inspectedProject, file);
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                            )}
                             {canMutateData && (
                               <button
                                 type="button"
@@ -2169,14 +2544,17 @@ export default function App() {
                                           පොදු {poduCode}
                                         </span>
                                         <p className="font-mono text-sm font-bold text-violet-950 dark:text-amber-200">
-                                          {pcl.parcel_id || pcl.parcel_number} ({pcl.lotNo || '-'}, {pcl.block || '-'})
+                                          {pcl.parcel_id || pcl.parcel_number} ({pcl.lotNo || '-'})
                                         </p>
                                         <span className="rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 font-mono text-[11px] font-bold text-rose-800 tabular-nums dark:border-amber-400/30 dark:bg-amber-950/50 dark:text-amber-200">
                                           {periodLabel} · Alert: {dueDate}
                                         </span>
                                       </div>
                                       <p className="mt-1 text-violet-700 dark:text-violet-300">
-                                        {pcl.surveyPlan} · {pcl.land_extent} · {pcl.GnDivision}
+                                        {pcl.preliminary_plan_no ? `${pcl.preliminary_plan_no} · ` : ''}{pcl.land_extent} · {pcl.GnDivision}
+                                        {pcl.receipt_number ? ` · Receipt: ${pcl.receipt_number}` : ''}
+                                        {pcl.provisions_received_date ? ` · ප්‍රතිපාදන: ${pcl.provisions_received_date}` : ''}
+                                        {pcl.ds_deposited_date ? ` · තැන්පත්: ${pcl.ds_deposited_date}` : ''}
                                       </p>
                                       {pcl.sub_status && (
                                         <p className="mt-1 text-[11px] font-semibold text-violet-950 dark:text-amber-100">
@@ -2245,7 +2623,7 @@ export default function App() {
                                       {canPrintData && (
                                         <button
                                           type="button"
-                                          onClick={() => setNoticePrintParcel(pcl)}
+                                          onClick={() => setNoticePrintTarget({ parcel: pcl })}
                                           className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-50 px-2.5 py-1.5 font-semibold text-amber-950 dark:bg-amber-500/20 dark:text-amber-200"
                                         >
                                           <Printer className="h-3.5 w-3.5" />
@@ -2293,12 +2671,29 @@ export default function App() {
                                       </div>
                                       {owners.map((o) => (
                                         <div key={o.id} className="mt-1 flex items-center justify-between gap-2 text-violet-800 dark:text-violet-300">
-                                          <span>
-                                            <span className="font-mono text-[10px] text-amber-700 dark:text-amber-300">{o.personal_id || o.id}</span> ·{' '}
-                                            {o.person_name} ({o.nic_number || o.ownership_type})
-                                          </span>
+                                          <div className="min-w-0">
+                                            <span>
+                                              <span className="font-mono text-[10px] text-amber-700 dark:text-amber-300">{o.personal_id || o.id}</span> ·{' '}
+                                              {o.person_name} ({o.nic_number || formatOptionByLang(o.ownership_type, OWNERSHIP_TYPE_OPTIONS, lang)})
+                                            </span>
+                                            <p className="text-[11px] text-violet-600 dark:text-violet-300">
+                                              {formatOptionByLang(o.ownership_type, OWNERSHIP_TYPE_OPTIONS, lang)}
+                                              {o.current_status ? ` · ${formatOptionByLang(o.current_status, PERSON_STATUS_OPTIONS, lang)}` : ''}
+                                              {o.status_date ? ` (${o.status_date})` : ''}
+                                            </p>
+                                          </div>
                                           {canMutateData && (
                                             <span className="flex items-center gap-1 shrink-0">
+                                              {(isPerson10_1aStatus(o.current_status) || pcl.current_status === '12_SECTION_10') && canPrintData && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setNoticePrintTarget({ parcel: pcl, person: o })}
+                                                  className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200"
+                                                  title={pickLang(lang, '10(1)(අ) තීරණය මුද්‍රණය කර ඊළඟ අදියරට යන්න', 'Print 10(1)(a) & Advance', 'Print 10(1)(a) & Advance')}
+                                                >
+                                                  10(1)(අ)
+                                                </button>
+                                              )}
                                               <button
                                                 type="button"
                                                 onClick={() => setCrudModal({ entity: 'person', mode: 'edit', record: o })}
@@ -2345,7 +2740,7 @@ export default function App() {
                                         comps.map((c) => (
                                           <div key={c.id} className="mt-1 flex items-center justify-between gap-2 font-mono font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
                                             <span>
-                                              LKR {c.compensation_amount.toLocaleString()} · {c.current_status}
+                                              LKR {c.compensation_amount.toLocaleString()} · {formatOptionByLang(c.current_status, COMPENSATION_STATUS_OPTIONS, lang)}
                                               {c.voucher_number ? ` (${c.voucher_number})` : ''}
                                             </span>
                                             {canMutateData && (
@@ -2397,7 +2792,7 @@ export default function App() {
                                         interests.map((intr) => (
                                           <div key={intr.id} className="mt-1 flex items-center justify-between gap-2 font-mono font-bold text-amber-700 tabular-nums dark:text-amber-300">
                                             <span>
-                                              LKR {(intr.interest_amount || intr.compensation_amount || 0).toLocaleString()} · {intr.current_status}
+                                              LKR {(intr.interest_amount || intr.compensation_amount || 0).toLocaleString()} · {formatOptionByLang(intr.current_status, INTEREST_STATUS_OPTIONS, lang)}
                                             </span>
                                             {canMutateData && (
                                               <span className="flex items-center gap-1 shrink-0">
@@ -2526,10 +2921,17 @@ export default function App() {
         lang={lang}
         dataset={dataset}
         currentOfficerName={currentUser?.full_name || 'Subject Officer'}
+        officerOptions={officerOptions}
         customGnDivisions={dataset.custom_gn_divisions || []}
         customStatuses={dataset.custom_statuses || []}
         onAddCustomGnDivision={handleAddCustomGnDivision}
         onAddCustomStatus={handleAddCustomStatus}
+        onUploadProjectGazette={handleUploadProjectGazette}
+        onPreviewGazette={(file, project) => setGazettePreviewTarget({ file, project })}
+        onPrint10_1aAdvance={(parcel, person) => {
+          setCrudModal(null);
+          setNoticePrintTarget({ parcel, person });
+        }}
         onClose={() => setCrudModal(null)}
         onSaveProject={handleSaveProject}
         onSaveParcel={handleSaveParcel}
@@ -2589,13 +2991,83 @@ export default function App() {
         </div>
       )}
 
+      {gazettePreviewTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-violet-950/75 p-4 backdrop-blur-sm"
+          onClick={() => setGazettePreviewTarget(null)}
+        >
+          <div
+            className="royal-glass flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+              <div>
+                <h4 className="text-sm font-bold text-violet-950 dark:text-white">
+                  {gazettePreviewTarget.project.project_code} · {gazettePreviewTarget.file.name}
+                </h4>
+                <p className="text-[11px] text-violet-600 dark:text-violet-300">
+                  {gazettePreviewTarget.project.gazette_number || gazettePreviewTarget.project.project_name}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {gazettePreviewTarget.file.url && (
+                  <a
+                    href={gazettePreviewTarget.file.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Google Drive
+                  </a>
+                )}
+                {(gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url) && (
+                  <a
+                    href={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
+                    download={gazettePreviewTarget.file.name}
+                    className="inline-flex items-center gap-1 rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-900 dark:border-violet-700 dark:text-amber-200"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {pickLang(lang, 'බාගන්න', 'பதிவிறக்கு', 'Download')}
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setGazettePreviewTarget(null)}
+                  className="rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 dark:border-violet-700 dark:text-violet-200"
+                >
+                  {t(lang, 'close')}
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto rounded-xl bg-slate-100 p-2 dark:bg-violet-950">
+              {(gazettePreviewTarget.file.mimeType || '').startsWith('image/') ? (
+                <img
+                  src={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
+                  alt={gazettePreviewTarget.file.name}
+                  className="mx-auto max-h-[70vh] rounded-lg object-contain"
+                />
+              ) : (
+                <iframe
+                  title={gazettePreviewTarget.file.name}
+                  src={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
+                  className="h-[70vh] w-full rounded-lg border-0 bg-white"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <OfficialNoticePrintModal
-        parcel={noticePrintParcel}
-        project={visibleProjects.find((p) => p.id === noticePrintParcel?.project_id)}
-        owners={dataset.Land_person.filter((per) => per.parcel_id === noticePrintParcel?.id)}
-        comps={dataset.land_compensation.filter((c) => c.parcel_id === noticePrintParcel?.id)}
+        parcel={noticePrintTarget?.parcel || null}
+        person={noticePrintTarget?.person || null}
+        project={visibleProjects.find((p) => p.id === noticePrintTarget?.parcel?.project_id)}
+        owners={dataset.Land_person.filter((per) => per.parcel_id === noticePrintTarget?.parcel?.id)}
+        comps={dataset.land_compensation.filter((c) => c.parcel_id === noticePrintTarget?.parcel?.id)}
         lang={lang}
-        onClose={() => setNoticePrintParcel(null)}
+        onAfterPrintAdvance10_1a={handleAdvance10_1aAfterPrint}
+        onClose={() => setNoticePrintTarget(null)}
       />
     </div>
   );

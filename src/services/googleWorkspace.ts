@@ -10,7 +10,9 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import {
   deriveParcelWorkflowAlerts,
   extractTotalExtentFromRemarks,
+  extractWhtFromNotes,
   mergeTotalExtentIntoRemarks,
+  mergeWhtIntoNotes,
   normalizeStageFromSheetStatus,
   resolveParcelPoduStatus,
   resolveSubStatusDef,
@@ -22,6 +24,7 @@ import {
   type LandPerson,
   type LandProject,
   type ParcelGisMeta,
+  type ProjectGazetteFile,
   type StatusWorkflowAlert,
 } from '../types/landAcquisition';
 
@@ -133,6 +136,7 @@ export interface DriveFolderBundle {
   surveyPlansFolderId: string;
   photosFolderId: string;
   backupsFolderId: string;
+  gazettesFolderId: string;
 }
 
 async function findOrCreateFolder(accessToken: string, name: string, parentId?: string): Promise<string> {
@@ -176,12 +180,13 @@ async function findOrCreateFolder(accessToken: string, name: string, parentId?: 
 
 export async function ensureDriveFolderStructure(accessToken: string): Promise<DriveFolderBundle> {
   const rootFolderId = await findOrCreateFolder(accessToken, 'Matara_LA_System');
-  const [surveyPlansFolderId, photosFolderId, backupsFolderId] = await Promise.all([
+  const [surveyPlansFolderId, photosFolderId, backupsFolderId, gazettesFolderId] = await Promise.all([
     findOrCreateFolder(accessToken, 'Survey_Plans', rootFolderId),
     findOrCreateFolder(accessToken, 'Parcel_Before_After_Photos', rootFolderId),
     findOrCreateFolder(accessToken, 'Monthly_Backups', rootFolderId),
+    findOrCreateFolder(accessToken, 'Project_Gazettes', rootFolderId),
   ]);
-  return { rootFolderId, surveyPlansFolderId, photosFolderId, backupsFolderId };
+  return { rootFolderId, surveyPlansFolderId, photosFolderId, backupsFolderId, gazettesFolderId };
 }
 
 export async function uploadFileToDriveFolder(
@@ -323,15 +328,41 @@ function mapNormalizedDataset(
     custom_statuses: [...(baseData.custom_statuses || [])],
   };
 
+  const prevProjectsByCode = new Map<string, LandProject>();
+  for (const prevP of fallbackBase.Land_projects) {
+    prevProjectsByCode.set(prevP.project_code.trim().toLowerCase(), prevP);
+    prevProjectsByCode.set(prevP.id.trim().toLowerCase(), prevP);
+  }
+  const prevParcelsById = new Map<string, LandParcel>();
+  for (const prevPcl of fallbackBase.land_parcel) {
+    prevParcelsById.set(prevPcl.id.trim().toLowerCase(), prevPcl);
+    if (prevPcl.parcel_id) prevParcelsById.set(prevPcl.parcel_id.trim().toLowerCase(), prevPcl);
+  }
+
   const projectRows = getTabRows(byTabNormalized, ['land-projects', 'land_projects', 'Land_projects']);
   if (projectRows.length) {
     next.Land_projects = projectRows.map((r, idx): LandProject => {
       const code = getStr(r, ['project_code', 'id'], `MTR-${idx + 1}`);
+      const pid = getStr(r, ['id', 'project_code'], code);
+      const prevProj = prevProjectsByCode.get(code.toLowerCase()) || prevProjectsByCode.get(pid.toLowerCase());
       const rawRemarks = getStr(r, ['remarks']);
       const parsedRemarks = extractTotalExtentFromRemarks(rawRemarks);
       const explicitExtent = getStr(r, ['total_land_extent', 'land_extent']);
+      const sheetGazettes: ProjectGazetteFile[] = parsedRemarks.gazetteDriveUrls.map((g, gIdx) => ({
+        id: `GAZ-SH-${idx}-${gIdx}`,
+        name: g.name,
+        url: g.url,
+        uploadedAt: getStr(r, ['created_at']) || new Date().toISOString().slice(0, 10),
+        uploadedBy: 'Google Drive',
+      }));
+      const mergedGazettes = [...sheetGazettes];
+      for (const localGf of prevProj?.gazette_files || []) {
+        if (!mergedGazettes.some((g) => (g.url && g.url === localGf.url) || g.name === localGf.name)) {
+          mergedGazettes.push(localGf);
+        }
+      }
       return {
-        id: getStr(r, ['id', 'project_code'], code),
+        id: pid,
         project_code: code,
         project_name: getStr(r, ['project_name'], 'Untitled Project'),
         project_type: getStr(r, ['project_type'], 'B1'),
@@ -344,7 +375,9 @@ function mapNormalizedDataset(
         gn_division: getStr(r, ['gn_division', 'Gn Division']),
         gazette_number: getStr(r, ['gazette_number']),
         remarks: parsedRemarks.cleanRemarks,
-        total_land_extent: explicitExtent || parsedRemarks.totalExtent,
+        total_land_extent: explicitExtent || parsedRemarks.totalExtent || prevProj?.total_land_extent || '',
+        gazette_files: mergedGazettes,
+        assigned_officer: getStr(r, ['assigned_officer']) || prevProj?.assigned_officer || '',
         requesting_institution: getStr(r, ['requesting_institution']),
         ministry_reference_number: getStr(r, ['ministry_reference_number']),
         applicant_institution_ref: getStr(r, ['applicant_institution_ref']),
@@ -371,6 +404,7 @@ function mapNormalizedDataset(
   if (parcelRows.length) {
     next.land_parcel = parcelRows.map((r, idx): LandParcel => {
       const parcelId = getStr(r, ['parcel_id', 'id', 'parcel_number'], `PCL-${idx + 1}`);
+      const prevParcel = prevParcelsById.get(parcelId.toLowerCase());
       const pCode = getStr(r, ['project_code']);
       const pidRef = getStr(r, ['project_id']);
       const matchedProject: LandProject | undefined =
@@ -407,10 +441,16 @@ function mapNormalizedDataset(
         location: getStr(r, ['location']),
         acquisition_reference: getStr(r, ['acquisition_reference']),
         current_status: normalizedStage,
-        status_date: getStr(r, ['status_date']),
+        status_date: getStr(r, ['status_date', 'status-date']),
         created_at: getStr(r, ['created_at']),
         gazette_reference_no: getStr(r, ['gazette_reference_no']),
         preliminary_plan_no: getStr(r, ['preliminary_plan_no']),
+        provisions_received_date:
+          getStr(r, ['provisions_received_date']) || prevParcel?.provisions_received_date || '',
+        ds_deposited_date:
+          getStr(r, ['ds_deposited_date']) || prevParcel?.ds_deposited_date || '',
+        receipt_number:
+          getStr(r, ['receipt_number']) || prevParcel?.receipt_number || '',
         sub_status: rawSubStatus || (rawStatus !== normalizedStage ? rawStatus : subDef?.subStatusSi || ''),
         podu_status:
           explicitPodu ||
@@ -461,7 +501,7 @@ function mapNormalizedDataset(
         address: getStr(r, ['address']),
         contact_number: getStr(r, ['contact_number']),
         current_status: getStr(r, ['current_status']),
-        status_date: getStr(r, ['status_date']),
+        status_date: getStr(r, ['status_date', 'status-date']),
         created_at: getStr(r, ['created_at']),
         ownership_type: getStr(r, ['ownership_type'], 'Sole Owner'),
         ownership_share: getStr(r, ['ownership_share'], '100%'),
@@ -492,8 +532,8 @@ function mapNormalizedDataset(
         personal_id: getStr(r, ['personal_id', 'person_id']),
         person_id: matchedPerson?.id || rawPersonRef,
         compensation_amount: getNum(r, ['compensation_amount'], 0),
-        current_status: getStr(r, ['current_status'], 'Pending Valuation'),
-        status_date: getStr(r, ['status_date']),
+        current_status: getStr(r, ['current_status'], 'අදාළ ආයතනයෙන් වන්දි මුදල සපයා ගත්තා'),
+        status_date: getStr(r, ['status_date', 'status-date']),
         voucher_number: getStr(r, ['voucher_number']),
         payment_date: getStr(r, ['payment_date']),
         notes: getStr(r, ['notes']),
@@ -517,6 +557,19 @@ function mapNormalizedDataset(
       const matchedPerson = rawPersonRef ? personLookup.get(rawPersonRef.toLowerCase()) : undefined;
       const compAmt = getNum(r, ['compensation_amount'], 0);
       const intrAmt = getNum(r, ['interest_amount'], compAmt);
+      const rawNotes = getStr(r, ['notes']);
+      const parsedWht = extractWhtFromNotes(rawNotes);
+      const whtRate = getNum(r, ['withholding_tax_rate'], parsedWht.rate);
+      const whtAmount = getNum(
+        r,
+        ['withholding_tax_amount'],
+        parsedWht.taxAmount || Math.round(intrAmt * (whtRate / 100))
+      );
+      const netInterest = getNum(
+        r,
+        ['net_interest_amount'],
+        parsedWht.netAmount !== null ? parsedWht.netAmount : Math.max(0, intrAmt - whtAmount)
+      );
       return {
         id: getStr(r, ['id'], `INT-${idx + 1}`),
         project_code: getStr(r, ['project_code'], matchedParcel?.project_code || ''),
@@ -529,11 +582,14 @@ function mapNormalizedDataset(
         interest_period_to: getStr(r, ['interest_period_to', 'status_date']),
         interest_rate: getNum(r, ['interest_rate'], 7),
         interest_amount: intrAmt,
-        current_status: getStr(r, ['current_status'], 'Pending'),
-        status_date: getStr(r, ['status_date']),
+        withholding_tax_rate: whtRate,
+        withholding_tax_amount: whtAmount,
+        net_interest_amount: netInterest,
+        current_status: getStr(r, ['current_status'], 'පොලී ගණනය කළා'),
+        status_date: getStr(r, ['status_date', 'status-date']),
         voucher_number: getStr(r, ['voucher_number']),
         payment_date: getStr(r, ['payment_date']),
-        notes: getStr(r, ['notes']),
+        notes: rawNotes,
         created_at: getStr(r, ['created_at']),
         valuation_date: getStr(r, ['valuation_date']),
         land_value: getNum(r, ['land_value'], 0),
@@ -917,8 +973,9 @@ export function serializeProjectForSheet(proj: LandProject): Record<string, unkn
     divisional_secretariat: proj.divisional_secretariat,
     gn_division: proj.gn_division,
     gazette_number: proj.gazette_number,
-    remarks: mergeTotalExtentIntoRemarks(proj.remarks, proj.total_land_extent || ''),
+    remarks: mergeTotalExtentIntoRemarks(proj.remarks, proj.total_land_extent || '', proj.gazette_files),
     total_land_extent: proj.total_land_extent || '',
+    assigned_officer: proj.assigned_officer || '',
     requesting_institution: proj.requesting_institution,
     ministry_reference_number: proj.ministry_reference_number,
     applicant_institution_ref: proj.applicant_institution_ref,
@@ -947,6 +1004,9 @@ export function serializeParcelForSheet(pcl: LandParcel, project?: LandProject):
     created_at: pcl.created_at,
     gazette_reference_no: pcl.gazette_reference_no,
     preliminary_plan_no: pcl.preliminary_plan_no,
+    provisions_received_date: pcl.provisions_received_date || '',
+    ds_deposited_date: pcl.ds_deposited_date || '',
+    receipt_number: pcl.receipt_number || '',
     sub_status: pcl.sub_status || '',
     podu_status: pcl.podu_status || '',
     allowed_days: pcl.allowed_days || 14,
@@ -972,6 +1032,7 @@ export function serializePersonForSheet(
     contact_number: per.contact_number,
     current_status: per.current_status,
     status_date: per.status_date,
+    'status-date': per.status_date,
     created_at: per.created_at,
     ownership_type: per.ownership_type,
     ownership_share: per.ownership_share,
@@ -1012,6 +1073,10 @@ export function serializeInterestForSheet(
   project?: LandProject,
   person?: LandPerson
 ): Record<string, unknown> {
+  const gross = intr.interest_amount ?? intr.compensation_amount ?? 0;
+  const whtRate = intr.withholding_tax_rate ?? 0;
+  const whtTax = intr.withholding_tax_amount ?? Math.round(gross * (whtRate / 100));
+  const netInt = intr.net_interest_amount ?? Math.max(0, gross - whtTax);
   return {
     id: intr.id,
     project_code: intr.project_code || parcel?.project_code || project?.project_code || '',
@@ -1019,16 +1084,19 @@ export function serializeInterestForSheet(
     parcel_id: parcel?.parcel_id || intr.parcel_id,
     personal_id: intr.personal_id || person?.personal_id || intr.person_id,
     person_id: person?.person_id || intr.person_id,
-    compensation_amount: intr.compensation_amount ?? intr.interest_amount,
+    compensation_amount: intr.compensation_amount ?? gross,
     interest_period_from: intr.interest_period_from,
     interest_period_to: intr.interest_period_to,
     interest_rate: intr.interest_rate,
-    interest_amount: intr.interest_amount,
+    interest_amount: gross,
+    withholding_tax_rate: whtRate,
+    withholding_tax_amount: whtTax,
+    net_interest_amount: netInt,
     current_status: intr.current_status,
     status_date: intr.status_date,
     voucher_number: intr.voucher_number,
     payment_date: intr.payment_date,
-    notes: intr.notes,
+    notes: mergeWhtIntoNotes(intr.notes, whtRate, whtTax, netInt),
     created_at: intr.created_at,
     valuation_date: intr.valuation_date || intr.interest_period_from,
     land_value: intr.land_value ?? 0,
@@ -1131,7 +1199,7 @@ export async function mutateRecordViaAppsScript(
 
 export async function uploadMediaViaAppsScript(
   gasUrl: string,
-  category: 'survey_plan' | 'before_photo' | 'after_photo',
+  category: 'survey_plan' | 'before_photo' | 'after_photo' | 'project_gazette',
   fileName: string,
   mimeType: string,
   file: File
