@@ -1777,6 +1777,78 @@ export default function App() {
     }
   };
 
+  const handleClearParcelPolygon = (parcelId: string) => {
+    if (!canMutateData) return;
+    const parcelIdx = Math.max(0, dataset.land_parcel.findIndex((p) => p.id === parcelId));
+    const parcel = dataset.land_parcel.find((p) => p.id === parcelId);
+    const existing = dataset.parcel_gis_media[parcelId];
+    const offset = (parcelIdx % 8) * 0.0007;
+    const fallbackCentroid: LatLngPoint = {
+      lat: Number((5.9485 + offset).toFixed(6)),
+      lng: Number((80.5353 + offset).toFixed(6)),
+    };
+    const nextMeta: ParcelGisMeta = {
+      parcel_id: parcelId,
+      centroid: fallbackCentroid,
+      polygon: buildPolygonFromCentroid(fallbackCentroid),
+      media: existing?.media || [],
+      ...(existing?.boundaries ? { boundaries: existing.boundaries } : {}),
+    };
+
+    const hadGpsInLocation = Boolean(parcel && parseLatLngFromLocation(parcel.location));
+    const updatedParcel = parcel && hadGpsInLocation ? { ...parcel, location: '' } : parcel;
+
+    setDataset((prev) => ({
+      ...prev,
+      land_parcel:
+        updatedParcel && hadGpsInLocation
+          ? prev.land_parcel.map((p) => (p.id === parcelId ? updatedParcel : p))
+          : prev.land_parcel,
+      parcel_gis_media: {
+        ...prev.parcel_gis_media,
+        [parcelId]: nextMeta,
+      },
+      audit_log: [
+        makeAuditEntry(
+          'CLEAR_KML',
+          'parcel_gis_media',
+          parcel?.parcel_id || parcelId,
+          `Cleared KML / GIS location (${existing?.kmlSourceName || parcel?.location || 'Reset'})`,
+          {
+            project_code: parcel?.project_code || '',
+            parcel_id: parcel?.parcel_id || parcelId,
+            previous_value: existing?.kmlSourceName || parcel?.location || '',
+          }
+        ),
+        ...prev.audit_log,
+      ],
+    }));
+
+    const canonicalParcelId = parcel?.parcel_id || parcelId;
+    syncSheetAndGas(
+      'updateRecord',
+      'parcel_gis_media',
+      ['parcel_gis_media'],
+      serializeParcelGisForSheet(nextMeta, updatedParcel || parcel),
+      `Clear KML / GIS (${parcel?.parcel_number || canonicalParcelId})`,
+      canonicalParcelId,
+      {
+        matchFields: [{ key: 'parcel_id', value: canonicalParcelId }],
+      }
+    );
+    if (updatedParcel && hadGpsInLocation && gasUrlInput.trim()) {
+      const parentProj = dataset.Land_projects.find((pr) => pr.id === updatedParcel.project_id);
+      void mutateRecordViaAppsScript(
+        gasUrlInput,
+        'updateRecord',
+        'land_parcel',
+        serializeParcelForSheet(updatedParcel, parentProj),
+        canonicalParcelId,
+        updatedParcel.sheet_row
+      );
+    }
+  };
+
   const handleAddMedia = (parcelId: string, item: DriveMediaItem) => {
     if (!canMutateData) return;
     const parcel = dataset.land_parcel.find((p) => p.id === parcelId);
@@ -3648,6 +3720,7 @@ export default function App() {
                 selectedParcelId={selectedParcelId}
                 onSelectParcel={setSelectedParcelId}
                 onUpdateParcelPolygon={handleUpdateParcelPolygon}
+                onClearParcelPolygon={handleClearParcelPolygon}
                 canEdit={canMutateData}
               />
             )}

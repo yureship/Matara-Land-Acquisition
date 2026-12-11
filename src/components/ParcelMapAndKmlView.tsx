@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { Copy, Download, ExternalLink, Layers, LocateFixed, MapPin, Share2, Upload } from 'lucide-react';
+import { Copy, Download, ExternalLink, Layers, LocateFixed, MapPin, Share2, Trash2, Upload } from 'lucide-react';
 import { pickLang, stageLabel } from '../i18n/labels';
 import {
   ACQUISITION_STAGES,
@@ -21,6 +21,7 @@ interface ParcelMapAndKmlViewProps {
   selectedParcelId: string | null;
   onSelectParcel: (parcelId: string) => void;
   onUpdateParcelPolygon: (parcelId: string, polygon: LatLngPoint[], centroid: LatLngPoint, areaSqM: number, kmlName: string) => void;
+  onClearParcelPolygon: (parcelId: string) => void;
   canEdit: boolean;
 }
 
@@ -52,6 +53,7 @@ export function ParcelMapAndKmlView({
   selectedParcelId,
   onSelectParcel,
   onUpdateParcelPolygon,
+  onClearParcelPolygon,
   canEdit,
 }: ParcelMapAndKmlViewProps) {
   const [mapTypeId, setMapTypeId] = useState<MapLayerMode>('hybrid');
@@ -624,6 +626,25 @@ export function ParcelMapAndKmlView({
                 .kml
               </button>
             </div>
+            {canEdit && selectedParcel && selectedMeta?.kmlSourceName && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClearParcelPolygon(selectedParcel.id);
+                  setKmlText('');
+                  setKmlError(null);
+                }}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50/80 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-700/60 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-950/80"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {pickLang(
+                  lang,
+                  'බද්ධ කළ KML / ස්ථානය ඉවත් කරන්න',
+                  'இணைக்கப்பட்ட KML / இடத்தை நீக்கு',
+                  'Remove Bound KML / Reset Location'
+                )}
+              </button>
+            )}
             {!canEdit && (
               <p className="text-[11px] text-amber-700 dark:text-amber-300">
                 {pickLang(
