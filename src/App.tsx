@@ -323,6 +323,13 @@ export default function App() {
   const canMutateData = currentUser?.role === 'subject_officer';
   const canPrintData = currentUser?.role === 'subject_officer';
   const isLandowner = currentUser?.role === 'landowner';
+  const isSuperAdmin = currentUser?.role === 'super_admin';
+
+  useEffect(() => {
+    if (activeTab === 'deploy' && !isSuperAdmin) {
+      setActiveTab('overview');
+    }
+  }, [activeTab, isSuperAdmin]);
 
   const makeAuditEntry = (
     action: string,
@@ -1943,7 +1950,7 @@ export default function App() {
           },
         ]
       : []),
-    ...(!isLandowner
+    ...(isSuperAdmin
       ? [
           {
             id: 'deploy' as NavTab,
@@ -3774,7 +3781,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'deploy' && !isLandowner && <AppsScriptDeploymentView lang={lang} />}
+            {activeTab === 'deploy' && isSuperAdmin && <AppsScriptDeploymentView lang={lang} />}
           </main>
         </div>
       </div>
