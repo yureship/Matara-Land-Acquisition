@@ -1,7 +1,7 @@
-/// <reference types="google.maps" />
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { APIProvider, AdvancedMarker, InfoWindow, Map as GoogleMap, Pin, useAdvancedMarkerRef, useMap } from '@vis.gl/react-google-maps';
-import { Copy, Download, ExternalLink, Layers, MapPin, Share2, Upload } from 'lucide-react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { Copy, Download, ExternalLink, Layers, LocateFixed, MapPin, Share2, Upload } from 'lucide-react';
 import { pickLang, stageLabel } from '../i18n/labels';
 import {
   ACQUISITION_STAGES,
@@ -24,8 +24,9 @@ interface ParcelMapAndKmlViewProps {
   canEdit: boolean;
 }
 
-const MATARA_CENTER = { lat: 5.9485, lng: 80.5353 };
-const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
+const MATARA_CENTER: [number, number] = [5.9485, 80.5353];
+
+type MapLayerMode = 'hybrid' | 'satellite' | 'roadmap';
 
 function stageHexColor(stageCode: string): string {
   if (stageCode === '17_HANDOVER' || stageCode === '16_SECTION_38') return '#10b981';
@@ -34,226 +35,13 @@ function stageHexColor(stageCode: string): string {
   return '#64748b';
 }
 
-function ImperativePolygonOverlay({
-  parcels,
-  gisMap,
-  selectedParcelId,
-  onSelectParcel,
-}: {
-  parcels: LandParcel[];
-  gisMap: Record<string, ParcelGisMeta>;
-  selectedParcelId: string | null;
-  onSelectParcel: (parcelId: string) => void;
-}) {
-  const map = useMap();
-  const polygonsRef = useRef<Record<string, google.maps.Polygon>>({});
-  const onSelectRef = useRef(onSelectParcel);
-  onSelectRef.current = onSelectParcel;
-
-  useEffect(() => {
-    if (!map || typeof google === 'undefined' || !google.maps?.Polygon) return;
-
-    for (const key of Object.keys(polygonsRef.current)) {
-      polygonsRef.current[key].setMap(null);
-    }
-    polygonsRef.current = {};
-
-    for (const parcel of parcels) {
-      const meta = gisMap[parcel.id];
-      if (!meta || meta.polygon.length < 3) continue;
-      const isSelected = parcel.id === selectedParcelId;
-      const color = stageHexColor(parcel.current_status);
-
-      const poly = new google.maps.Polygon({
-        paths: meta.polygon,
-        strokeColor: isSelected ? '#fbbf24' : color,
-        strokeOpacity: 0.95,
-        strokeWeight: isSelected ? 3 : 1.75,
-        fillColor: color,
-        fillOpacity: isSelected ? 0.45 : 0.25,
-        map,
-      });
-
-      poly.addListener('click', () => {
-        onSelectRef.current(parcel.id);
-      });
-
-      polygonsRef.current[parcel.id] = poly;
-    }
-
-    return () => {
-      for (const key of Object.keys(polygonsRef.current)) {
-        polygonsRef.current[key].setMap(null);
-      }
-      polygonsRef.current = {};
-    };
-  }, [map, parcels, gisMap, selectedParcelId]);
-
-  useEffect(() => {
-    if (!map || !selectedParcelId) return;
-    const meta = gisMap[selectedParcelId];
-    if (meta?.centroid) {
-      map.panTo(meta.centroid);
-    }
-  }, [map, selectedParcelId, gisMap]);
-
-  return null;
-}
-
-function ParcelAdvancedMarker({
-  parcel,
-  centroid,
-  isSelected,
-  onSelect,
-  lang,
-}: {
-  parcel: LandParcel;
-  centroid: LatLngPoint;
-  isSelected: boolean;
-  onSelect: () => void;
-  lang: Language;
-}) {
-  const [markerRef, marker] = useAdvancedMarkerRef();
-  const color = stageHexColor(parcel.current_status);
-  const stageDef = ACQUISITION_STAGES.find((s) => s.code === parcel.current_status);
-
-  return (
-    <>
-      <AdvancedMarker ref={markerRef} position={centroid} onClick={onSelect} title={parcel.parcel_number}>
-        <Pin background={color} borderColor={isSelected ? '#fbbf24' : '#ffffff'} glyphColor="#ffffff" scale={isSelected ? 1.25 : 0.95} />
-      </AdvancedMarker>
-      {isSelected && marker && (
-        <InfoWindow anchor={marker} onCloseClick={onSelect} maxWidth={260}>
-          <div className="p-1 text-xs text-slate-900">
-            <p className="font-semibold">{parcel.parcel_number}</p>
-            <p className="text-slate-600">{parcel.GnDivision} · {parcel.land_extent}</p>
-            <p className="mt-1 font-medium text-violet-700">{stageLabel(lang, stageDef)}</p>
-          </div>
-        </InfoWindow>
-      )}
-    </>
-  );
-}
-
-function CadastralVectorFallbackMap({
-  parcels,
-  gisMap,
-  selectedParcelId,
-  onSelectParcel,
-  lang,
-}: {
-  parcels: LandParcel[];
-  gisMap: Record<string, ParcelGisMeta>;
-  selectedParcelId: string | null;
-  onSelectParcel: (parcelId: string) => void;
-  lang: Language;
-}) {
-  const bounds = useMemo(() => {
-    const pts: LatLngPoint[] = [];
-    for (const p of parcels) {
-      const m = gisMap[p.id];
-      if (m) pts.push(...m.polygon);
-    }
-    if (pts.length === 0) {
-      return { minLat: 5.93, maxLat: 5.97, minLng: 80.5, maxLng: 80.56 };
-    }
-    let minLat = Infinity;
-    let maxLat = -Infinity;
-    let minLng = Infinity;
-    let maxLng = -Infinity;
-    for (const pt of pts) {
-      if (pt.lat < minLat) minLat = pt.lat;
-      if (pt.lat > maxLat) maxLat = pt.lat;
-      if (pt.lng < minLng) minLng = pt.lng;
-      if (pt.lng > maxLng) maxLng = pt.lng;
-    }
-    const padLat = Math.max(0.003, (maxLat - minLat) * 0.12);
-    const padLng = Math.max(0.003, (maxLng - minLng) * 0.12);
-    return {
-      minLat: minLat - padLat,
-      maxLat: maxLat + padLat,
-      minLng: minLng - padLng,
-      maxLng: maxLng + padLng,
-    };
-  }, [parcels, gisMap]);
-
-  const width = 900;
-  const height = 460;
-
-  const projectPoint = (pt: LatLngPoint) => {
-    const x = ((pt.lng - bounds.minLng) / Math.max(0.0001, bounds.maxLng - bounds.minLng)) * width;
-    const y = height - ((pt.lat - bounds.minLat) / Math.max(0.0001, bounds.maxLat - bounds.minLat)) * height;
-    return { x, y };
-  };
-
-  return (
-    <div className="relative h-full w-full overflow-hidden rounded-xl border border-violet-300/40 bg-[#120926]">
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-full w-full">
-        <defs>
-          <pattern id="cadastralGrid" width="45" height="45" patternUnits="userSpaceOnUse">
-            <path d="M 45 0 L 0 0 0 45" fill="none" stroke="rgba(167, 139, 250, 0.14)" strokeWidth="1" />
-          </pattern>
-        </defs>
-        <rect width={width} height={height} fill="url(#cadastralGrid)" />
-        <path
-          d={`M 0 ${height - 40} Q ${width * 0.45} ${height - 75}, ${width} ${height - 30}`}
-          fill="none"
-          stroke="rgba(251, 191, 36, 0.35)"
-          strokeWidth="3"
-          strokeDasharray="6 4"
-        />
-
-        {parcels.map((parcel) => {
-          const meta = gisMap[parcel.id];
-          if (!meta || meta.polygon.length < 3) return null;
-          const isSelected = parcel.id === selectedParcelId;
-          const color = stageHexColor(parcel.current_status);
-          const ptsStr = meta.polygon
-            .map((pt) => {
-              const { x, y } = projectPoint(pt);
-              return `${x.toFixed(1)},${y.toFixed(1)}`;
-            })
-            .join(' ');
-          const c = projectPoint(meta.centroid);
-
-          return (
-            <g key={parcel.id} onClick={() => onSelectParcel(parcel.id)} className="cursor-pointer">
-              <polygon
-                points={ptsStr}
-                fill={color}
-                fillOpacity={isSelected ? 0.6 : 0.32}
-                stroke={isSelected ? '#fbbf24' : color}
-                strokeWidth={isSelected ? 2.5 : 1.25}
-              />
-              {isSelected && (
-                <g>
-                  <circle cx={c.x} cy={c.y} r="5" fill="#fbbf24" />
-                  <text
-                    x={c.x + 9}
-                    y={c.y + 4}
-                    fill="#fef3c7"
-                    fontSize="11"
-                    fontWeight="600"
-                    style={{ fontFamily: 'IBM Plex Mono, monospace' }}
-                  >
-                    {parcel.parcel_number}
-                  </text>
-                </g>
-              )}
-            </g>
-          );
-        })}
-      </svg>
-      <div className="absolute bottom-3 left-3 rounded-lg bg-violet-950/90 px-3 py-1.5 text-xs text-amber-200 backdrop-blur-xs">
-        {pickLang(
-          lang,
-          `මාතර කැඩැස්තර සිතියම · බිම් කොටස් ${parcels.length}`,
-          `மாத்தறை காணி வரைபடம் · ${parcels.length} துண்டுகள்`,
-          `Matara Cadastral Polygon View · ${parcels.length} mapped parcels`
-        )}
-      </div>
-    </div>
-  );
+function escapeHtml(text: string): string {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 export function ParcelMapAndKmlView({
@@ -266,20 +54,213 @@ export function ParcelMapAndKmlView({
   onUpdateParcelPolygon,
   canEdit,
 }: ParcelMapAndKmlViewProps) {
-  const [mapTypeId, setMapTypeId] = useState<'hybrid' | 'roadmap' | 'satellite'>('hybrid');
+  const [mapTypeId, setMapTypeId] = useState<MapLayerMode>('hybrid');
   const [kmlText, setKmlText] = useState('');
   const [kmlError, setKmlError] = useState<string | null>(null);
   const [shareCopied, setShareCopied] = useState(false);
+
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapInstanceRef = useRef<L.Map | null>(null);
+  const baseLayersRef = useRef<L.TileLayer[]>([]);
+  const vectorGroupRef = useRef<L.FeatureGroup | null>(null);
+  const layerByParcelIdRef = useRef<Record<string, { polygon?: L.Polygon; marker: L.CircleMarker }>>({});
+  const onSelectRef = useRef(onSelectParcel);
+  onSelectRef.current = onSelectParcel;
 
   const selectedParcel = useMemo(
     () => parcels.find((p) => p.id === selectedParcelId) || parcels[0] || null,
     [parcels, selectedParcelId]
   );
   const selectedMeta = selectedParcel ? gisMap[selectedParcel.id] : undefined;
-  const selectedProject = selectedParcel ? projects.find((pr) => pr.id === selectedParcel.project_id) : undefined;
+  const selectedProject = selectedParcel
+    ? projects.find(
+        (pr) =>
+          pr.id === selectedParcel.project_id ||
+          (Boolean(pr.project_code) &&
+            (selectedParcel.project_code || '').trim().toLowerCase() === pr.project_code.trim().toLowerCase())
+      )
+    : undefined;
   const selectedStage = selectedParcel
     ? ACQUISITION_STAGES.find((s) => s.code === selectedParcel.current_status)
     : undefined;
+
+  // Initialize Leaflet map instance once
+  useEffect(() => {
+    const container = mapContainerRef.current;
+    if (!container || mapInstanceRef.current) return;
+
+    const map = L.map(container, {
+      center: MATARA_CENTER,
+      zoom: 15,
+      zoomControl: true,
+    });
+
+    const vectorGroup = L.featureGroup().addTo(map);
+    mapInstanceRef.current = map;
+    vectorGroupRef.current = vectorGroup;
+
+    // Ensure proper sizing after mount inside glass container
+    const resizeTimer = window.setTimeout(() => {
+      map.invalidateSize();
+    }, 120);
+
+    return () => {
+      window.clearTimeout(resizeTimer);
+      map.remove();
+      mapInstanceRef.current = null;
+      vectorGroupRef.current = null;
+      baseLayersRef.current = [];
+      layerByParcelIdRef.current = {};
+    };
+  }, []);
+
+  // Switch free OpenStreetMap / Esri Satellite tile layers without API keys
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    for (const tl of baseLayersRef.current) {
+      map.removeLayer(tl);
+    }
+    baseLayersRef.current = [];
+
+    if (mapTypeId === 'roadmap') {
+      const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; OpenStreetMap contributors',
+      }).addTo(map);
+      baseLayersRef.current = [osm];
+    } else if (mapTypeId === 'satellite') {
+      const esriSat = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        {
+          maxZoom: 19,
+          attribution: 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics',
+        }
+      ).addTo(map);
+      baseLayersRef.current = [esriSat];
+    } else {
+      const esriSat = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        {
+          maxZoom: 19,
+          attribution: 'Tiles &copy; Esri & OpenStreetMap',
+        }
+      ).addTo(map);
+      const esriRoads = L.tileLayer(
+        'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
+        {
+          maxZoom: 19,
+          opacity: 0.85,
+        }
+      ).addTo(map);
+      const esriLabels = L.tileLayer(
+        'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+        {
+          maxZoom: 19,
+          opacity: 0.9,
+        }
+      ).addTo(map);
+      baseLayersRef.current = [esriSat, esriRoads, esriLabels];
+    }
+  }, [mapTypeId]);
+
+  // Render parcel polygons and centroid markers onto Leaflet vector group
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const group = vectorGroupRef.current;
+    if (!map || !group) return;
+
+    group.clearLayers();
+    layerByParcelIdRef.current = {};
+
+    for (const parcel of parcels) {
+      const meta = gisMap[parcel.id];
+      if (!meta?.centroid) continue;
+
+      const isSelected = parcel.id === selectedParcel?.id;
+      const color = stageHexColor(parcel.current_status);
+      const stageDef = ACQUISITION_STAGES.find((s) => s.code === parcel.current_status);
+      const parcelTitle = parcel.parcel_id || parcel.parcel_number || parcel.id;
+      const areaLabel = meta.areaSqMeters
+        ? formatAreaPerchesAndSqM(meta.areaSqMeters)
+        : parcel.land_extent || '—';
+
+      const popupHtml = `
+        <div style="min-width:190px;font-family:Plus Jakarta Sans,Noto Sans Sinhala,sans-serif;font-size:12px;line-height:1.45;color:#1e1b4b;">
+          <div style="font-weight:700;font-family:IBM Plex Mono,monospace;color:#4c1d95;">${escapeHtml(parcelTitle)}</div>
+          <div style="color:#475569;margin-top:2px;">${escapeHtml(parcel.GnDivision || '—')} · ${escapeHtml(areaLabel)}</div>
+          <div style="margin-top:4px;font-weight:600;color:${color};">${escapeHtml(stageLabel(lang, stageDef))}</div>
+          ${meta.kmlSourceName ? `<div style="margin-top:3px;font-size:10px;color:#047857;">KML: ${escapeHtml(meta.kmlSourceName)}</div>` : ''}
+        </div>
+      `;
+
+      let poly: L.Polygon | undefined;
+      if (meta.polygon && meta.polygon.length >= 3) {
+        const latLngs: L.LatLngExpression[] = meta.polygon.map((pt) => [pt.lat, pt.lng]);
+        poly = L.polygon(latLngs, {
+          color: isSelected ? '#fbbf24' : color,
+          weight: isSelected ? 3 : 1.75,
+          opacity: 0.95,
+          fillColor: color,
+          fillOpacity: isSelected ? 0.5 : 0.28,
+        });
+        poly.bindPopup(popupHtml);
+        poly.on('click', () => {
+          onSelectRef.current(parcel.id);
+        });
+        poly.addTo(group);
+      }
+
+      const marker = L.circleMarker([meta.centroid.lat, meta.centroid.lng], {
+        radius: isSelected ? 7 : 5,
+        color: isSelected ? '#fbbf24' : '#ffffff',
+        weight: isSelected ? 2.5 : 1.5,
+        fillColor: color,
+        fillOpacity: 0.95,
+      });
+      marker.bindPopup(popupHtml);
+      marker.bindTooltip(parcelTitle, {
+        direction: 'top',
+        offset: [0, -6],
+      });
+      marker.on('click', () => {
+        onSelectRef.current(parcel.id);
+      });
+      marker.addTo(group);
+
+      layerByParcelIdRef.current[parcel.id] = { polygon: poly, marker };
+    }
+  }, [parcels, gisMap, selectedParcel?.id, lang]);
+
+  // Smoothly focus map on currently selected parcel
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map || !selectedParcel) return;
+    const entry = layerByParcelIdRef.current[selectedParcel.id];
+    const meta = gisMap[selectedParcel.id];
+
+    if (entry?.polygon) {
+      const b = entry.polygon.getBounds();
+      if (b.isValid()) {
+        map.fitBounds(b, { padding: [60, 60], maxZoom: 17, animate: true });
+      }
+    } else if (meta?.centroid) {
+      map.setView([meta.centroid.lat, meta.centroid.lng], 16, { animate: true });
+    }
+  }, [selectedParcel?.id, gisMap]);
+
+  const handleFitAllParcels = () => {
+    const map = mapInstanceRef.current;
+    const group = vectorGroupRef.current;
+    if (!map || !group) return;
+    const bounds = group.getBounds();
+    if (bounds.isValid()) {
+      map.fitBounds(bounds, { padding: [36, 36], maxZoom: 16, animate: true });
+    } else {
+      map.setView(MATARA_CENTER, 14, { animate: true });
+    }
+  };
 
   const handleKmlFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -293,6 +274,8 @@ export function ParcelMapAndKmlView({
       setKmlText(text);
     } catch (err) {
       setKmlError(err instanceof Error ? err.message : 'Unable to parse KML');
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -307,7 +290,7 @@ export function ParcelMapAndKmlView({
         first.coordinates,
         first.centroid,
         first.areaSqMeters,
-        `${selectedParcel.parcel_number}_google_earth.kml`
+        `${selectedParcel.parcel_id || selectedParcel.parcel_number}_google_earth.kml`
       );
     } catch (err) {
       setKmlError(err instanceof Error ? err.message : 'Invalid KML XML');
@@ -316,8 +299,9 @@ export function ParcelMapAndKmlView({
 
   const handleExportKml = () => {
     if (!selectedParcel || !selectedMeta) return;
+    const parcelTitle = selectedParcel.parcel_id || selectedParcel.parcel_number;
     const kml = generateKmlFromPolygon(
-      selectedParcel.parcel_number,
+      parcelTitle,
       `${selectedProject?.project_name || ''} | ${selectedParcel.GnDivision} | ${stageLabel(lang, selectedStage)}`,
       selectedMeta.polygon
     );
@@ -325,7 +309,7 @@ export function ParcelMapAndKmlView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${selectedParcel.parcel_number.replace(/\//g, '_')}.kml`;
+    a.download = `${parcelTitle.replace(/[/\\]/g, '_')}.kml`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -345,6 +329,12 @@ export function ParcelMapAndKmlView({
     setTimeout(() => setShareCopied(false), 2000);
   };
 
+  const layerModes: Array<{ id: MapLayerMode; label: string }> = [
+    { id: 'hybrid', label: pickLang(lang, 'Hybrid (චන්ද්‍රිකා + මාර්ග)', 'Hybrid', 'Hybrid') },
+    { id: 'satellite', label: pickLang(lang, 'Satellite (චන්ද්‍රිකා)', 'Satellite', 'Satellite') },
+    { id: 'roadmap', label: pickLang(lang, 'OpenStreetMap', 'OpenStreetMap', 'OpenStreetMap') },
+  ];
+
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       <div className="royal-glass flex flex-col rounded-2xl p-4 lg:col-span-8">
@@ -353,99 +343,74 @@ export function ParcelMapAndKmlView({
             <h3 className="text-sm font-bold text-violet-950 dark:text-white">
               {pickLang(
                 lang,
-                'Google Maps බිම් කොටස් සහ Google Earth Pro Polygon සිතියම',
-                'Google Maps & Google Earth Pro Polygon வரைபடம்',
-                'Parcel Status Map & Google Earth Pro Polygon Layer'
+                'OpenStreetMap / චන්ද්‍රිකා බිම් කොටස් සහ Google Earth Pro (.kml) සිතියම',
+                'OpenStreetMap / செயற்கைக்கோள் & Google Earth Pro Polygon வரைபடம்',
+                'Live OpenStreetMap / Satellite & Google Earth Pro Polygon Map'
               )}
             </h3>
             <p className="text-xs text-violet-700/80 dark:text-violet-300">
               {pickLang(
                 lang,
-                `මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය · සිතියම්ගත බිම් කොටස් ${parcels.length}`,
+                `මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය · සිතියම්ගත බිම් කොටස් ${parcels.length} (API Key අවශ්‍ය නොවේ)`,
                 `மாத்தறை பிரதேச செயலகம் · ${parcels.length} காணிகள்`,
-                `Matara Divisional Secretariat · ${parcels.length} mapped allotments`
+                `Matara Divisional Secretariat · ${parcels.length} mapped allotments (No API Key required)`
               )}
             </p>
           </div>
-          <div className="flex items-center gap-1 rounded-xl border border-violet-200/70 bg-violet-100/60 p-1 dark:border-violet-800 dark:bg-violet-950/60">
-            {(['hybrid', 'satellite', 'roadmap'] as const).map((tp) => (
-              <button
-                key={tp}
-                type="button"
-                onClick={() => setMapTypeId(tp)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-semibold capitalize transition-colors ${
-                  mapTypeId === tp
-                    ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-xs'
-                    : 'text-violet-800 hover:bg-white/60 dark:text-violet-200'
-                }`}
-              >
-                {tp}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleFitAllParcels}
+              className="inline-flex items-center gap-1 rounded-xl border border-violet-200/80 bg-white/80 px-2.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-950/70 dark:text-amber-200"
+              title={pickLang(lang, 'සියලු බිම් කොටස් පෙන්වන්න', 'அனைத்தையும் காட்டு', 'Fit all parcels')}
+            >
+              <LocateFixed className="h-3.5 w-3.5" />
+              <span>{pickLang(lang, 'සියල්ල පෙන්වන්න', 'அனைத்தும்', 'Fit All')}</span>
+            </button>
+            <div className="flex items-center gap-1 rounded-xl border border-violet-200/70 bg-violet-100/60 p-1 dark:border-violet-800 dark:bg-violet-950/60">
+              {layerModes.map((tp) => (
+                <button
+                  key={tp.id}
+                  type="button"
+                  onClick={() => setMapTypeId(tp.id)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    mapTypeId === tp.id
+                      ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-xs'
+                      : 'text-violet-800 hover:bg-white/60 dark:text-violet-200'
+                  }`}
+                >
+                  {tp.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        <div className="h-[460px] w-full overflow-hidden rounded-xl">
-          {GOOGLE_MAPS_API_KEY ? (
-            <APIProvider apiKey={GOOGLE_MAPS_API_KEY} language="en" region="LK">
-              <GoogleMap
-                mapId="DEMO_MAP_ID"
-                defaultCenter={MATARA_CENTER}
-                defaultZoom={14}
-                mapTypeId={mapTypeId}
-                gestureHandling="greedy"
-                internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-                style={{ width: '100%', height: '100%' }}
-              >
-                <ImperativePolygonOverlay
-                  parcels={parcels}
-                  gisMap={gisMap}
-                  selectedParcelId={selectedParcel?.id || null}
-                  onSelectParcel={onSelectParcel}
-                />
-                {parcels.slice(0, 45).map((parcel) => {
-                  const meta = gisMap[parcel.id];
-                  if (!meta) return null;
-                  return (
-                    <ParcelAdvancedMarker
-                      key={parcel.id}
-                      parcel={parcel}
-                      centroid={meta.centroid}
-                      isSelected={parcel.id === selectedParcel?.id}
-                      onSelect={() => onSelectParcel(parcel.id)}
-                      lang={lang}
-                    />
-                  );
-                })}
-              </GoogleMap>
-            </APIProvider>
-          ) : (
-            <CadastralVectorFallbackMap
-              parcels={parcels}
-              gisMap={gisMap}
-              selectedParcelId={selectedParcel?.id || null}
-              onSelectParcel={onSelectParcel}
-              lang={lang}
-            />
-          )}
+        <div className="relative z-0 h-[460px] w-full overflow-hidden rounded-xl border border-violet-200/70 dark:border-violet-800">
+          <div ref={mapContainerRef} className="h-full w-full" />
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-violet-200/70 pt-3 text-xs text-violet-800 dark:border-violet-800 dark:text-violet-200">
-          <span className="flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-slate-500" />
-            {pickLang(lang, '2–7 වගන්ති හා මැනුම්', 'பிரிவு 2–7 & அளவை', 'Sec 2–7 Notices & Survey')}
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-amber-600" />
-            {pickLang(lang, 'විරෝධතා / 10 වගන්තිය', 'ஆட்சேபனை / பிரிவு 10', 'Objection / Sec 10 Window')}
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-violet-600" />
-            {pickLang(lang, 'තක්සේරු / 17 වගන්තිය / ගෙවීම්', 'மதிப்பீடு / பிரிவு 17 / கொடுப்பனவு', 'Valuation / Sec 17 / Payment')}
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-emerald-500" />
-            {pickLang(lang, '38 පවරා ගැනීම හා භාරදීම', 'பிரிவு 38 & ஒப்படைப்பு', 'Sec 38 Vesting & Handover')}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-violet-200/70 pt-3 text-xs text-violet-800 dark:border-violet-800 dark:text-violet-200">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-xs bg-slate-500" />
+              {pickLang(lang, '2–7 වගන්ති හා මැනුම්', 'பிரிவு 2–7 & அளவை', 'Sec 2–7 Notices & Survey')}
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-xs bg-amber-600" />
+              {pickLang(lang, 'විරෝධතා / 10 වගන්තිය', 'ஆட்சேபனை / பிரிவு 10', 'Objection / Sec 10 Window')}
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-xs bg-violet-600" />
+              {pickLang(lang, 'තක්සේරු / 17 වගන්තිය / ගෙවීම්', 'மதிப்பீடு / பிரிவு 17 / கொடுப்பனவு', 'Valuation / Sec 17 / Payment')}
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-xs bg-emerald-500" />
+              {pickLang(lang, '38 පවරා ගැනීම හා භාරදීම', 'பிரிவு 38 & ஒப்படைப்பு', 'Sec 38 Vesting & Handover')}
+            </span>
+          </div>
+          <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+            OpenStreetMap + Esri Satellite (Leaflet)
           </span>
         </div>
       </div>
@@ -459,11 +424,11 @@ export function ParcelMapAndKmlView({
             <select
               value={selectedParcel?.id || ''}
               onChange={(e) => onSelectParcel(e.target.value)}
-              className="max-w-[180px] rounded-lg border border-violet-200 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              className="max-w-[185px] rounded-lg border border-violet-200 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
             >
               {parcels.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.parcel_number}
+                  {p.parcel_id || p.parcel_number}
                 </option>
               ))}
             </select>
@@ -471,16 +436,16 @@ export function ParcelMapAndKmlView({
 
           {selectedParcel && selectedMeta ? (
             <div className="space-y-2.5 text-xs">
-              <p className="font-bold text-violet-950 dark:text-white">{selectedProject?.project_name}</p>
+              <p className="font-bold text-violet-950 dark:text-white">{selectedProject?.project_name || selectedParcel.project_code}</p>
               <div className="grid grid-cols-2 gap-2 text-violet-700 dark:text-violet-300">
                 <div>
                   <span className="block text-[11px] opacity-75">{pickLang(lang, 'ග්‍රාම නිලධාරී වසම', 'கிராம சேவகர் பிரிவு', 'GN Division')}</span>
-                  <span className="font-semibold text-violet-950 dark:text-white">{selectedParcel.GnDivision}</span>
+                  <span className="font-semibold text-violet-950 dark:text-white">{selectedParcel.GnDivision || '—'}</span>
                 </div>
                 <div>
                   <span className="block text-[11px] opacity-75">{pickLang(lang, 'පිඹුර / කැබලි', 'வரைபடம் / துண்டு', 'Plan / Lot')}</span>
                   <span className="font-mono font-semibold text-violet-950 dark:text-white">
-                    {selectedParcel.surveyPlan} · {selectedParcel.lotNo}
+                    {selectedParcel.preliminary_plan_no || selectedParcel.surveyPlan || '—'} · {selectedParcel.lotNo || '—'}
                   </span>
                 </div>
                 <div>
@@ -492,7 +457,7 @@ export function ParcelMapAndKmlView({
                 <div>
                   <span className="block text-[11px] opacity-75">{pickLang(lang, 'වර්ගඵලය', 'பரப்பளவு', 'GIS Polygon Area')}</span>
                   <span className="font-semibold text-violet-950 tabular-nums dark:text-white">
-                    {selectedMeta.areaSqMeters ? formatAreaPerchesAndSqM(selectedMeta.areaSqMeters) : selectedParcel.land_extent}
+                    {selectedMeta.areaSqMeters ? formatAreaPerchesAndSqM(selectedMeta.areaSqMeters) : selectedParcel.land_extent || '—'}
                   </span>
                 </div>
               </div>
