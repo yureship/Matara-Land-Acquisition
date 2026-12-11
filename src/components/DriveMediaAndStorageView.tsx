@@ -4,17 +4,22 @@ import {
   Camera,
   CheckCircle2,
   ExternalLink,
+  Eye,
   FileText,
   FolderOpen,
   HardDrive,
   RefreshCw,
+  Search,
   Sheet,
   Upload,
+  X,
 } from 'lucide-react';
 import { pickLang } from '../i18n/labels';
 import type {
   DriveMediaItem,
   LandParcel,
+  LandPerson,
+  LandProject,
   Language,
   ParcelGisMeta,
 } from '../types/landAcquisition';
@@ -29,7 +34,9 @@ import {
 
 interface DriveMediaAndStorageViewProps {
   lang: Language;
+  projects: LandProject[];
   parcels: LandParcel[];
+  persons: LandPerson[];
   gisMap: Record<string, ParcelGisMeta>;
   selectedParcelId: string | null;
   onSelectParcel: (parcelId: string) => void;
@@ -52,9 +59,39 @@ interface DriveMediaAndStorageViewProps {
   canEdit: boolean;
 }
 
+function extractDriveFileId(item: DriveMediaItem): string {
+  if (item.driveFileId?.trim()) return item.driveFileId.trim();
+  const url = item.webViewLink || '';
+  const pathMatch = url.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  if (pathMatch?.[1]) return pathMatch[1];
+  const qMatch = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  return qMatch?.[1] || '';
+}
+
+function isImageMediaItem(item: DriveMediaItem): boolean {
+  if (item.previewDataUrl?.startsWith('data:image/')) return true;
+  return /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(item.name || '');
+}
+
+function resolveImageThumbnailSrc(item: DriveMediaItem): string {
+  if (item.previewDataUrl) return item.previewDataUrl;
+  const driveId = extractDriveFileId(item);
+  if (driveId && isImageMediaItem(item)) {
+    return `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1600`;
+  }
+  return '';
+}
+
+function resolveDriveEmbedSrc(item: DriveMediaItem): string {
+  const driveId = extractDriveFileId(item);
+  return driveId ? `https://drive.google.com/file/d/${encodeURIComponent(driveId)}/preview` : '';
+}
+
 export function DriveMediaAndStorageView({
   lang,
+  projects,
   parcels,
+  persons,
   gisMap,
   selectedParcelId,
   onSelectParcel,
@@ -83,16 +120,114 @@ export function DriveMediaAndStorageView({
   const [busy, setBusy] = useState(false);
   const [uploadErr, setUploadErr] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+  const [mediaSearch, setMediaSearch] = useState('');
+  const [planScope, setPlanScope] = useState<'selected' | 'all'>('selected');
+  const [previewItem, setPreviewItem] = useState<{ item: DriveMediaItem; subtitle: string } | null>(null);
+
+  const parcelContextById = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        parcel: LandParcel;
+        project?: LandProject;
+        owners: LandPerson[];
+        media: DriveMediaItem[];
+        searchBlob: string;
+      }
+    >();
+
+    for (const pcl of parcels) {
+      const project = projects.find(
+        (pr) =>
+          pr.id === pcl.project_id ||
+          (Boolean(pr.project_code) &&
+            (pcl.project_code || '').trim().toLowerCase() === pr.project_code.trim().toLowerCase())
+      );
+      const pclKeys = new Set(
+        [pcl.id, pcl.parcel_id, pcl.parcel_number]
+          .map((k) => (k || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const owners = persons.filter((per) => pclKeys.has((per.parcel_id || '').trim().toLowerCase()));
+      const media = gisMap[pcl.id]?.media || [];
+      const searchBlob = [
+        pcl.id,
+        pcl.parcel_id,
+        pcl.parcel_number,
+        pcl.lotNo,
+        pcl.preliminary_plan_no,
+        pcl.surveyPlan,
+        pcl.GnDivision,
+        pcl.project_code,
+        project?.project_code,
+        project?.project_name,
+        ...owners.flatMap((o) => [o.person_name, o.nic_number, o.personal_id, o.person_id]),
+        ...media.flatMap((m) => [m.name, m.notes]),
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+
+      map.set(pcl.id, { parcel: pcl, project, owners, media, searchBlob });
+    }
+    return map;
+  }, [parcels, projects, persons, gisMap]);
+
+  const filteredParcels = useMemo(() => {
+    const q = mediaSearch.trim().toLowerCase();
+    if (!q) return parcels;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return parcels.filter((pcl) => {
+      const ctx = parcelContextById.get(pcl.id);
+      if (!ctx) return false;
+      return tokens.every((tk) => ctx.searchBlob.includes(tk));
+    });
+  }, [parcels, mediaSearch, parcelContextById]);
 
   const selectedParcel = useMemo(
-    () => parcels.find((p) => p.id === selectedParcelId) || parcels[0] || null,
-    [parcels, selectedParcelId]
+    () =>
+      filteredParcels.find((p) => p.id === selectedParcelId) ||
+      filteredParcels[0] ||
+      parcels.find((p) => p.id === selectedParcelId) ||
+      parcels[0] ||
+      null,
+    [filteredParcels, parcels, selectedParcelId]
   );
 
   const mediaList = selectedParcel ? gisMap[selectedParcel.id]?.media || [] : [];
   const beforePhotos = mediaList.filter((m) => m.category === 'before_photo');
   const afterPhotos = mediaList.filter((m) => m.category === 'after_photo');
   const surveyPlans = mediaList.filter((m) => m.category === 'survey_plan');
+
+  const allUploadedSurveyPlans = useMemo(() => {
+    const q = mediaSearch.trim().toLowerCase();
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const items: Array<{
+      item: DriveMediaItem;
+      parcel: LandParcel;
+      project?: LandProject;
+      owners: LandPerson[];
+    }> = [];
+
+    for (const pcl of parcels) {
+      const ctx = parcelContextById.get(pcl.id);
+      if (!ctx) continue;
+      const plans = ctx.media.filter((m) => m.category === 'survey_plan');
+      for (const sp of plans) {
+        if (tokens.length > 0) {
+          const itemBlob = `${ctx.searchBlob} ${sp.name} ${sp.notes || ''}`.toLowerCase();
+          if (!tokens.every((tk) => itemBlob.includes(tk))) continue;
+        }
+        items.push({
+          item: sp,
+          parcel: pcl,
+          project: ctx.project,
+          owners: ctx.owners,
+        });
+      }
+    }
+    return items;
+  }, [parcels, parcelContextById, mediaSearch]);
 
   const handleRefreshQuotaAndFolders = async () => {
     if (!workspaceToken) return;
@@ -411,6 +546,66 @@ export function DriveMediaAndStorageView({
           <div className="space-y-3 text-xs">
             <div>
               <label className="mb-1 block font-semibold text-violet-900 dark:text-violet-200">
+                {pickLang(
+                  lang,
+                  'පිඹුර / බිම් කොටස සොයන්න',
+                  'வரைபடம் / காணி தேடல்',
+                  'Search Plan / Parcel / Project / Owner'
+                )}
+              </label>
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-violet-500" />
+                <input
+                  type="text"
+                  value={mediaSearch}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setMediaSearch(nextVal);
+                    const q = nextVal.trim().toLowerCase();
+                    if (q) {
+                      const tokens = q.split(/\s+/).filter(Boolean);
+                      const firstMatch = parcels.find((pcl) => {
+                        const ctx = parcelContextById.get(pcl.id);
+                        return ctx ? tokens.every((tk) => ctx.searchBlob.includes(tk)) : false;
+                      });
+                      if (firstMatch && firstMatch.id !== selectedParcelId) {
+                        onSelectParcel(firstMatch.id);
+                      }
+                    }
+                  }}
+                  placeholder={pickLang(
+                    lang,
+                    'පිඹුරු අංකය, ව්‍යාපෘති නම/කේතය, parcel_id, නම, NIC...',
+                    'வரைபட எண், திட்டம், parcel_id, பெயர், NIC...',
+                    'Plan No, Project Name/Code, parcel_id, Name, NIC...'
+                  )}
+                  className="w-full rounded-xl border border-violet-200 bg-white py-2 pr-8 pl-8 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+                {mediaSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setMediaSearch('')}
+                    className="absolute top-2 right-2.5 text-violet-500 hover:text-violet-800 dark:hover:text-white"
+                    aria-label="Clear search"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              {mediaSearch.trim() && (
+                <p className="mt-1 text-[11px] font-semibold text-violet-700 dark:text-amber-300">
+                  {pickLang(
+                    lang,
+                    `ගැළපෙන බිම් කොටස්: ${filteredParcels.length} · උඩුගත කළ පිඹුරු: ${allUploadedSurveyPlans.length}`,
+                    `பொருந்தும் காணிகள்: ${filteredParcels.length} · வரைபடங்கள்: ${allUploadedSurveyPlans.length}`,
+                    `Matching parcels: ${filteredParcels.length} · Uploaded plans: ${allUploadedSurveyPlans.length}`
+                  )}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="mb-1 block font-semibold text-violet-900 dark:text-violet-200">
                 {pickLang(lang, 'අදාළ බිම් කොටස', 'காணித் துண்டு', 'Target Parcel')}
               </label>
               <select
@@ -418,11 +613,24 @@ export function DriveMediaAndStorageView({
                 onChange={(e) => onSelectParcel(e.target.value)}
                 className="w-full rounded-xl border border-violet-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
               >
-                {parcels.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.parcel_number} · {p.GnDivision}
+                {filteredParcels.length === 0 ? (
+                  <option value="">
+                    {pickLang(lang, 'ගැළපෙන බිම් කොටස් නැත', 'பொருந்தும் காணிகள் இல்லை', 'No matching parcels')}
                   </option>
-                ))}
+                ) : (
+                  filteredParcels.map((p) => {
+                    const pr = parcelContextById.get(p.id)?.project;
+                    const planRef = p.preliminary_plan_no || p.surveyPlan;
+                    return (
+                      <option key={p.id} value={p.id}>
+                        {p.parcel_id || p.parcel_number}
+                        {planRef ? ` · ${planRef}` : ''}
+                        {p.GnDivision ? ` · ${p.GnDivision}` : ''}
+                        {pr?.project_code ? ` (${pr.project_code})` : ''}
+                      </option>
+                    );
+                  })
+                )}
               </select>
             </div>
 
@@ -514,21 +722,47 @@ export function DriveMediaAndStorageView({
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {beforePhotos.map((item) => (
-                      <div key={item.id} className="overflow-hidden rounded-xl border border-violet-200 bg-white dark:border-violet-700 dark:bg-violet-900/40">
-                        {item.previewDataUrl && (
-                          <img src={item.previewDataUrl} alt={item.name} referrerPolicy="no-referrer" className="h-40 w-full object-cover" />
-                        )}
-                        <div className="flex items-center justify-between p-2 text-[11px]">
-                          <span className="truncate font-semibold text-violet-950 dark:text-white">{item.name}</span>
-                          {item.webViewLink && (
-                            <a href={item.webViewLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-violet-700 hover:underline dark:text-amber-300">
-                              Drive <ExternalLink className="h-3 w-3" />
-                            </a>
+                    {beforePhotos.map((item) => {
+                      const imgSrc = resolveImageThumbnailSrc(item);
+                      return (
+                        <div key={item.id} className="overflow-hidden rounded-xl border border-violet-200 bg-white dark:border-violet-700 dark:bg-violet-900/40">
+                          {imgSrc && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewItem({ item, subtitle: selectedParcel?.parcel_number || '' })}
+                              className="block w-full text-left"
+                            >
+                              <img
+                                src={imgSrc}
+                                alt={item.name}
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                }}
+                                className="h-40 w-full object-cover transition-opacity hover:opacity-90"
+                              />
+                            </button>
                           )}
+                          <div className="flex items-center justify-between gap-2 p-2 text-[11px]">
+                            <span className="truncate font-semibold text-violet-950 dark:text-white">{item.name}</span>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewItem({ item, subtitle: selectedParcel?.parcel_number || '' })}
+                                className="inline-flex items-center gap-1 font-semibold text-violet-700 hover:underline dark:text-amber-300"
+                              >
+                                <Eye className="h-3 w-3" /> {pickLang(lang, 'බලන්න', 'பார்', 'View')}
+                              </button>
+                              {item.webViewLink && (
+                                <a href={item.webViewLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-violet-700 hover:underline dark:text-amber-300">
+                                  Drive <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -543,21 +777,47 @@ export function DriveMediaAndStorageView({
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {afterPhotos.map((item) => (
-                      <div key={item.id} className="overflow-hidden rounded-xl border border-violet-200 bg-white dark:border-violet-700 dark:bg-violet-900/40">
-                        {item.previewDataUrl && (
-                          <img src={item.previewDataUrl} alt={item.name} referrerPolicy="no-referrer" className="h-40 w-full object-cover" />
-                        )}
-                        <div className="flex items-center justify-between p-2 text-[11px]">
-                          <span className="truncate font-semibold text-violet-950 dark:text-white">{item.name}</span>
-                          {item.webViewLink && (
-                            <a href={item.webViewLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-violet-700 hover:underline dark:text-amber-300">
-                              Drive <ExternalLink className="h-3 w-3" />
-                            </a>
+                    {afterPhotos.map((item) => {
+                      const imgSrc = resolveImageThumbnailSrc(item);
+                      return (
+                        <div key={item.id} className="overflow-hidden rounded-xl border border-violet-200 bg-white dark:border-violet-700 dark:bg-violet-900/40">
+                          {imgSrc && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewItem({ item, subtitle: selectedParcel?.parcel_number || '' })}
+                              className="block w-full text-left"
+                            >
+                              <img
+                                src={imgSrc}
+                                alt={item.name}
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                }}
+                                className="h-40 w-full object-cover transition-opacity hover:opacity-90"
+                              />
+                            </button>
                           )}
+                          <div className="flex items-center justify-between gap-2 p-2 text-[11px]">
+                            <span className="truncate font-semibold text-violet-950 dark:text-white">{item.name}</span>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewItem({ item, subtitle: selectedParcel?.parcel_number || '' })}
+                                className="inline-flex items-center gap-1 font-semibold text-violet-700 hover:underline dark:text-amber-300"
+                              >
+                                <Eye className="h-3 w-3" /> {pickLang(lang, 'බලන්න', 'பார்', 'View')}
+                              </button>
+                              {item.webViewLink && (
+                                <a href={item.webViewLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-violet-700 hover:underline dark:text-amber-300">
+                                  Drive <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -565,38 +825,313 @@ export function DriveMediaAndStorageView({
           </div>
 
           <div className="royal-glass rounded-2xl p-5">
-            <div className="mb-3 flex items-center gap-2 border-b border-violet-200/70 pb-2 dark:border-amber-400/20">
-              <FileText className="h-4 w-4 text-violet-700 dark:text-amber-400" />
-              <h4 className="text-sm font-bold text-violet-950 dark:text-white">
-                {pickLang(lang, 'මැනුම් පිඹුරු ගොනු (Survey_Plans)', 'அளவைப் படங்கள் (Survey_Plans)', 'Uploaded Survey Plans (Drive: Survey_Plans)')}
-              </h4>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/70 pb-2.5 dark:border-amber-400/20">
+              <div className="flex items-center gap-2">
+                <FileText className="h-4 w-4 text-violet-700 dark:text-amber-400" />
+                <h4 className="text-sm font-bold text-violet-950 dark:text-white">
+                  {pickLang(lang, 'මැනුම් පිඹුරු ගොනු (Survey_Plans)', 'அளவைப் படங்கள் (Survey_Plans)', 'Uploaded Survey Plans (Drive: Survey_Plans)')}
+                </h4>
+              </div>
+              <div className="flex items-center gap-1 rounded-xl border border-violet-200/70 bg-violet-100/60 p-0.5 text-[11px] dark:border-violet-800 dark:bg-violet-950/60">
+                <button
+                  type="button"
+                  onClick={() => setPlanScope('selected')}
+                  className={`rounded-lg px-2.5 py-1 font-semibold transition-colors ${
+                    planScope === 'selected' && !mediaSearch.trim()
+                      ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white'
+                      : 'text-violet-800 dark:text-violet-200'
+                  }`}
+                >
+                  {pickLang(lang, 'තෝරාගත් බිම් කොටස', 'தேர்ந்தெடுத்த காணி', 'Selected Parcel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlanScope('all')}
+                  className={`rounded-lg px-2.5 py-1 font-semibold transition-colors ${
+                    planScope === 'all' || Boolean(mediaSearch.trim())
+                      ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white'
+                      : 'text-violet-800 dark:text-violet-200'
+                  }`}
+                >
+                  {pickLang(
+                    lang,
+                    `සියලුම පිඹුරු (${allUploadedSurveyPlans.length})`,
+                    `அனைத்தும் (${allUploadedSurveyPlans.length})`,
+                    `All Matching (${allUploadedSurveyPlans.length})`
+                  )}
+                </button>
+              </div>
             </div>
-            {surveyPlans.length === 0 ? (
+
+            {mediaSearch.trim() || planScope === 'all' ? (
+              <div className="space-y-3 text-xs">
+                {allUploadedSurveyPlans.length === 0 ? (
+                  <div className="space-y-2">
+                    <p className="text-violet-700 dark:text-violet-300">
+                      {mediaSearch.trim()
+                        ? pickLang(
+                            lang,
+                            'මෙම සෙවුමට ගැළපෙන උඩුගත කළ මැනුම් පිඹුරු ගොනු තවම නැත.',
+                            'பொருந்தும் பதிவேற்றிய வரைபடக் கோப்புகள் இல்லை.',
+                            'No uploaded survey plan files match this search yet.'
+                          )
+                        : pickLang(
+                            lang,
+                            'තවම කිසිදු මැනුම් පිඹුරු ගොනුවක් උඩුගත කර නැත.',
+                            'பதிவேற்றிய வரைபடக் கோப்புகள் இல்லை.',
+                            'No survey plan files have been uploaded yet.'
+                          )}
+                    </p>
+                    {filteredParcels.length > 0 && (
+                      <div className="divide-y divide-violet-100 rounded-xl border border-violet-200/70 bg-white/60 px-3 dark:divide-violet-800/60 dark:border-violet-800 dark:bg-violet-950/40">
+                        {filteredParcels.slice(0, 12).map((pcl) => {
+                          const ctx = parcelContextById.get(pcl.id);
+                          return (
+                            <div key={pcl.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                              <div>
+                                <p className="font-mono font-bold text-violet-950 dark:text-amber-200">
+                                  {pcl.parcel_id || pcl.parcel_number} · PP: {pcl.preliminary_plan_no || pcl.surveyPlan || '—'}
+                                </p>
+                                <p className="text-[11px] text-violet-700 dark:text-violet-300">
+                                  {ctx?.project ? `${ctx.project.project_code} · ${ctx.project.project_name}` : pcl.project_code}
+                                  {ctx?.owners.length
+                                    ? ` · ${ctx.owners.map((o) => `${o.person_name} (${o.nic_number || '—'})`).join(', ')}`
+                                    : ''}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => onSelectParcel(pcl.id)}
+                                className="rounded-lg border border-violet-300 px-2.5 py-1 text-[11px] font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:text-amber-200"
+                              >
+                                {pickLang(lang, 'තෝරන්න', 'தேர்ந்தெடு', 'Select')}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="divide-y divide-violet-100 dark:divide-violet-800/60">
+                    {allUploadedSurveyPlans.map(({ item: sp, parcel, project, owners }) => {
+                      const thumbSrc = resolveImageThumbnailSrc(sp);
+                      const subtitle = `${parcel.parcel_id || parcel.parcel_number}${project ? ` · ${project.project_code}` : ''}`;
+                      return (
+                        <div key={`${parcel.id}-${sp.id}`} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                          <div className="flex min-w-0 flex-1 items-center gap-3">
+                            {thumbSrc && (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewItem({ item: sp, subtitle })}
+                                className="shrink-0 overflow-hidden rounded-lg border border-violet-200 bg-white hover:opacity-90 dark:border-violet-700"
+                                title={pickLang(lang, 'පිඹුර විශාල කර බලන්න', 'படத்தைப் பெரிதாக்க', 'Preview Plan Image')}
+                              >
+                                <img
+                                  src={thumbSrc}
+                                  alt={sp.name}
+                                  referrerPolicy="no-referrer"
+                                  onError={(e) => {
+                                    (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                  }}
+                                  className="h-14 w-20 object-cover"
+                                />
+                              </button>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="font-semibold text-violet-950 dark:text-white">{sp.name}</p>
+                                <span className="rounded-md bg-violet-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-violet-900 dark:bg-violet-900 dark:text-amber-200">
+                                  {parcel.parcel_id || parcel.parcel_number}
+                                </span>
+                                {(parcel.preliminary_plan_no || parcel.surveyPlan) && (
+                                  <span className="font-mono text-[11px] text-violet-700 dark:text-violet-300">
+                                    PP: {parcel.preliminary_plan_no || parcel.surveyPlan}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-0.5 text-[11px] text-violet-700 dark:text-violet-300">
+                                {project ? `${project.project_code} · ${project.project_name}` : parcel.project_code || '—'}
+                              </p>
+                              {owners.length > 0 && (
+                                <p className="mt-0.5 text-[11px] text-violet-800/90 dark:text-violet-200">
+                                  {owners.map((o) => `${o.person_name} (${o.nic_number || '—'})`).join(', ')}
+                                </p>
+                              )}
+                              <p className="mt-0.5 text-[10px] text-violet-600/90 dark:text-violet-400">
+                                {sp.uploadedAt} · {sp.notes || 'Survey Plan'}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onSelectParcel(parcel.id)}
+                              className="rounded-lg border border-violet-300 px-2.5 py-1 text-[11px] font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:text-amber-200"
+                            >
+                              {pickLang(lang, 'බිම් කොටස', 'காணி', 'Parcel')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewItem({ item: sp, subtitle })}
+                              className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-violet-700 to-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-95"
+                            >
+                              <Eye className="h-3 w-3" />
+                              {pickLang(lang, 'පිඹුර බලන්න', 'படத்தைப் பார்', 'View Plan')}
+                            </button>
+                            {sp.webViewLink && (
+                              <a
+                                href={sp.webViewLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-lg border border-violet-300 px-2.5 py-1 text-[11px] font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-amber-300"
+                              >
+                                Drive <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : surveyPlans.length === 0 ? (
               <p className="text-xs text-violet-700 dark:text-violet-300">
-                Plan Ref: {selectedParcel?.surveyPlan} · PP No: {selectedParcel?.preliminary_plan_no}.
+                Plan Ref: {selectedParcel?.surveyPlan || '—'} · PP No: {selectedParcel?.preliminary_plan_no || '—'}
               </p>
             ) : (
               <div className="divide-y divide-violet-100 text-xs dark:divide-violet-800/60">
-                {surveyPlans.map((sp) => (
-                  <div key={sp.id} className="flex items-center justify-between py-2">
-                    <div>
-                      <p className="font-semibold text-violet-950 dark:text-white">{sp.name}</p>
-                      <p className="text-violet-700 dark:text-violet-300">
-                        {sp.uploadedAt} · {sp.notes || 'Survey Plan'}
-                      </p>
+                {surveyPlans.map((sp) => {
+                  const thumbSrc = resolveImageThumbnailSrc(sp);
+                  const subtitle = `${selectedParcel?.parcel_id || selectedParcel?.parcel_number || ''}`;
+                  return (
+                    <div key={sp.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        {thumbSrc && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewItem({ item: sp, subtitle })}
+                            className="shrink-0 overflow-hidden rounded-lg border border-violet-200 bg-white hover:opacity-90 dark:border-violet-700"
+                            title={pickLang(lang, 'පිඹුර විශාල කර බලන්න', 'படத்தைப் பெரிதாக்க', 'Preview Plan Image')}
+                          >
+                            <img
+                              src={thumbSrc}
+                              alt={sp.name}
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).style.display = 'none';
+                              }}
+                              className="h-14 w-20 object-cover"
+                            />
+                          </button>
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-semibold text-violet-950 dark:text-white">{sp.name}</p>
+                          <p className="text-violet-700 dark:text-violet-300">
+                            {sp.uploadedAt} · {sp.notes || 'Survey Plan'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewItem({ item: sp, subtitle })}
+                          className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-violet-700 to-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-95"
+                        >
+                          <Eye className="h-3 w-3" />
+                          {pickLang(lang, 'පිඹුර බලන්න', 'படத்தைப் பார்', 'View Plan')}
+                        </button>
+                        {sp.webViewLink && (
+                          <a href={sp.webViewLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-violet-700 hover:underline dark:text-amber-300">
+                            Drive <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
                     </div>
-                    {sp.webViewLink && (
-                      <a href={sp.webViewLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-violet-700 hover:underline dark:text-amber-300">
-                        View <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
         </div>
       </div>
+
+      {previewItem && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-violet-950/75 p-4 backdrop-blur-sm"
+          onClick={() => setPreviewItem(null)}
+        >
+          <div
+            className="royal-glass flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/70 pb-2.5 dark:border-amber-400/20">
+              <div className="min-w-0">
+                <h4 className="truncate text-sm font-bold text-violet-950 dark:text-white">
+                  {previewItem.item.name}
+                </h4>
+                <p className="text-[11px] text-violet-700 dark:text-violet-300">
+                  {previewItem.subtitle ? `${previewItem.subtitle} · ` : ''}
+                  {previewItem.item.uploadedAt}
+                  {previewItem.item.notes ? ` · ${previewItem.item.notes}` : ''}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {previewItem.item.webViewLink && (
+                  <a
+                    href={previewItem.item.webViewLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:opacity-95"
+                  >
+                    {pickLang(lang, 'Google Drive හි විවෘත කරන්න', 'Google Drive இல் திற', 'Open in Google Drive')}
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewItem(null)}
+                  className="rounded-xl border border-violet-300 p-1.5 text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
+                  aria-label="Close preview"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-1 items-center justify-center overflow-auto rounded-xl border border-violet-200/70 bg-slate-950/5 p-2 dark:border-violet-800 dark:bg-black/40">
+              {isImageMediaItem(previewItem.item) && resolveImageThumbnailSrc(previewItem.item) ? (
+                <img
+                  src={resolveImageThumbnailSrc(previewItem.item)}
+                  alt={previewItem.item.name}
+                  referrerPolicy="no-referrer"
+                  className="max-h-[74vh] w-auto rounded-lg object-contain shadow-md"
+                />
+              ) : resolveDriveEmbedSrc(previewItem.item) ? (
+                <iframe
+                  src={resolveDriveEmbedSrc(previewItem.item)}
+                  title={previewItem.item.name}
+                  className="h-[74vh] w-full rounded-lg border-0 bg-white"
+                  allow="autoplay"
+                />
+              ) : (
+                <div className="p-8 text-center text-xs text-violet-800 dark:text-violet-200">
+                  <FileText className="mx-auto mb-2 h-8 w-8 text-violet-500" />
+                  <p>
+                    {pickLang(
+                      lang,
+                      'මෙම ගොනුවේ පෙරදසුන ලබාගැනීමට Google Drive සම්බන්ධතාව හෝ රූප ගොනුවක් (JPG/PNG) අවශ්‍ය වේ.',
+                      'இந்தக் கோப்பைப் பார்க்க Google Drive இணைப்பு அல்லது படக் கோப்பு (JPG/PNG) தேவை.',
+                      'Preview requires a linked Google Drive file or an image file (JPG/PNG).'
+                    )}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {confirmUploadModal && pendingFile && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-violet-950/60 p-4 backdrop-blur-sm">

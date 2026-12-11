@@ -3746,7 +3746,20 @@ export default function App() {
             {activeTab === 'media' && (
               <DriveMediaAndStorageView
                 lang={lang}
+                projects={visibleProjects}
                 parcels={visibleParcels}
+                persons={
+                  isLandowner
+                    ? dataset.Land_person.filter((per) =>
+                        visibleParcels.some(
+                          (pcl) =>
+                            pcl.id === per.parcel_id ||
+                            pcl.parcel_id === per.parcel_id ||
+                            pcl.parcel_number === per.parcel_id
+                        )
+                      )
+                    : dataset.Land_person
+                }
                 gisMap={dataset.parcel_gis_media}
                 selectedParcelId={selectedParcelId}
                 onSelectParcel={setSelectedParcelId}
