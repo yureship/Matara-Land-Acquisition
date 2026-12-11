@@ -23,9 +23,26 @@ import type { LandParcel, Language, ThemeMode } from '../types/landAcquisition';
 export type AuthUserRole =
   | 'super_admin'
   | 'system_admin'
+  | 'divisional_secretary'
+  | 'assistant_divisional_secretary'
+  | 'land_officer'
+  | 'section_head'
   | 'administrative_officer_2'
   | 'subject_officer'
   | 'landowner';
+
+export const SUPERVISORY_INSPECTION_ROLES: AuthUserRole[] = [
+  'divisional_secretary',
+  'assistant_divisional_secretary',
+  'land_officer',
+  'section_head',
+  'administrative_officer_2',
+];
+
+export function isSupervisoryRole(role?: AuthUserRole | string | null): boolean {
+  if (!role) return false;
+  return (SUPERVISORY_INSPECTION_ROLES as string[]).includes(role);
+}
 
 export interface AuthSessionUser {
   id: string;
@@ -58,12 +75,40 @@ export function roleDisplayLabel(lang: Language, role: AuthUserRole): string {
       return pickLang(lang, 'ප්‍රධාන පරිපාලක (Super Admin)', 'தலைமை நிர்வாகி (Super Admin)', 'Super Admin');
     case 'system_admin':
       return pickLang(lang, 'පද්ධති පරිපාලක (System Admin)', 'முறைமை நிர்வாகி (System Admin)', 'System Admin');
+    case 'divisional_secretary':
+      return pickLang(
+        lang,
+        'ප්‍රාදේශීය ලේකම් (සියලු තොරතුරු නිරීක්ෂණය)',
+        'பிரதேச செயலாளர் (முழுப் பார்வை)',
+        'Divisional Secretary (Full Inspection)'
+      );
+    case 'assistant_divisional_secretary':
+      return pickLang(
+        lang,
+        'සහකාර ප්‍රාදේශීය ලේකම් (සියලු තොරතුරු නිරීක්ෂණය)',
+        'உதவிப் பிரதேச செயலாளர் (முழுப் பார்வை)',
+        'Assistant Divisional Secretary (Full Inspection)'
+      );
+    case 'land_officer':
+      return pickLang(
+        lang,
+        'ඉඩම් නිලධාරී (ජනපද නිලධාරී)',
+        'காணி அலுவலர் (குடியேற்ற அலுவலர்)',
+        'Land Officer (Colonization Officer)'
+      );
+    case 'section_head':
+      return pickLang(
+        lang,
+        'අංශ ප්‍රධානී (සියලු තොරතුරු නිරීක්ෂණය)',
+        'பிரிவுத் தலைவர் (முழுப் பார்வை)',
+        'Section Head (Full Inspection)'
+      );
     case 'administrative_officer_2':
       return pickLang(
         lang,
-        'පරිපාලන නිලධාරි II (සියලු තොරතුරු බැලීම)',
-        'நிர்வாக அலுவலர் II (பார்வை மட்டும்)',
-        'Administrative Officer 2 (Read-Only All)'
+        'අධීක්ෂණ නිලධාරී (සියලු තොරතුරු නිරීක්ෂණය)',
+        'மேற்பார்வை அலுவலர் (முழுப் பார்வை)',
+        'Supervisory Officer (Full Inspection)'
       );
     case 'subject_officer':
       return pickLang(
@@ -485,9 +530,9 @@ function LoginFormPanel({
               <span>
                 {pickLang(
                   lang,
-                  'පිවිසීමකින් තොරව පොදු පෙරදසුන බලන්න (Read-Only)',
-                  'உள்நுழையாமல் முன்னோட்டத்தைக் காண்க (பார்வை மட்டும்)',
-                  'Browse Read-Only Preview Without Signing In'
+                  'පිවිසීමකින් තොරව මහජන තොරතුරු බලන්න (ව්‍යාපෘති, බිම් කොටස්, ගැසට් හා දැන්වීම්)',
+                  'உள்நுழையாமல் பொதுத் தகவல்களைக் காண்க (திட்டம், காணி, வர்த்தமானி)',
+                  'View Public Acquisition Status Without Signing In'
                 )}
               </span>
               <ArrowRight className="h-3.5 w-3.5" />
@@ -746,14 +791,19 @@ export function LoginPortalPage({
             <div className="rounded-2xl border border-amber-300/70 bg-gradient-to-br from-amber-500/15 to-yellow-500/10 p-4 dark:border-amber-400/30 dark:from-amber-600/20 dark:to-yellow-900/25">
               <Eye className="h-5 w-5 text-amber-700 dark:text-amber-300" />
               <p className="mt-2.5 text-xs font-bold text-violet-950 dark:text-white">
-                {pickLang(lang, 'පරිපාලන නිලධාරි II (AO 2)', 'நிர்வாக அலுவலர் II (AO 2)', 'Administrative Officer 2')}
+                {pickLang(
+                  lang,
+                  'ප්‍රාදේශීය ලේකම් · සහකාර ප්‍රා.ලේ. · ඉඩම් නිලධාරී (ජනපද නිලධාරී) · අංශ ප්‍රධානී',
+                  'பிரதேச செயலாளர் · உதவிப் பி.செ · காணி அலுவலர் · பிரிவுத் தலைவர்',
+                  'DS · Asst. DS · Land Officer (Colonization) · Section Head'
+                )}
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-violet-800/85 dark:text-violet-200">
                 {pickLang(
                   lang,
-                  'සියලු ව්‍යාපෘති, ගෙවීම් සහ ප්‍රගතිය සම්පූර්ණයෙන් නිරීක්ෂණය කිරීම.',
-                  'அனைத்துத் திட்டங்கள் மற்றும் கொடுப்பனவுகளைப் பார்வையிடல்.',
-                  'Complete read-only oversight across every project, ledger, and map.'
+                  'සියලු ව්‍යාපෘති, බිම් කොටස්, වන්දි, පොලී, ගෙවීම් සහ ප්‍රගතිය සම්පූර්ණයෙන් නිරීක්ෂණය කිරීම.',
+                  'அனைத்துத் திட்டங்கள், காணிகள் மற்றும் கொடுப்பனவுகளை முழுமையாகப் பார்வையிடல்.',
+                  'Complete read-only oversight across every project, parcel, compensation, interest, and report.'
                 )}
               </p>
             </div>
@@ -852,9 +902,9 @@ export function AuthModal({
             <p className="mt-1 text-xs text-violet-700 dark:text-violet-300">
               {pickLang(
                 lang,
-                'Super Admin, System Admin, AO 2, Subject Officer, හෝ Landowner',
-                'Super Admin, System Admin, AO 2, Subject Officer, அல்லது உரிமையாளர்',
-                'Super Admin, System Admin, AO 2, Subject Officer, or Landowner'
+                'ප්‍රාදේශීය ලේකම්, සහකාර ප්‍රාදේශීය ලේකම්, ඉඩම් නිලධාරී (ජනපද නිලධාරී), අංශ ප්‍රධානී, විෂය නිලධාරි හෝ ඉඩම් හිමියා',
+                'பிரதேச செயலாளர், உதவிப் பிரதேச செயலாளர், காணி அலுவலர், பிரிவுத் தலைவர், விடய அலுவலர்',
+                'Divisional Secretary, Asst. DS, Land Officer, Section Head, Subject Officer, or Landowner'
               )}
             </p>
           </div>
@@ -914,9 +964,12 @@ export function UserManagementView({
   const isRoleManager = Boolean(
     currentUser && (currentUser.role === 'super_admin' || currentUser.role === 'system_admin')
   );
+  const canInspectDirectory = Boolean(
+    currentUser && (isRoleManager || isSupervisoryRole(currentUser.role))
+  );
 
   const fetchAll = async () => {
-    if (!token || !isRoleManager) return;
+    if (!token || !canInspectDirectory) return;
     setLoading(true);
     setError(null);
     try {
@@ -963,7 +1016,7 @@ export function UserManagementView({
     void fetchAll();
   }, [token, currentUser?.id]);
 
-  if (!currentUser || (currentUser.role !== 'super_admin' && currentUser.role !== 'system_admin')) {
+  if (!currentUser || !canInspectDirectory) {
     return (
       <div className="royal-glass rounded-2xl p-8 text-center">
         <ShieldCheck className="mx-auto mb-3 h-10 w-10 text-violet-600 dark:text-amber-400" />
@@ -978,9 +1031,9 @@ export function UserManagementView({
         <p className="mx-auto mt-2 max-w-lg text-sm text-violet-800/80 dark:text-violet-200">
           {pickLang(
             lang,
-            'Administrative Officer 2, Subject Officers, ඉඩම් හිමියන් (NIC + Password) සහ System Admin ගිණුම් සෑදීමට System Admin හෝ Super Admin ලෙස පිවිසෙන්න.',
-            'Administrative Officer 2, Subject Officer, காணி உரிமையாளர் மற்றும் System Admin கணக்குகளை உருவாக்க System Admin ஆக உள்நுழையவும்.',
-            'Sign in as System Admin or Super Admin to create Administrative Officer 2, Subject Officer, Landowner, or additional System Admin accounts.'
+            'ප්‍රාදේශීය ලේකම්, සහකාර ප්‍රාදේශීය ලේකම්, ඉඩම් නිලධාරී (ජනපද නිලධාරී), අංශ ප්‍රධානී, විෂය නිලධාරී සහ ඉඩම් හිමියන්ගේ ගිණුම් කළමනාකරණය කිරීමට System Admin හෝ Super Admin ලෙස පිවිසෙන්න.',
+            'பிரதேச செயலாளர், உதவிப் பிரதேச செயலாளர், காணி அலுவலர், பிரிவுத் தலைவர் மற்றும் விடய அலுவலர் கணக்குகளை உருவாக்க System Admin ஆக உள்நுழையவும்.',
+            'Sign in as System Admin or Super Admin to create Divisional Secretary, Asst. DS, Land Officer, Section Head, Subject Officer, or Landowner accounts.'
           )}
         </p>
         <button
@@ -1141,14 +1194,20 @@ export function UserManagementView({
     currentUser.role === 'super_admin'
       ? [
           { value: 'subject_officer', label: roleDisplayLabel(lang, 'subject_officer') },
-          { value: 'administrative_officer_2', label: roleDisplayLabel(lang, 'administrative_officer_2') },
+          { value: 'divisional_secretary', label: roleDisplayLabel(lang, 'divisional_secretary') },
+          { value: 'assistant_divisional_secretary', label: roleDisplayLabel(lang, 'assistant_divisional_secretary') },
+          { value: 'land_officer', label: roleDisplayLabel(lang, 'land_officer') },
+          { value: 'section_head', label: roleDisplayLabel(lang, 'section_head') },
           { value: 'system_admin', label: roleDisplayLabel(lang, 'system_admin') },
           { value: 'landowner', label: roleDisplayLabel(lang, 'landowner') },
           { value: 'super_admin', label: roleDisplayLabel(lang, 'super_admin') },
         ]
       : [
           { value: 'subject_officer', label: roleDisplayLabel(lang, 'subject_officer') },
-          { value: 'administrative_officer_2', label: roleDisplayLabel(lang, 'administrative_officer_2') },
+          { value: 'divisional_secretary', label: roleDisplayLabel(lang, 'divisional_secretary') },
+          { value: 'assistant_divisional_secretary', label: roleDisplayLabel(lang, 'assistant_divisional_secretary') },
+          { value: 'land_officer', label: roleDisplayLabel(lang, 'land_officer') },
+          { value: 'section_head', label: roleDisplayLabel(lang, 'section_head') },
           { value: 'landowner', label: roleDisplayLabel(lang, 'landowner') },
           { value: 'system_admin', label: roleDisplayLabel(lang, 'system_admin') },
         ];
@@ -1156,7 +1215,8 @@ export function UserManagementView({
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Create User Form */}
+        {/* Create User Form (Admin Only) */}
+        {isRoleManager && (
         <div className="royal-glass rounded-2xl p-5 lg:col-span-5">
           <div className="mb-4 flex items-center gap-2 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
             <UserPlus className="h-4 w-4 text-violet-700 dark:text-amber-400" />
@@ -1304,9 +1364,10 @@ export function UserManagementView({
             </button>
           </form>
         </div>
+        )}
 
         {/* User Directory + Landowner Approval Queue */}
-        <div className="space-y-6 lg:col-span-7">
+        <div className={`space-y-6 ${isRoleManager ? 'lg:col-span-7' : 'lg:col-span-12'}`}>
           <div className="royal-glass rounded-2xl p-5">
             <div className="mb-3 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
               <div className="flex items-center gap-2">
@@ -1328,19 +1389,19 @@ export function UserManagementView({
                     <th className="py-2 pr-3 font-semibold">{pickLang(lang, 'NIC / Username', 'NIC / பயனர்', 'NIC / Username')}</th>
                     <th className="py-2 pr-3 font-semibold">{pickLang(lang, 'භූමිකාව', 'பங்கு', 'Role')}</th>
                     <th className="py-2 pr-3 font-semibold">{pickLang(lang, 'තත්ත්වය', 'நிலை', 'Status')}</th>
-                    <th className="py-2 text-right font-semibold">{pickLang(lang, 'ක්‍රියාව', 'செயல்', 'Action')}</th>
+                    {isRoleManager && <th className="py-2 text-right font-semibold">{pickLang(lang, 'ක්‍රියාව', 'செயல்', 'Action')}</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
                   {loading ? (
                     <tr>
-                      <td colSpan={5} className="py-6 text-center text-violet-500">
+                      <td colSpan={isRoleManager ? 5 : 4} className="py-6 text-center text-violet-500">
                         {pickLang(lang, 'පූරණය වෙමින්...', 'ஏற்றுகிறது...', 'Loading directory...')}
                       </td>
                     </tr>
                   ) : users.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-6 text-center text-violet-500">
+                      <td colSpan={isRoleManager ? 5 : 4} className="py-6 text-center text-violet-500">
                         {pickLang(lang, 'තවම ගිණුම් සාදා නැත.', 'இன்னும் கணக்குகள் இல்லை.', 'No accounts created yet.')}
                       </td>
                     </tr>
@@ -1357,17 +1418,19 @@ export function UserManagementView({
                               : pickLang(lang, 'අක්‍රියයි', 'நிறுத்தப்பட்டது', 'Disabled')}
                           </span>
                         </td>
-                        <td className="py-2.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleActive(u)}
-                            className="text-xs font-semibold text-violet-700 hover:underline dark:text-amber-300"
-                          >
-                            {u.is_active
-                              ? pickLang(lang, 'අක්‍රිය කරන්න', 'முடக்கு', 'Disable')
-                              : pickLang(lang, 'සක්‍රිය කරන්න', 'செயற்படுத்து', 'Enable')}
-                          </button>
-                        </td>
+                        {isRoleManager && (
+                          <td className="py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleActive(u)}
+                              className="text-xs font-semibold text-violet-700 hover:underline dark:text-amber-300"
+                            >
+                              {u.is_active
+                                ? pickLang(lang, 'අක්‍රිය කරන්න', 'முடக்கு', 'Disable')
+                                : pickLang(lang, 'සක්‍රිය කරන්න', 'செயற்படுத்து', 'Enable')}
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     ))
                   )}
@@ -1413,7 +1476,7 @@ export function UserManagementView({
                         Parcel: {r.parcel_number} · Phone: {r.contact_number || 'N/A'} · Status: {r.status}
                       </p>
                     </div>
-                    {r.status === 'pending' && (
+                    {isRoleManager && r.status === 'pending' && (
                       <div className="flex items-center gap-2">
                         <button
                           type="button"

@@ -36,6 +36,7 @@ import {
   AuthModal,
   LoginPortalPage,
   UserManagementView,
+  isSupervisoryRole,
   roleDisplayLabel,
   type AuthSessionUser,
 } from './components/AuthAndUsersView';
@@ -51,6 +52,7 @@ import { DriveMediaAndStorageView } from './components/DriveMediaAndStorageView'
 import { QuarterlyReportAndAlertsView } from './components/QuarterlyReportAndAlertsView';
 import { AppsScriptDeploymentView } from './components/AppsScriptDeploymentView';
 import { PaymentVerificationView } from './components/PaymentVerificationView';
+import { PublicPortalView } from './components/PublicPortalView';
 import { createMataraSeedDataset } from './data/mataraSeedData';
 import { pickLang, stageLabel, stageResponsible, t } from './i18n/labels';
 import {
@@ -282,11 +284,18 @@ export default function App() {
     }
   }, [gasUrlInput]);
 
+  const [initialParcelFilter] = useState<string>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('parcel') || '';
+  });
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('parcel')) {
       setPreviewMode(true);
-      setActiveTab('map');
+    }
+    if (isValidAppsScriptUrl(gasUrlInput)) {
+      void handleSyncFromAppsScript(true, gasUrlInput);
     }
   }, []);
 
@@ -732,7 +741,7 @@ export default function App() {
   const officerOptions = useMemo(() => {
     const names = new Set<string>();
     for (const u of dataset.Users) {
-      if (u.full_name?.trim() && (u.role === 'subject_officer' || u.role === 'administrative_officer_2')) {
+      if (u.full_name?.trim() && (u.role === 'subject_officer' || isSupervisoryRole(u.role))) {
         names.add(u.full_name.trim());
       }
     }
@@ -1771,6 +1780,74 @@ export default function App() {
     setDossierSearch(searchQuery.trim());
   };
 
+  const gazettePreviewModal = gazettePreviewTarget ? (
+    <div
+      className="no-print fixed inset-0 z-50 flex items-center justify-center bg-violet-950/75 p-4 backdrop-blur-sm"
+      onClick={() => setGazettePreviewTarget(null)}
+    >
+      <div
+        className="royal-glass flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-3 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+          <div>
+            <h4 className="text-sm font-bold text-violet-950 dark:text-white">
+              {gazettePreviewTarget.project.project_code} · {gazettePreviewTarget.file.name}
+            </h4>
+            <p className="text-[11px] text-violet-600 dark:text-violet-300">
+              {gazettePreviewTarget.project.gazette_number || gazettePreviewTarget.project.project_name}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {gazettePreviewTarget.file.url && (
+              <a
+                href={gazettePreviewTarget.file.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Google Drive
+              </a>
+            )}
+            {(gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url) && (
+              <a
+                href={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
+                download={gazettePreviewTarget.file.name}
+                className="inline-flex items-center gap-1 rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-900 dark:border-violet-700 dark:text-amber-200"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {pickLang(lang, 'බාගන්න', 'பதிவிறக்கு', 'Download')}
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setGazettePreviewTarget(null)}
+              className="rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 dark:border-violet-700 dark:text-violet-200"
+            >
+              {t(lang, 'close')}
+            </button>
+          </div>
+        </div>
+        <div className="flex-1 overflow-auto rounded-xl bg-slate-100 p-2 dark:bg-violet-950">
+          {(gazettePreviewTarget.file.mimeType || '').startsWith('image/') ? (
+            <img
+              src={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
+              alt={gazettePreviewTarget.file.name}
+              className="mx-auto max-h-[70vh] rounded-lg object-contain"
+            />
+          ) : (
+            <iframe
+              title={gazettePreviewTarget.file.name}
+              src={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
+              className="h-[70vh] w-full rounded-lg border-0 bg-white"
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   // Show eye-catching Login Page first when unauthenticated and not in guest preview
   if (!currentUser && !previewMode) {
     return (
@@ -1780,10 +1857,43 @@ export default function App() {
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         onAuthenticated={handleAuthenticatedUser}
-        onEnterPreview={() => setPreviewMode(true)}
+        onEnterPreview={() => {
+          setPreviewMode(true);
+          if (isValidAppsScriptUrl(gasUrlInput)) {
+            void handleSyncFromAppsScript(true, gasUrlInput);
+          }
+        }}
         gasUrlInput={gasUrlInput}
         onGasUrlInputChange={setGasUrlInput}
       />
+    );
+  }
+
+  // Public read-only status portal (strictly non-sensitive project/parcel/claimant/gazette/status data)
+  if (!currentUser && previewMode) {
+    return (
+      <>
+        <PublicPortalView
+          lang={lang}
+          onChangeLang={setLang}
+          theme={theme}
+          onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+          dataset={dataset}
+          initialParcelFilter={initialParcelFilter}
+          onOpenSignIn={() => setAuthModalOpen(true)}
+          onBackToLogin={() => setPreviewMode(false)}
+          onPreviewGazette={(file, project) => setGazettePreviewTarget({ file, project })}
+        />
+        <AuthModal
+          isOpen={authModalOpen}
+          onClose={() => setAuthModalOpen(false)}
+          lang={lang}
+          onAuthenticated={handleAuthenticatedUser}
+          gasUrlInput={gasUrlInput}
+          onGasUrlInputChange={setGasUrlInput}
+        />
+        {gazettePreviewModal}
+      </>
     );
   }
 
@@ -1975,9 +2085,11 @@ export default function App() {
 
           {/* Role Permission & Operational Alerts Banner */}
           <div className="no-print space-y-2 px-4 pt-4 sm:px-6">
-            {currentUser?.role === 'administrative_officer_2' && (
+            {currentUser && isSupervisoryRole(currentUser.role) && (
               <div className="royal-glass-gold flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5 text-xs text-violet-950 dark:text-amber-100">
-                <span className="font-semibold">{t(lang, 'viewOnlyAo2')}</span>
+                <span className="font-semibold">
+                  {roleDisplayLabel(lang, currentUser.role)} — {t(lang, 'viewOnlyAo2')}
+                </span>
                 <span className="font-mono text-[11px] opacity-80">NIC: {currentUser.nic_number || currentUser.username}</span>
               </div>
             )}
@@ -2228,31 +2340,41 @@ export default function App() {
 
                   {!isLandowner && (
                     <div className="royal-glass rounded-2xl p-5 lg:col-span-5">
-                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <UserCheck className="h-4 w-4 text-violet-700 dark:text-amber-400" />
-                            <h3 className="text-sm font-bold text-violet-950 dark:text-white">
+                      <div className="mb-3 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <UserCheck className="h-4 w-4 text-violet-700 dark:text-amber-400" />
+                              <h3 className="text-sm font-bold text-violet-950 dark:text-white">
+                                {pickLang(
+                                  lang,
+                                  'විෂය නිලධාරියාගේ නම අනුව කාර්යසාධනය (Audit Log)',
+                                  'விடய அலுவலர் செயல்திறன் (Audit Log)',
+                                  'Subject Officer Performance (Audit Log)'
+                                )}
+                              </h3>
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-violet-700/85 dark:text-violet-300">
                               {pickLang(
                                 lang,
-                                'විෂය නිලධාරියාගේ නම අනුව කාර්යසාධනය (Audit Log)',
-                                'விடய அலுவலர் செயல்திறன் (Audit Log)',
-                                'Subject Officer Performance (Audit Log)'
+                                'ප්‍රාදේශීය ලේකම්, සහකාර ප්‍රා.ලේ., ඉඩම් නිලධාරී, අංශ ප්‍රධානී, පද්ධති පරිපාලක සහ විෂය නිලධාරීන් සඳහා විවෘතයි',
+                                'அனைத்து மேற்பார்வை மற்றும் விடய அலுவலர்களுக்கு திறந்தது',
+                                'Open to DS, Asst. DS, Land Officer, Section Head, Admin & Subject Officers'
                               )}
-                            </h3>
+                            </p>
                           </div>
-                          <p className="mt-0.5 text-[11px] text-violet-700/85 dark:text-violet-300">
-                            {pickLang(
-                              lang,
-                              'සියලුම පද්ධති පරිපාලක, පරිපාලන නිලධාරී සහ විෂය නිලධාරීන් සඳහා විවෘතයි',
-                              'அனைத்து அதிகாரிகளுக்கும் செயல்திறன் விவரம்',
-                              'Visible across System Admin, Admin Officers & all Subject Officers'
-                            )}
-                          </p>
+                          <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums dark:text-amber-300">
+                            {metrics.officerPerformance.length} {pickLang(lang, 'නිලධාරීන්', 'அலுவலர்கள்', 'Officers')}
+                          </span>
                         </div>
-                        <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums dark:text-amber-300">
-                          {metrics.officerPerformance.length} {pickLang(lang, 'නිලධාරීන්', 'அலுவலர்கள்', 'Officers')}
-                        </span>
+
+                        <div className="mt-2.5 flex items-center justify-between rounded-xl border border-violet-200/80 bg-violet-100/70 px-3.5 py-2 text-xs font-bold text-violet-950 dark:border-amber-400/25 dark:bg-violet-950/70 dark:text-amber-200">
+                          <span>{pickLang(lang, 'මුළු පද්ධති සාරාංශය', 'மொத்த சுருக்கம்', 'System Totals')}</span>
+                          <span className="font-mono tabular-nums">
+                            {visibleProjects.length} {pickLang(lang, 'ව්‍යාපෘති', 'திட்டங்கள்', 'Projects')} ·{' '}
+                            {visibleParcels.length} {pickLang(lang, 'බිම් කොටස්', 'காணிகள்', 'Parcels')}
+                          </span>
+                        </div>
                       </div>
 
                       <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
@@ -2273,9 +2395,6 @@ export default function App() {
                                   {item.todayActionsCount > 0
                                     ? ` · ${item.todayActionsCount} ${pickLang(lang, 'අද දින', 'இன்று', 'today')}`
                                     : ''}
-                                  {' · '}
-                                  {item.auditProjectsCount || item.projectsCount} {pickLang(lang, 'ව්‍යාපෘති', 'திட்டம்', 'projects')} ·{' '}
-                                  {item.auditParcelsCount || item.parcelsCount} {pickLang(lang, 'බිම් කොටස්', 'காணிகள்', 'parcels')}
                                 </p>
                                 {item.topModules && (
                                   <p className="mt-0.5 truncate font-mono text-[10px] text-amber-800 dark:text-amber-300">
@@ -3350,8 +3469,8 @@ export default function App() {
 
                           <div className="mt-10 grid grid-cols-3 gap-6 text-center text-[11px] text-slate-700">
                             <div className="border-t border-slate-400 pt-1.5">සකස් කළේ (විෂය නිලධාරී)</div>
-                            <div className="border-t border-slate-400 pt-1.5">පරීක්ෂා කළේ (පරිපාලන නිලධාරී)</div>
-                            <div className="border-t border-slate-400 pt-1.5">ප්‍රාදේශීය ලේකම් (මාතර)</div>
+                            <div className="border-t border-slate-400 pt-1.5">පරීක්ෂා කළේ (අංශ ප්‍රධානී / ඉඩම් නිලධාරී)</div>
+                            <div className="border-t border-slate-400 pt-1.5">ප්‍රාදේශීය ලේකම් / සහකාර ප්‍රා.ලේ. (මාතර)</div>
                           </div>
                         </>
                       );
@@ -3534,73 +3653,7 @@ export default function App() {
         </div>
       )}
 
-      {gazettePreviewTarget && (
-        <div
-          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-violet-950/75 p-4 backdrop-blur-sm"
-          onClick={() => setGazettePreviewTarget(null)}
-        >
-          <div
-            className="royal-glass flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-3 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
-              <div>
-                <h4 className="text-sm font-bold text-violet-950 dark:text-white">
-                  {gazettePreviewTarget.project.project_code} · {gazettePreviewTarget.file.name}
-                </h4>
-                <p className="text-[11px] text-violet-600 dark:text-violet-300">
-                  {gazettePreviewTarget.project.gazette_number || gazettePreviewTarget.project.project_name}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {gazettePreviewTarget.file.url && (
-                  <a
-                    href={gazettePreviewTarget.file.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    Google Drive
-                  </a>
-                )}
-                {(gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url) && (
-                  <a
-                    href={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
-                    download={gazettePreviewTarget.file.name}
-                    className="inline-flex items-center gap-1 rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-900 dark:border-violet-700 dark:text-amber-200"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    {pickLang(lang, 'බාගන්න', 'பதிவிறக்கு', 'Download')}
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setGazettePreviewTarget(null)}
-                  className="rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 dark:border-violet-700 dark:text-violet-200"
-                >
-                  {t(lang, 'close')}
-                </button>
-              </div>
-            </div>
-            <div className="flex-1 overflow-auto rounded-xl bg-slate-100 p-2 dark:bg-violet-950">
-              {(gazettePreviewTarget.file.mimeType || '').startsWith('image/') ? (
-                <img
-                  src={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
-                  alt={gazettePreviewTarget.file.name}
-                  className="mx-auto max-h-[70vh] rounded-lg object-contain"
-                />
-              ) : (
-                <iframe
-                  title={gazettePreviewTarget.file.name}
-                  src={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
-                  className="h-[70vh] w-full rounded-lg border-0 bg-white"
-                />
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {gazettePreviewModal}
 
       <OfficialNoticePrintModal
         parcel={noticePrintTarget?.parcel || null}

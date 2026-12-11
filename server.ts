@@ -14,6 +14,10 @@ const STORE_PATH = path.resolve(DATA_DIR, 'auth_store.json');
 export type UserRole =
   | 'super_admin'
   | 'system_admin'
+  | 'divisional_secretary'
+  | 'assistant_divisional_secretary'
+  | 'land_officer'
+  | 'section_head'
   | 'administrative_officer_2'
   | 'subject_officer'
   | 'landowner';
@@ -366,16 +370,29 @@ async function createServer() {
     res.json({ user: req.sessionUser });
   });
 
-  // List users: CRITICAL RULE — System Admin CANNOT see Super Admin accounts
-  app.get('/api/users', requireAuth, requireRole(['super_admin', 'system_admin']), (req: AuthedRequest, res) => {
-    const store = readStore();
-    const callerRole = req.sessionUser!.role;
-    const visibleUsers =
-      callerRole === 'super_admin'
-        ? store.users
-        : store.users.filter((u) => u.role !== 'super_admin');
-    res.json({ users: visibleUsers.map(sanitizeUser) });
-  });
+  // List users: CRITICAL RULE — System Admin and supervisory inspectors CANNOT see Super Admin accounts
+  app.get(
+    '/api/users',
+    requireAuth,
+    requireRole([
+      'super_admin',
+      'system_admin',
+      'divisional_secretary',
+      'assistant_divisional_secretary',
+      'land_officer',
+      'section_head',
+      'administrative_officer_2',
+    ]),
+    (req: AuthedRequest, res) => {
+      const store = readStore();
+      const callerRole = req.sessionUser!.role;
+      const visibleUsers =
+        callerRole === 'super_admin'
+          ? store.users
+          : store.users.filter((u) => u.role !== 'super_admin');
+      res.json({ users: visibleUsers.map(sanitizeUser) });
+    }
+  );
 
   // Create user:
   // - super_admin can create super_admin, system_admin, subject_officer, landowner
@@ -404,8 +421,27 @@ async function createServer() {
 
     const allowedRolesForCaller: UserRole[] =
       caller.role === 'super_admin'
-        ? ['super_admin', 'system_admin', 'administrative_officer_2', 'subject_officer', 'landowner']
-        : ['system_admin', 'administrative_officer_2', 'subject_officer', 'landowner'];
+        ? [
+            'super_admin',
+            'system_admin',
+            'divisional_secretary',
+            'assistant_divisional_secretary',
+            'land_officer',
+            'section_head',
+            'administrative_officer_2',
+            'subject_officer',
+            'landowner',
+          ]
+        : [
+            'system_admin',
+            'divisional_secretary',
+            'assistant_divisional_secretary',
+            'land_officer',
+            'section_head',
+            'administrative_officer_2',
+            'subject_officer',
+            'landowner',
+          ];
 
     if (!role || !allowedRolesForCaller.includes(role)) {
       res.status(403).json({ error: 'Not permitted to create this role.' });
@@ -419,8 +455,17 @@ async function createServer() {
       return;
     }
 
-    if ((role === 'administrative_officer_2' || role === 'subject_officer' || role === 'landowner') && !cleanNic) {
-      res.status(400).json({ error: 'NIC number is required for Administrative Officer 2, Subject Officers, and Landowners.' });
+    const rolesRequiringNic: UserRole[] = [
+      'divisional_secretary',
+      'assistant_divisional_secretary',
+      'land_officer',
+      'section_head',
+      'administrative_officer_2',
+      'subject_officer',
+      'landowner',
+    ];
+    if (rolesRequiringNic.includes(role) && !cleanNic) {
+      res.status(400).json({ error: 'NIC number is required for Officers and Landowners.' });
       return;
     }
 
@@ -527,7 +572,16 @@ async function createServer() {
   app.get(
     '/api/access-requests',
     requireAuth,
-    requireRole(['super_admin', 'system_admin', 'administrative_officer_2', 'subject_officer']),
+    requireRole([
+      'super_admin',
+      'system_admin',
+      'divisional_secretary',
+      'assistant_divisional_secretary',
+      'land_officer',
+      'section_head',
+      'administrative_officer_2',
+      'subject_officer',
+    ]),
     (_req, res) => {
       const store = readStore();
       res.json({ requests: store.access_requests });
