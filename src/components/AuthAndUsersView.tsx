@@ -2,14 +2,12 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Building2,
-  ChevronDown,
   Eye,
   EyeOff,
   KeyRound,
   Landmark,
   Lock,
   Moon,
-  Settings2,
   ShieldCheck,
   Sun,
   UserCheck,
@@ -163,7 +161,6 @@ function LoginFormPanel({
 
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [showAdminServer, setShowAdminServer] = useState(false);
 
   useEffect(() => {
     setError(null);
@@ -264,13 +261,12 @@ function LoginFormPanel({
         return;
       }
 
-      setShowAdminServer(true);
       throw new Error(
         pickLang(
           lang,
-          'සේවාදායක සම්බන්ධතාව තවම සකසා නැත. පහත "පරිපාලක සේවාදායක සැකසුම" තුළ Apps Script URL එක් වරක් ඇතුළත් කරන්න.',
-          'சேவையக URL இன்னும் அமைக்கப்படவில்லை. கீழே உள்ள நிர்வாக அமைப்பில் Apps Script URL ஐ உள்ளிடவும்.',
-          'Server URL is not configured yet. Expand "Admin Server Connection" below once to link your Apps Script Web App URL.'
+          'සේවාදායක සම්බන්ධතාව තවම සකසා නැත. කරුණාකර Super Admin අමතන්න.',
+          'சேவையக இணைப்பு இன்னும் அமைக்கப்படவில்லை. Super Admin ஐத் தொடர்பு கொள்ளவும்.',
+          'Server connection is not configured yet. Please contact your Super Admin.'
         )
       );
     } catch (err) {
@@ -537,52 +533,6 @@ function LoginFormPanel({
               </span>
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
-          )}
-
-          {onGasUrlInputChange && (
-            <div className="border-t border-violet-200/60 pt-2.5 dark:border-amber-400/15">
-              <button
-                type="button"
-                onClick={() => setShowAdminServer((v) => !v)}
-                className="flex w-full items-center justify-between text-[11px] font-medium text-violet-700 hover:text-violet-950 dark:text-violet-300 dark:hover:text-amber-200"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Settings2 className="h-3.5 w-3.5" />
-                  {pickLang(
-                    lang,
-                    'පරිපාලක සේවාදායක සැකසුම (Admin Server Setup)',
-                    'நிர்வாக சேவையக அமைப்பு',
-                    'Admin Server Connection'
-                  )}
-                </span>
-                <span className="inline-flex items-center gap-1 font-mono text-[10px]">
-                  {isValidAppsScriptUrl(gasUrlInput || '')
-                    ? pickLang(lang, 'සම්බන්ධිතයි', 'இணைக்கப்பட்டது', 'Linked')
-                    : pickLang(lang, 'සකසන්න', 'அமை', 'Configure')}
-                  <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showAdminServer ? 'rotate-180' : ''}`} />
-                </span>
-              </button>
-
-              {showAdminServer && (
-                <div className="mt-2.5 space-y-1.5 rounded-xl border border-violet-200/80 bg-white/70 p-3 dark:border-violet-800 dark:bg-violet-950/60">
-                  <label className="block text-[11px] font-semibold text-violet-800 dark:text-amber-300">
-                    {pickLang(
-                      lang,
-                      'Google Apps Script Web App URL (එක් වරක් සැකසූ විට බ්‍රවුසරයේ සුරැකේ)',
-                      'Google Apps Script Web App URL (ஒருமுறை மட்டும் அமைக்கவும்)',
-                      'Apps Script Web App URL (saved once in browser)'
-                    )}
-                  </label>
-                  <input
-                    type="url"
-                    value={gasUrlInput || ''}
-                    onChange={(e) => onGasUrlInputChange(e.target.value)}
-                    placeholder="https://script.google.com/macros/s/.../exec"
-                    className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                  />
-                </div>
-              )}
-            </div>
           )}
         </form>
       ) : (
