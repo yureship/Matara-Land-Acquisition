@@ -193,11 +193,21 @@ export function ParcelMapAndKmlView({
           : pickLang(lang, 'තාවකාලික ස්ථානය (KML/GPS නොමැත)', 'தற்காலிக இடம் (KML/GPS இல்லை)', 'Placeholder (No KML/GPS)');
       const sourceColor = meta.kmlSourceName ? '#047857' : '#b45309';
 
+      const boundariesLine = [
+        parcel.boundary_north ? `${pickLang(lang, 'උ', 'வ', 'N')}: ${parcel.boundary_north}` : '',
+        parcel.boundary_east ? `${pickLang(lang, 'නැ', 'கி', 'E')}: ${parcel.boundary_east}` : '',
+        parcel.boundary_south ? `${pickLang(lang, 'ද', 'தெ', 'S')}: ${parcel.boundary_south}` : '',
+        parcel.boundary_west ? `${pickLang(lang, 'බ', 'மே', 'W')}: ${parcel.boundary_west}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
       const popupHtml = `
         <div style="min-width:190px;font-family:Plus Jakarta Sans,Noto Sans Sinhala,sans-serif;font-size:12px;line-height:1.45;color:#1e1b4b;">
           <div style="font-weight:700;font-family:IBM Plex Mono,monospace;color:#4c1d95;">${escapeHtml(parcelTitle)}</div>
           <div style="color:#475569;margin-top:2px;">${escapeHtml(parcel.GnDivision || '—')} · ${escapeHtml(areaLabel)}</div>
           <div style="margin-top:4px;font-weight:600;color:${color};">${escapeHtml(stageLabel(lang, stageDef))}</div>
+          ${boundariesLine ? `<div style="margin-top:3px;font-size:10px;color:#334155;">${escapeHtml(boundariesLine)}</div>` : ''}
           <div style="margin-top:3px;font-size:10px;font-weight:600;color:${sourceColor};">${escapeHtml(sourceLabel)}</div>
         </div>
       `;
@@ -475,6 +485,23 @@ export function ParcelMapAndKmlView({
                 </span>
                 <span className="font-bold text-violet-950 dark:text-amber-200">{stageLabel(lang, selectedStage)}</span>
               </div>
+
+              {(selectedParcel.boundary_north ||
+                selectedParcel.boundary_east ||
+                selectedParcel.boundary_south ||
+                selectedParcel.boundary_west) && (
+                <div className="rounded-xl border border-violet-200/70 bg-white/70 p-2.5 text-[11px] dark:border-violet-700/70 dark:bg-violet-950/50">
+                  <span className="mb-1 block font-bold text-violet-900 dark:text-amber-200">
+                    {pickLang(lang, 'හතර මායිම්', 'நான்கு எல்லைகள்', 'Four Boundaries')}
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5 text-violet-800 dark:text-violet-200">
+                    <p><span className="opacity-70">{pickLang(lang, 'උතුර:', 'வடக்கு:', 'N:')}</span> {selectedParcel.boundary_north || '—'}</p>
+                    <p><span className="opacity-70">{pickLang(lang, 'නැගෙනහිර:', 'கிழக்கு:', 'E:')}</span> {selectedParcel.boundary_east || '—'}</p>
+                    <p><span className="opacity-70">{pickLang(lang, 'දකුණ:', 'தெற்கு:', 'S:')}</span> {selectedParcel.boundary_south || '—'}</p>
+                    <p><span className="opacity-70">{pickLang(lang, 'බටහිර:', 'மேற்கு:', 'W:')}</span> {selectedParcel.boundary_west || '—'}</p>
+                  </div>
+                </div>
+              )}
 
               <div
                 className={`rounded-xl border px-2.5 py-2 text-[11px] font-semibold ${

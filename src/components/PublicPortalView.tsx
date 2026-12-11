@@ -522,6 +522,15 @@ export function PublicPortalView({
                                     </span>
                                   )}
                                 </div>
+                                {(pcl.boundary_north || pcl.boundary_east || pcl.boundary_south || pcl.boundary_west) && (
+                                  <p className="mt-1 text-[11px] text-violet-700/90 dark:text-violet-300/90">
+                                    <span className="font-semibold">{pickLang(lang, 'හතර මායිම්:', 'நான்கு எல்லைகள்:', 'Boundaries:')}</span>{' '}
+                                    {pcl.boundary_north ? `උ: ${pcl.boundary_north}` : ''}
+                                    {pcl.boundary_east ? ` · නැ: ${pcl.boundary_east}` : ''}
+                                    {pcl.boundary_south ? ` · ද: ${pcl.boundary_south}` : ''}
+                                    {pcl.boundary_west ? ` · බ: ${pcl.boundary_west}` : ''}
+                                  </p>
+                                )}
                               </div>
 
                               <button
@@ -718,6 +727,23 @@ export function PublicPortalView({
                   <p className="font-mono font-semibold">{noticeTarget.parcel.land_extent || '—'}</p>
                 </div>
               </div>
+
+              {(noticeTarget.parcel.boundary_north ||
+                noticeTarget.parcel.boundary_east ||
+                noticeTarget.parcel.boundary_south ||
+                noticeTarget.parcel.boundary_west) && (
+                <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <p className="mb-1 text-[11px] font-semibold text-slate-700">
+                    {pickLang(lang, 'හතර මායිම් (Four Boundaries)', 'நான்கு எல்லைகள்', 'Four Boundaries')}
+                  </p>
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-800">
+                    <p><span className="font-semibold">උතුර:</span> {noticeTarget.parcel.boundary_north || '—'}</p>
+                    <p><span className="font-semibold">නැගෙනහිර:</span> {noticeTarget.parcel.boundary_east || '—'}</p>
+                    <p><span className="font-semibold">දකුණ:</span> {noticeTarget.parcel.boundary_south || '—'}</p>
+                    <p><span className="font-semibold">බටහිර:</span> {noticeTarget.parcel.boundary_west || '—'}</p>
+                  </div>
+                </div>
+              )}
 
               <div className="mt-4 border-t border-slate-200 pt-3">
                 {(() => {

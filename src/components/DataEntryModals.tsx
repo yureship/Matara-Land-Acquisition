@@ -802,6 +802,10 @@ function ParcelForm({
           provisions_received_date: initial.provisions_received_date || '',
           ds_deposited_date: initial.ds_deposited_date || '',
           receipt_number: initial.receipt_number || '',
+          boundary_north: initial.boundary_north || '',
+          boundary_east: initial.boundary_east || '',
+          boundary_south: initial.boundary_south || '',
+          boundary_west: initial.boundary_west || '',
         }
       : {
           id: initialAutoParcelId,
@@ -825,6 +829,10 @@ function ParcelForm({
           provisions_received_date: '',
           ds_deposited_date: '',
           receipt_number: '',
+          boundary_north: '',
+          boundary_east: '',
+          boundary_south: '',
+          boundary_west: '',
           sub_status: BI13_SUB_STATUSES[0].subStatusSi,
           podu_status: BI13_SUB_STATUSES[0].poduStatus,
           allowed_days: BI13_SUB_STATUSES[0].allowedDays,
@@ -1054,6 +1062,50 @@ function ParcelForm({
             'Paste Google Maps coordinates (e.g. 5.95124, 80.54218) to automatically pin the exact location on the Leaflet map.'
           )}
         </p>
+      </div>
+
+      <div className="rounded-xl border border-violet-200/80 bg-violet-50/60 p-3 dark:border-violet-700/60 dark:bg-violet-950/40">
+        <p className="mb-2 text-[11px] font-bold text-violet-950 dark:text-amber-200">
+          {pickLang(lang, 'හතර මායිම් (Four Boundaries)', 'நான்கு எல்லைகள் (Four Boundaries)', 'Four Boundaries (N / E / S / W)')}
+        </p>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div>
+            <label className={labelCls}>{pickLang(lang, 'උතුර (North)', 'வடக்கு (North)', 'North Boundary')}</label>
+            <input
+              value={form.boundary_north || ''}
+              onChange={(e) => setForm({ ...form, boundary_north: e.target.value })}
+              placeholder={pickLang(lang, 'උදා: ප්‍රධාන මාර්ගය / කැබලි අංක ...', 'எ.கா: வீதி / துண்டு ...', 'e.g. Main Road / Lot ...')}
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>{pickLang(lang, 'නැගෙනහිර (East)', 'கிழக்கு (East)', 'East Boundary')}</label>
+            <input
+              value={form.boundary_east || ''}
+              onChange={(e) => setForm({ ...form, boundary_east: e.target.value })}
+              placeholder={pickLang(lang, 'උදා: කැබලි අංක ... / ඉඩම', 'எ.கா: துண்டு ...', 'e.g. Lot ... / Adjoining land')}
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>{pickLang(lang, 'දකුණ (South)', 'தெற்கு (South)', 'South Boundary')}</label>
+            <input
+              value={form.boundary_south || ''}
+              onChange={(e) => setForm({ ...form, boundary_south: e.target.value })}
+              placeholder={pickLang(lang, 'උදා: ඇළ මාර්ගය / කැබලි අංක ...', 'எ.கா: கால்வாய் / துண்டு ...', 'e.g. Canal / Lot ...')}
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>{pickLang(lang, 'බටහිර (West)', 'மேற்கு (West)', 'West Boundary')}</label>
+            <input
+              value={form.boundary_west || ''}
+              onChange={(e) => setForm({ ...form, boundary_west: e.target.value })}
+              placeholder={pickLang(lang, 'උදා: කැබලි අංක ... / ඉඩම', 'எ.கா: துண்டு ...', 'e.g. Lot ... / Adjoining land')}
+              className={inputCls}
+            />
+          </div>
+        </div>
       </div>
 
       <div>
@@ -2540,6 +2592,20 @@ export function OfficialNoticePrintModal({
               <p className="font-mono font-semibold">{parcel.preliminary_plan_no || parcel.surveyPlan || '—'} · {parcel.land_extent}</p>
             </div>
           </div>
+
+          {(parcel.boundary_north || parcel.boundary_east || parcel.boundary_south || parcel.boundary_west) && (
+            <div className="mt-4 border-t border-slate-200 pt-3">
+              <p className="mb-1.5 font-semibold text-slate-700">
+                {pickLang(lang, 'හතර මායිම් (Four Boundaries)', 'நான்கு எல்லைகள்', 'Four Boundaries')}
+              </p>
+              <div className="grid grid-cols-2 gap-2 text-slate-800">
+                <p><span className="font-semibold text-slate-600">{pickLang(lang, 'උතුර:', 'வடக்கு:', 'North:')}</span> {parcel.boundary_north || '—'}</p>
+                <p><span className="font-semibold text-slate-600">{pickLang(lang, 'නැගෙනහිර:', 'கிழக்கு:', 'East:')}</span> {parcel.boundary_east || '—'}</p>
+                <p><span className="font-semibold text-slate-600">{pickLang(lang, 'දකුණ:', 'தெற்கு:', 'South:')}</span> {parcel.boundary_south || '—'}</p>
+                <p><span className="font-semibold text-slate-600">{pickLang(lang, 'බටහිර:', 'மேற்கு:', 'West:')}</span> {parcel.boundary_west || '—'}</p>
+              </div>
+            </div>
+          )}
 
           <div className="mt-4 border-t border-slate-200 pt-3">
             <p className="mb-1.5 font-semibold text-slate-700">

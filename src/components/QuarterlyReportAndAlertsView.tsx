@@ -524,15 +524,22 @@ export function QuarterlyReportAndAlertsView({
 
       <h2>2. අදාළ ව්‍යාපෘති සහ බිම් කොටස් (Projects & Parcels)</h2>
       <table>
-        <tr><th>ව්‍යාපෘති කේතය / නම</th><th>බිම් කොටස (Lot)</th><th>GN වසම</th><th>ප්‍රමාණය</th><th>ප්‍රතිපාදන / තැන්පත් / රිසිට්</th></tr>
+        <tr><th>ව්‍යාපෘති කේතය / නම</th><th>බිම් කොටස (Lot)</th><th>GN වසම</th><th>ප්‍රමාණය</th><th>හතර මායිම්</th><th>ප්‍රතිපාදන / තැන්පත් / රිසිට්</th></tr>
         ${d.parcels
           .map((pcl) => {
             const pr = d.projects.find((x) => x.id === pcl.project_id || x.project_code === pcl.project_code);
+            const bounds = [
+              pcl.boundary_north ? `උ: ${pcl.boundary_north}` : '',
+              pcl.boundary_east ? `නැ: ${pcl.boundary_east}` : '',
+              pcl.boundary_south ? `ද: ${pcl.boundary_south}` : '',
+              pcl.boundary_west ? `බ: ${pcl.boundary_west}` : '',
+            ].filter(Boolean).join('<br/>') || '—';
             return `<tr>
               <td>${escapeHtml(pr?.project_code || pcl.project_code)}<br/>${escapeHtml(pr?.project_name || '')}</td>
               <td>${escapeHtml(pcl.parcel_id || pcl.parcel_number)} (${escapeHtml(pcl.lotNo)})</td>
               <td>${escapeHtml(pcl.GnDivision)}</td>
               <td>${escapeHtml(pcl.land_extent)}</td>
+              <td>${bounds}</td>
               <td>ප්‍රතිපාදන: ${escapeHtml(pcl.provisions_received_date || '—')}<br/>තැන්පත්: ${escapeHtml(pcl.ds_deposited_date || '—')}<br/>රිසිට්: ${escapeHtml(pcl.receipt_number || '—')}</td>
             </tr>`;
           })
@@ -729,19 +736,30 @@ export function QuarterlyReportAndAlertsView({
     if (activeReportId === 'r2_parcels') {
       const rows = parcelsFiltered
         .filter((pcl) => inDateRange(pcl.status_date || pcl.created_at))
-        .map((pcl) => [
-          pcl.parcel_id || pcl.parcel_number,
-          pcl.project_code || '—',
-          pcl.lotNo,
-          pcl.GnDivision,
-          pcl.land_extent,
-          pcl.preliminary_plan_no || '—',
-          pcl.provisions_received_date || '—',
-          pcl.ds_deposited_date || '—',
-          pcl.receipt_number || '—',
-          pcl.sub_status || pcl.current_status,
-          pcl.status_date || '—',
-        ]);
+        .map((pcl) => {
+          const bounds = [
+            pcl.boundary_north ? `උ: ${pcl.boundary_north}` : '',
+            pcl.boundary_east ? `නැ: ${pcl.boundary_east}` : '',
+            pcl.boundary_south ? `ද: ${pcl.boundary_south}` : '',
+            pcl.boundary_west ? `බ: ${pcl.boundary_west}` : '',
+          ]
+            .filter(Boolean)
+            .join(' | ') || '—';
+          return [
+            pcl.parcel_id || pcl.parcel_number,
+            pcl.project_code || '—',
+            pcl.lotNo,
+            pcl.GnDivision,
+            pcl.land_extent,
+            pcl.preliminary_plan_no || '—',
+            bounds,
+            pcl.provisions_received_date || '—',
+            pcl.ds_deposited_date || '—',
+            pcl.receipt_number || '—',
+            pcl.sub_status || pcl.current_status,
+            pcl.status_date || '—',
+          ];
+        });
       return {
         title,
         sheetName: 'R2_Parcels',
@@ -752,6 +770,7 @@ export function QuarterlyReportAndAlertsView({
           'GN වසම',
           'ප්‍රමාණය',
           'මූලික පිඹුර',
+          'හතර මායිම් (උ/නැ/ද/බ)',
           'ප්‍රතිපාදන ලැබුණු දිනය',
           'ප්‍රා.ලේ. තැන්පත් දිනය',
           'රිසිට් අංකය',
@@ -1671,6 +1690,7 @@ export function QuarterlyReportAndAlertsView({
                           <th className="px-2 py-1.5 font-semibold">Parcel / Lot</th>
                           <th className="px-2 py-1.5 font-semibold">GN</th>
                           <th className="px-2 py-1.5 font-semibold">Extent</th>
+                          <th className="px-2 py-1.5 font-semibold">Four Boundaries</th>
                           <th className="px-2 py-1.5 font-semibold">Provisions / DS Deposit / Receipt</th>
                         </tr>
                       </thead>
@@ -1679,6 +1699,14 @@ export function QuarterlyReportAndAlertsView({
                           const pr = activePersonDossier.projects.find(
                             (x) => x.id === pcl.project_id || x.project_code === pcl.project_code
                           );
+                          const boundsText = [
+                            pcl.boundary_north ? `උ: ${pcl.boundary_north}` : '',
+                            pcl.boundary_east ? `නැ: ${pcl.boundary_east}` : '',
+                            pcl.boundary_south ? `ද: ${pcl.boundary_south}` : '',
+                            pcl.boundary_west ? `බ: ${pcl.boundary_west}` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || '—';
                           return (
                             <tr key={pcl.id}>
                               <td className="px-2 py-1.5">
@@ -1687,6 +1715,7 @@ export function QuarterlyReportAndAlertsView({
                               <td className="px-2 py-1.5 font-mono">{pcl.parcel_id || pcl.parcel_number} ({pcl.lotNo})</td>
                               <td className="px-2 py-1.5">{pcl.GnDivision}</td>
                               <td className="px-2 py-1.5 font-mono">{pcl.land_extent}</td>
+                              <td className="px-2 py-1.5 text-[11px]">{boundsText}</td>
                               <td className="px-2 py-1.5 font-mono text-[11px]">
                                 Prov: {pcl.provisions_received_date || '—'} · DS: {pcl.ds_deposited_date || '—'} · Rcpt: {pcl.receipt_number || '—'}
                               </td>

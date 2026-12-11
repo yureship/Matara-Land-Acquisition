@@ -457,6 +457,14 @@ function mapNormalizedDataset(
           getStr(r, ['ds_deposited_date']) || prevParcel?.ds_deposited_date || '',
         receipt_number:
           getStr(r, ['receipt_number']) || prevParcel?.receipt_number || '',
+        boundary_north:
+          getStr(r, ['boundary_north', 'north_boundary', 'north', 'උතුර']) || prevParcel?.boundary_north || '',
+        boundary_east:
+          getStr(r, ['boundary_east', 'east_boundary', 'east', 'නැගෙනහිර']) || prevParcel?.boundary_east || '',
+        boundary_south:
+          getStr(r, ['boundary_south', 'south_boundary', 'south', 'දකුණ']) || prevParcel?.boundary_south || '',
+        boundary_west:
+          getStr(r, ['boundary_west', 'west_boundary', 'west', 'බටහිර']) || prevParcel?.boundary_west || '',
         sub_status: rawSubStatus || (rawStatus !== normalizedStage ? rawStatus : subDef?.subStatusSi || ''),
         podu_status:
           explicitPodu ||
@@ -791,6 +799,13 @@ function mapNormalizedDataset(
     const existing = next.parcel_gis_media[pcl.id];
     const gpsCoords = parseLatLngFromLocation(pcl.location);
 
+    if (existing?.boundaries) {
+      if (!pcl.boundary_north && existing.boundaries.north) pcl.boundary_north = existing.boundaries.north;
+      if (!pcl.boundary_east && existing.boundaries.east) pcl.boundary_east = existing.boundaries.east;
+      if (!pcl.boundary_south && existing.boundaries.south) pcl.boundary_south = existing.boundaries.south;
+      if (!pcl.boundary_west && existing.boundaries.west) pcl.boundary_west = existing.boundaries.west;
+    }
+
     if (gpsCoords && (!existing?.kmlSourceName || existing.kmlSourceName === 'GPS (location)')) {
       next.parcel_gis_media[pcl.id] = {
         parcel_id: pcl.id,
@@ -798,6 +813,7 @@ function mapNormalizedDataset(
         polygon: buildPolygonFromCentroid(gpsCoords),
         areaSqMeters: existing?.areaSqMeters,
         kmlSourceName: 'GPS (location)',
+        boundaries: existing?.boundaries,
         media: existing?.media || [],
       };
     } else if (!existing) {
@@ -1183,6 +1199,10 @@ export function serializeParcelForSheet(pcl: LandParcel, project?: LandProject):
     provisions_received_date: pcl.provisions_received_date || '',
     ds_deposited_date: pcl.ds_deposited_date || '',
     receipt_number: pcl.receipt_number || '',
+    boundary_north: pcl.boundary_north || '',
+    boundary_east: pcl.boundary_east || '',
+    boundary_south: pcl.boundary_south || '',
+    boundary_west: pcl.boundary_west || '',
     sub_status: pcl.sub_status || '',
     podu_status: pcl.podu_status || '',
     allowed_days: pcl.allowed_days || 14,
@@ -1341,12 +1361,22 @@ export function serializeParcelGisForSheet(
     previewDataUrl: m.previewDataUrl && m.previewDataUrl.length > 500 ? '' : m.previewDataUrl,
   }));
 
+  const boundaries = meta.boundaries || (parcel && (parcel.boundary_north || parcel.boundary_east || parcel.boundary_south || parcel.boundary_west)
+    ? {
+        north: parcel.boundary_north || '',
+        east: parcel.boundary_east || '',
+        south: parcel.boundary_south || '',
+        west: parcel.boundary_west || '',
+      }
+    : undefined);
+
   const compactMeta: ParcelGisMeta = {
     parcel_id: canonicalId,
     centroid: roundedCentroid,
     polygon: compactPolygon,
     areaSqMeters: meta.areaSqMeters,
     kmlSourceName: meta.kmlSourceName,
+    ...(boundaries ? { boundaries } : {}),
     media: compactMedia,
   };
 

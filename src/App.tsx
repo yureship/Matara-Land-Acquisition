@@ -1035,20 +1035,36 @@ export default function App() {
           }
         : null;
 
+    let syncedGisMeta: ParcelGisMeta | null = null;
+    const boundaryPayload =
+      enrichedParcel.boundary_north ||
+      enrichedParcel.boundary_east ||
+      enrichedParcel.boundary_south ||
+      enrichedParcel.boundary_west
+        ? {
+            north: enrichedParcel.boundary_north || '',
+            east: enrichedParcel.boundary_east || '',
+            south: enrichedParcel.boundary_south || '',
+            west: enrichedParcel.boundary_west || '',
+          }
+        : undefined;
+
     setDataset((prev) => {
       const nextGis = { ...prev.parcel_gis_media };
       const existingMeta = nextGis[enrichedParcel.id];
       const gpsCoords = parseLatLngFromLocation(enrichedParcel.location);
       if (gpsCoords && (!existingMeta?.kmlSourceName || existingMeta.kmlSourceName === 'GPS (location)')) {
-        nextGis[enrichedParcel.id] = {
+        syncedGisMeta = {
           ...(existingMeta || { parcel_id: enrichedParcel.id, media: [] }),
           parcel_id: enrichedParcel.id,
           centroid: gpsCoords,
           polygon: buildPolygonFromCentroid(gpsCoords),
           kmlSourceName: 'GPS (location)',
+          ...(boundaryPayload ? { boundaries: boundaryPayload } : {}),
         };
+        nextGis[enrichedParcel.id] = syncedGisMeta;
       } else if (!existingMeta) {
-        nextGis[enrichedParcel.id] = {
+        syncedGisMeta = {
           parcel_id: enrichedParcel.id,
           centroid: { lat: 5.9485, lng: 80.5353 },
           polygon: [
@@ -1057,8 +1073,16 @@ export default function App() {
             { lat: 5.9489, lng: 80.5357 },
             { lat: 5.9489, lng: 80.5349 },
           ],
+          ...(boundaryPayload ? { boundaries: boundaryPayload } : {}),
           media: [],
         };
+        nextGis[enrichedParcel.id] = syncedGisMeta;
+      } else if (boundaryPayload) {
+        syncedGisMeta = {
+          ...existingMeta,
+          boundaries: boundaryPayload,
+        };
+        nextGis[enrichedParcel.id] = syncedGisMeta;
       }
       const gnSet = new Set(prev.custom_gn_divisions || []);
       if (enrichedParcel.GnDivision?.trim()) gnSet.add(enrichedParcel.GnDivision.trim());
@@ -1103,6 +1127,16 @@ export default function App() {
         matchFields: [{ key: 'parcel_id', value: enrichedParcel.parcel_id || enrichedParcel.id }],
       }
     );
+    if (boundaryPayload && syncedGisMeta && gasUrlInput.trim()) {
+      const canonicalParcelId = enrichedParcel.parcel_id || enrichedParcel.id;
+      void mutateRecordViaAppsScript(
+        gasUrlInput,
+        'updateRecord',
+        'parcel_gis_media',
+        serializeParcelGisForSheet(syncedGisMeta, enrichedParcel),
+        canonicalParcelId
+      );
+    }
     if (createdAlert && gasUrlInput.trim()) {
       void mutateRecordViaAppsScript(
         gasUrlInput,
@@ -3122,6 +3156,15 @@ export default function App() {
                                         {pcl.provisions_received_date ? ` · ප්‍රතිපාදන: ${pcl.provisions_received_date}` : ''}
                                         {pcl.ds_deposited_date ? ` · තැන්පත්: ${pcl.ds_deposited_date}` : ''}
                                       </p>
+                                      {(pcl.boundary_north || pcl.boundary_east || pcl.boundary_south || pcl.boundary_west) && (
+                                        <p className="mt-1 text-[11px] text-violet-800/90 dark:text-violet-200/90">
+                                          <span className="font-semibold">හතර මායිම්:</span>{' '}
+                                          {pcl.boundary_north ? `උ: ${pcl.boundary_north}` : ''}
+                                          {pcl.boundary_east ? ` · නැ: ${pcl.boundary_east}` : ''}
+                                          {pcl.boundary_south ? ` · ද: ${pcl.boundary_south}` : ''}
+                                          {pcl.boundary_west ? ` · බ: ${pcl.boundary_west}` : ''}
+                                        </p>
+                                      )}
                                       {pcl.sub_status && (
                                         <p className="mt-1 text-[11px] font-semibold text-violet-950 dark:text-amber-100">
                                           බි-13: {pcl.sub_status}

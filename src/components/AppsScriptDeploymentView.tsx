@@ -22,7 +22,7 @@ const CONFIG = {
 
 const SCHEMA_HEADERS = {
   'land-projects': ['project_code','project_name','project_type','location','start_date','status','created_at','project_description','divisional_secretariat','gn_division','gazette_number','remarks','requesting_institution','ministry_reference_number','applicant_institution_ref','acquisition_ref'],
-  land_parcel: ['parcel_id','parcel_number','project_code','lotNo','block','surveyPlan','village','Gn Division','land_extent','location','acquisition_reference','current_status','status_date','created_at','gazette_reference_no','preliminary_plan_no','podu_status','allowed_days','period_label'],
+  land_parcel: ['parcel_id','parcel_number','project_code','lotNo','block','surveyPlan','village','Gn Division','land_extent','location','acquisition_reference','current_status','status_date','created_at','gazette_reference_no','preliminary_plan_no','boundary_north','boundary_east','boundary_south','boundary_west','podu_status','allowed_days','period_label'],
   land_person: ['project_code','project_name','parcel_id','personal_id','person_name','nic_number','address','contact_number','current_status','status_date','created_at','ownership_type','ownership_share'],
   land_compensation: ['project_code','project_name','parcel_id','personal_id','person_id','compensation_amount','current_status','status_date','voucher_number','payment_date','notes','created_at','valuation_date','land_value','building_value','crop_value','other_approved'],
   'land-interest': ['project_code','project_name','parcel_id','personal_id','person_id','compensation_amount','current_status','status_date','voucher_number','payment_date','notes','created_at','valuation_date','land_value','building_value','crop_value','other_approved'],

@@ -374,6 +374,10 @@ export interface LandParcel {
   provisions_received_date?: string;
   ds_deposited_date?: string;
   receipt_number?: string;
+  boundary_north?: string;
+  boundary_east?: string;
+  boundary_south?: string;
+  boundary_west?: string;
   sub_status?: string;
   podu_status?: string;
   allowed_days?: number;
@@ -619,6 +623,12 @@ export interface ParcelGisMeta {
   polygon: LatLngPoint[];
   kmlSourceName?: string;
   areaSqMeters?: number;
+  boundaries?: {
+    north?: string;
+    east?: string;
+    south?: string;
+    west?: string;
+  };
   media: DriveMediaItem[];
 }
 
