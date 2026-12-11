@@ -8,12 +8,14 @@ import {
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
+  buildPolygonFromCentroid,
   deriveParcelWorkflowAlerts,
   extractTotalExtentFromRemarks,
   extractWhtFromNotes,
   mergeTotalExtentIntoRemarks,
   mergeWhtIntoNotes,
   normalizeStageFromSheetStatus,
+  parseLatLngFromLocation,
   resolveParcelPoduStatus,
   resolveSubStatusDef,
   type AuditLogEntry,
@@ -762,12 +764,21 @@ function mapNormalizedDataset(
   const gisRows = getTabRows(byTabNormalized, ['parcel_gis_media']);
   if (gisRows.length) {
     for (const row of gisRows) {
-      const pid = getStr(row, ['parcel_id']);
+      const pid = getStr(row, ['parcel_id', 'id']);
       if (!pid) continue;
       try {
         const parsed = JSON.parse(getStr(row, ['json_payload'], '{}')) as ParcelGisMeta;
-        if (parsed.parcel_id) {
-          next.parcel_gis_media[pid] = parsed;
+        const matchedParcel =
+          parcelLookup.get(pid.trim().toLowerCase()) ||
+          parcelLookup.get(pid.trim().replace(/\s+/g, '').toLowerCase());
+        const targetKey = matchedParcel?.id || parsed.parcel_id || pid;
+        if (parsed && (parsed.centroid || parsed.polygon?.length || parsed.media?.length)) {
+          next.parcel_gis_media[targetKey] = {
+            ...parsed,
+            parcel_id: targetKey,
+            media: Array.isArray(parsed.media) ? parsed.media : [],
+            polygon: Array.isArray(parsed.polygon) ? parsed.polygon : [],
+          };
         }
       } catch {
         // Ignore malformed optional extension row
@@ -775,9 +786,21 @@ function mapNormalizedDataset(
     }
   }
 
-  // Ensure GIS placeholders exist for loaded parcels so map & photo views never lose entries
+  // Ensure GIS coordinates resolve from real KML, GPS `location` column, or fallback Matara grid
   next.land_parcel.forEach((pcl, idx) => {
-    if (!next.parcel_gis_media[pcl.id]) {
+    const existing = next.parcel_gis_media[pcl.id];
+    const gpsCoords = parseLatLngFromLocation(pcl.location);
+
+    if (gpsCoords && (!existing?.kmlSourceName || existing.kmlSourceName === 'GPS (location)')) {
+      next.parcel_gis_media[pcl.id] = {
+        parcel_id: pcl.id,
+        centroid: gpsCoords,
+        polygon: buildPolygonFromCentroid(gpsCoords),
+        areaSqMeters: existing?.areaSqMeters,
+        kmlSourceName: 'GPS (location)',
+        media: existing?.media || [],
+      };
+    } else if (!existing) {
       const offset = (idx % 8) * 0.0007;
       next.parcel_gis_media[pcl.id] = {
         parcel_id: pcl.id,
@@ -904,11 +927,54 @@ export async function mutateRecordInGoogleSheet(
   const targetSheet = sheets.find((s) =>
     normalizedTargets.includes(normalizeTabKey(s.properties?.title || ''))
   );
-  if (!targetSheet?.properties?.title) {
-    throw new Error(`Tab "${tabCandidates[0]}" was not found in the Google Sheet.`);
+  let tabName = targetSheet?.properties?.title || '';
+  let sheetId = targetSheet?.properties?.sheetId ?? 0;
+
+  if (!tabName) {
+    if (
+      normalizedTargets.includes('parcel_gis_media') &&
+      (action === 'appendRecord' || action === 'updateRecord')
+    ) {
+      const addRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            requests: [{ addSheet: { properties: { title: 'parcel_gis_media' } } }],
+          }),
+        }
+      );
+      if (!addRes.ok) {
+        throw new Error(`Failed creating "parcel_gis_media" tab (${addRes.status}): ${await addRes.text()}`);
+      }
+      const addJson = (await addRes.json()) as {
+        replies?: Array<{ addSheet?: { properties?: { sheetId?: number; title?: string } } }>;
+      };
+      tabName = addJson.replies?.[0]?.addSheet?.properties?.title || 'parcel_gis_media';
+      sheetId = addJson.replies?.[0]?.addSheet?.properties?.sheetId ?? 0;
+
+      const headerRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tabName}'!A1:D1`)}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ values: [['id', 'parcel_id', 'json_payload', 'updated_at']] }),
+        }
+      );
+      if (!headerRes.ok) {
+        throw new Error(`Failed writing headers for "${tabName}" (${headerRes.status})`);
+      }
+    } else {
+      throw new Error(`Tab "${tabCandidates[0]}" was not found in the Google Sheet.`);
+    }
   }
-  const tabName = targetSheet.properties.title;
-  const sheetId = targetSheet.properties.sheetId ?? 0;
 
   const valRes = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tabName}'!A1:Z5000`)}`,
@@ -1250,6 +1316,45 @@ export function serializePaymentVerificationForSheet(v: PaymentVerificationRecor
     verification_note: v.verification_note,
     verified_by: v.verified_by,
     verified_at: v.verified_at,
+  };
+}
+
+export function serializeParcelGisForSheet(
+  meta: ParcelGisMeta,
+  parcel?: LandParcel
+): Record<string, unknown> {
+  const canonicalId = parcel?.parcel_id || parcel?.id || meta.parcel_id;
+  const roundedCentroid = {
+    lat: Number(meta.centroid.lat.toFixed(6)),
+    lng: Number(meta.centroid.lng.toFixed(6)),
+  };
+  const rawPoly = meta.polygon || [];
+  const step = rawPoly.length > 350 ? Math.ceil(rawPoly.length / 350) : 1;
+  const compactPolygon = rawPoly
+    .filter((_, idx) => idx % step === 0)
+    .map((pt) => ({
+      lat: Number(pt.lat.toFixed(6)),
+      lng: Number(pt.lng.toFixed(6)),
+    }));
+  const compactMedia = (meta.media || []).map((m) => ({
+    ...m,
+    previewDataUrl: m.previewDataUrl && m.previewDataUrl.length > 500 ? '' : m.previewDataUrl,
+  }));
+
+  const compactMeta: ParcelGisMeta = {
+    parcel_id: canonicalId,
+    centroid: roundedCentroid,
+    polygon: compactPolygon,
+    areaSqMeters: meta.areaSqMeters,
+    kmlSourceName: meta.kmlSourceName,
+    media: compactMedia,
+  };
+
+  return {
+    id: canonicalId,
+    parcel_id: canonicalId,
+    json_payload: JSON.stringify(compactMeta),
+    updated_at: new Date().toISOString(),
   };
 }
 

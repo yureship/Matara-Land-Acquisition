@@ -68,6 +68,7 @@ import {
   serializeCompensationForSheet,
   serializeInterestForSheet,
   serializeParcelForSheet,
+  serializeParcelGisForSheet,
   serializePaymentVerificationForSheet,
   serializePersonForSheet,
   serializeProjectForSheet,
@@ -85,6 +86,7 @@ import {
   INTEREST_STATUS_OPTIONS,
   OWNERSHIP_TYPE_OPTIONS,
   PERSON_STATUS_OPTIONS,
+  buildPolygonFromCentroid,
   computeSlaDueDate,
   deriveParcelWorkflowAlerts,
   formatOptionByLang,
@@ -92,6 +94,7 @@ import {
   isRecordSettledStatus,
   parseExtentToHectares,
   parseFlexibleDateMs,
+  parseLatLngFromLocation,
   resolveParcelPoduStatus,
   resolveSubStatusDef,
   type AcquisitionStageCode,
@@ -107,6 +110,7 @@ import {
   type LandProject,
   type Language,
   type LatLngPoint,
+  type ParcelGisMeta,
   type PaymentVerificationRecord,
   type ProjectGazetteFile,
   type ProjectStatus,
@@ -1033,7 +1037,17 @@ export default function App() {
 
     setDataset((prev) => {
       const nextGis = { ...prev.parcel_gis_media };
-      if (!nextGis[enrichedParcel.id]) {
+      const existingMeta = nextGis[enrichedParcel.id];
+      const gpsCoords = parseLatLngFromLocation(enrichedParcel.location);
+      if (gpsCoords && (!existingMeta?.kmlSourceName || existingMeta.kmlSourceName === 'GPS (location)')) {
+        nextGis[enrichedParcel.id] = {
+          ...(existingMeta || { parcel_id: enrichedParcel.id, media: [] }),
+          parcel_id: enrichedParcel.id,
+          centroid: gpsCoords,
+          polygon: buildPolygonFromCentroid(gpsCoords),
+          kmlSourceName: 'GPS (location)',
+        };
+      } else if (!existingMeta) {
         nextGis[enrichedParcel.id] = {
           parcel_id: enrichedParcel.id,
           centroid: { lat: 5.9485, lng: 80.5353 },
@@ -1648,42 +1662,122 @@ export default function App() {
     kmlSourceName: string
   ) => {
     if (!canMutateData) return;
+    const parcel = dataset.land_parcel.find((p) => p.id === parcelId);
+    const roundedCentroid: LatLngPoint = {
+      lat: Number(centroid.lat.toFixed(6)),
+      lng: Number(centroid.lng.toFixed(6)),
+    };
+    const roundedPolygon: LatLngPoint[] = polygon.map((pt) => ({
+      lat: Number(pt.lat.toFixed(6)),
+      lng: Number(pt.lng.toFixed(6)),
+    }));
+    const existing = dataset.parcel_gis_media[parcelId] || { parcel_id: parcelId, media: [] };
+    const nextMeta: ParcelGisMeta = {
+      ...existing,
+      parcel_id: parcelId,
+      polygon: roundedPolygon,
+      centroid: roundedCentroid,
+      areaSqMeters,
+      kmlSourceName,
+    };
+
+    const existingLoc = (parcel?.location || '').trim();
+    const shouldSyncLocation =
+      Boolean(parcel) &&
+      (!existingLoc ||
+        existingLoc.toLowerCase() === 'matara' ||
+        Boolean(parseLatLngFromLocation(existingLoc)));
+    const nextLocationStr = `${roundedCentroid.lat}, ${roundedCentroid.lng}`;
+    const updatedParcel =
+      parcel && shouldSyncLocation ? { ...parcel, location: nextLocationStr } : parcel;
+
     setDataset((prev) => ({
       ...prev,
+      land_parcel:
+        updatedParcel && shouldSyncLocation
+          ? prev.land_parcel.map((p) => (p.id === parcelId ? updatedParcel : p))
+          : prev.land_parcel,
       parcel_gis_media: {
         ...prev.parcel_gis_media,
-        [parcelId]: {
-          ...(prev.parcel_gis_media[parcelId] || { parcel_id: parcelId, media: [] }),
-          parcel_id: parcelId,
-          polygon,
-          centroid,
-          areaSqMeters,
-          kmlSourceName,
-        },
+        [parcelId]: nextMeta,
       },
+      audit_log: [
+        makeAuditEntry(
+          'UPDATE_KML',
+          'parcel_gis_media',
+          parcel?.parcel_id || parcelId,
+          `${kmlSourceName} (${nextLocationStr})`,
+          {
+            project_code: parcel?.project_code || '',
+            parcel_id: parcel?.parcel_id || parcelId,
+            previous_value: existing.kmlSourceName || existingLoc || '',
+          }
+        ),
+        ...prev.audit_log,
+      ],
     }));
+
+    const canonicalParcelId = parcel?.parcel_id || parcelId;
+    const gisPayload = serializeParcelGisForSheet(nextMeta, parcel);
+    syncSheetAndGas(
+      'updateRecord',
+      'parcel_gis_media',
+      ['parcel_gis_media'],
+      gisPayload,
+      `KML / GIS (${parcel?.parcel_number || canonicalParcelId})`,
+      canonicalParcelId,
+      {
+        matchFields: [{ key: 'parcel_id', value: canonicalParcelId }],
+      }
+    );
+    if (updatedParcel && shouldSyncLocation && gasUrlInput.trim()) {
+      const parentProj = dataset.Land_projects.find((pr) => pr.id === updatedParcel.project_id);
+      void mutateRecordViaAppsScript(
+        gasUrlInput,
+        'updateRecord',
+        'land_parcel',
+        serializeParcelForSheet(updatedParcel, parentProj),
+        canonicalParcelId,
+        updatedParcel.sheet_row
+      );
+    }
   };
 
   const handleAddMedia = (parcelId: string, item: DriveMediaItem) => {
     if (!canMutateData) return;
-    setDataset((prev) => {
-      const existing = prev.parcel_gis_media[parcelId] || {
-        parcel_id: parcelId,
-        centroid: { lat: 5.9485, lng: 80.5353 },
-        polygon: [],
-        media: [],
-      };
-      return {
-        ...prev,
-        parcel_gis_media: {
-          ...prev.parcel_gis_media,
-          [parcelId]: {
-            ...existing,
-            media: [item, ...existing.media],
-          },
-        },
-      };
-    });
+    const parcel = dataset.land_parcel.find((p) => p.id === parcelId);
+    const gpsFallback = parseLatLngFromLocation(parcel?.location) || { lat: 5.9485, lng: 80.5353 };
+    const existing = dataset.parcel_gis_media[parcelId] || {
+      parcel_id: parcelId,
+      centroid: gpsFallback,
+      polygon: [],
+      media: [],
+    };
+    const nextMeta: ParcelGisMeta = {
+      ...existing,
+      media: [item, ...existing.media],
+    };
+
+    setDataset((prev) => ({
+      ...prev,
+      parcel_gis_media: {
+        ...prev.parcel_gis_media,
+        [parcelId]: nextMeta,
+      },
+    }));
+
+    const canonicalParcelId = parcel?.parcel_id || parcelId;
+    syncSheetAndGas(
+      'updateRecord',
+      'parcel_gis_media',
+      ['parcel_gis_media'],
+      serializeParcelGisForSheet(nextMeta, parcel),
+      `Media (${item.name})`,
+      canonicalParcelId,
+      {
+        matchFields: [{ key: 'parcel_id', value: canonicalParcelId }],
+      }
+    );
   };
 
   const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; chipClass: string }> = [

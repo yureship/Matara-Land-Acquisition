@@ -1032,6 +1032,31 @@ function ParcelForm({
       </div>
 
       <div>
+        <label className={labelCls}>
+          {pickLang(
+            lang,
+            'GPS ඛණ්ඩාංක / ස්ථානය (location)',
+            'GPS ஆள்கூறுகள் / இடம் (location)',
+            'GPS Coordinates / Location (lat, lng)'
+          )}
+        </label>
+        <input
+          value={form.location || ''}
+          onChange={(e) => setForm({ ...form, location: e.target.value })}
+          placeholder="5.95124, 80.54218"
+          className={`${inputCls} font-mono`}
+        />
+        <p className="mt-1 text-[10px] text-violet-700/80 dark:text-violet-300/80">
+          {pickLang(
+            lang,
+            'Google Maps හි ඉඩම මත Right-Click කර ලැබෙන ඛණ්ඩාංක (උදා: 5.95124, 80.54218) මෙහි Paste කළ විට සිතියමේ සැබෑ ස්ථානය ස්වයංක්‍රීයව පෙන්වයි.',
+            'Google Maps இல் வலது கிளிக் செய்து பெறும் ஆள்கூறுகளை (எ.கா: 5.95124, 80.54218) இங்கு இட்டால் வரைபடத்தில் சரியான இடம் காட்டப்படும்.',
+            'Paste Google Maps coordinates (e.g. 5.95124, 80.54218) to automatically pin the exact location on the Leaflet map.'
+          )}
+        </p>
+      </div>
+
+      <div>
         <div className="mb-1 flex items-center justify-between gap-2">
           <label className="text-[11px] font-semibold text-violet-900 dark:text-violet-200">
             {pickLang(

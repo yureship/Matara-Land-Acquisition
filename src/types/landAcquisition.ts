@@ -1538,6 +1538,32 @@ export function parseExtentToHectares(extentStr: string | number | undefined | n
   return 0;
 }
 
+export function parseLatLngFromLocation(raw?: string): LatLngPoint | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const match = s.match(/(-?\d{1,2}\.\d{3,})\s*[,\s;/|]+\s*(-?\d{1,3}\.\d{3,})/);
+  if (!match) return null;
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return {
+    lat: Number(lat.toFixed(6)),
+    lng: Number(lng.toFixed(6)),
+  };
+}
+
+export function buildPolygonFromCentroid(centroid: LatLngPoint, delta = 0.00022): LatLngPoint[] {
+  const lat = centroid.lat;
+  const lng = centroid.lng;
+  return [
+    { lat: Number((lat - delta).toFixed(6)), lng: Number((lng - delta).toFixed(6)) },
+    { lat: Number((lat - delta).toFixed(6)), lng: Number((lng + delta).toFixed(6)) },
+    { lat: Number((lat + delta).toFixed(6)), lng: Number((lng + delta).toFixed(6)) },
+    { lat: Number((lat + delta).toFixed(6)), lng: Number((lng - delta).toFixed(6)) },
+  ];
+}
+
 export function createEmptyDataset(): LandAcquisitionDataset {
   return {
     Land_projects: [],

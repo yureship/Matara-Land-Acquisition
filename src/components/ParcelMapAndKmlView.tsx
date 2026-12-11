@@ -186,12 +186,19 @@ export function ParcelMapAndKmlView({
         ? formatAreaPerchesAndSqM(meta.areaSqMeters)
         : parcel.land_extent || '—';
 
+      const sourceLabel = meta.kmlSourceName === 'GPS (location)'
+        ? pickLang(lang, 'GPS ඛණ්ඩාංක (location)', 'GPS (location)', 'GPS (location)')
+        : meta.kmlSourceName
+          ? `KML: ${meta.kmlSourceName}`
+          : pickLang(lang, 'තාවකාලික ස්ථානය (KML/GPS නොමැත)', 'தற்காலிக இடம் (KML/GPS இல்லை)', 'Placeholder (No KML/GPS)');
+      const sourceColor = meta.kmlSourceName ? '#047857' : '#b45309';
+
       const popupHtml = `
         <div style="min-width:190px;font-family:Plus Jakarta Sans,Noto Sans Sinhala,sans-serif;font-size:12px;line-height:1.45;color:#1e1b4b;">
           <div style="font-weight:700;font-family:IBM Plex Mono,monospace;color:#4c1d95;">${escapeHtml(parcelTitle)}</div>
           <div style="color:#475569;margin-top:2px;">${escapeHtml(parcel.GnDivision || '—')} · ${escapeHtml(areaLabel)}</div>
           <div style="margin-top:4px;font-weight:600;color:${color};">${escapeHtml(stageLabel(lang, stageDef))}</div>
-          ${meta.kmlSourceName ? `<div style="margin-top:3px;font-size:10px;color:#047857;">KML: ${escapeHtml(meta.kmlSourceName)}</div>` : ''}
+          <div style="margin-top:3px;font-size:10px;font-weight:600;color:${sourceColor};">${escapeHtml(sourceLabel)}</div>
         </div>
       `;
 
@@ -467,6 +474,35 @@ export function ParcelMapAndKmlView({
                   {pickLang(lang, 'වත්මන් අත්පත් අදියර', 'தற்போதைய நிலை', 'Current Acquisition Stage')}
                 </span>
                 <span className="font-bold text-violet-950 dark:text-amber-200">{stageLabel(lang, selectedStage)}</span>
+              </div>
+
+              <div
+                className={`rounded-xl border px-2.5 py-2 text-[11px] font-semibold ${
+                  selectedMeta.kmlSourceName
+                    ? 'border-emerald-200/80 bg-emerald-50/80 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    : 'border-amber-200/80 bg-amber-50/80 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                }`}
+              >
+                {selectedMeta.kmlSourceName === 'GPS (location)'
+                  ? pickLang(
+                      lang,
+                      'සැබෑ GPS ඛණ්ඩාංක (Sheet location තීරුවෙන්)',
+                      'உண்மையான GPS ஆள்கூறுகள்',
+                      'Exact GPS Coordinates (from location field)'
+                    )
+                  : selectedMeta.kmlSourceName
+                    ? pickLang(
+                        lang,
+                        `KML බද්ධ කළ සැබෑ මායිම (${selectedMeta.kmlSourceName})`,
+                        `KML இணைக்கப்பட்ட எல்லை (${selectedMeta.kmlSourceName})`,
+                        `Bound KML Polygon (${selectedMeta.kmlSourceName})`
+                      )
+                    : pickLang(
+                        lang,
+                        'තාවකාලික ආදර්ශ ස්ථානයකි — සැබෑ ස්ථානය සඳහා .kml හෝ GPS ඛණ්ඩාංක එක් කරන්න',
+                        'தற்காலிக இடம் — .kml அல்லது GPS சேர்க்கவும்',
+                        'Placeholder location — bind a .kml file or enter GPS coordinates'
+                      )}
               </div>
 
               <div className="flex flex-wrap gap-2 pt-1">

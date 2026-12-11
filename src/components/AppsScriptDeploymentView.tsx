@@ -37,6 +37,7 @@ const SCHEMA_HEADERS = {
   audit_logs: ['id','user_id','username','action','module','record_id','project_code','landparcel_id','person_id','previous_value','new_value','created_at'],
   audit_log: ['id','user_id','username','action','module','record_id','project_code','landparcel_id','person_id','previous_value','new_value','created_at'],
   payment_verifications: ['id','nic_number','person_id','person_name','project_code','parcel_id','total_compensation','total_interest','total_paid','balance_due','verification_status','verification_note','verified_by','verified_at'],
+  parcel_gis_media: ['id','parcel_id','json_payload','updated_at'],
   Access_Requests: ['id','nic_number','full_name','parcel_number','contact_number','request_note','status','reviewed_by','created_at']
 };
 
@@ -110,7 +111,7 @@ function readAllSheetsNonDestructive_() {
     'land-projects', 'land_parcel', 'land_person', 'land_compensation',
     'land-interest', 'land_payments', 'notifications', 'status_workflow_alerts',
     'land_status_history', 'land_parcel_person_stages',
-    'land_interest_status_history', 'Parcels_persons_deadlines', 'audit_logs', 'payment_verifications'
+    'land_interest_status_history', 'Parcels_persons_deadlines', 'audit_logs', 'payment_verifications', 'parcel_gis_media'
   ];
   const result = {};
   tabNames.forEach(function(name) {
@@ -199,7 +200,7 @@ function findMatchingRowIndex_(data, headers, recordId, rowObject, sheetRow) {
 function updateRowById_(sheetName, recordId, rowObject, sheetRow) {
   const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
   const sheet = findSheetFlexible_(ss, sheetName);
-  if (!sheet) throw new Error('Sheet not found: ' + sheetName);
+  if (!sheet) return appendNonDestructive_(sheetName, rowObject);
   const data = sheet.getDataRange().getValues();
   const headers = data[0];
   const matchIdx = findMatchingRowIndex_(data, headers, recordId, rowObject, sheetRow);
