@@ -476,6 +476,10 @@ export interface SheetUser {
   password_hash: string;
   full_name: string;
   role: string;
+  nic_number?: string;
+  ds_approved?: boolean;
+  approval_ref?: string;
+  linked_parcel_ids?: string[];
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -566,9 +570,29 @@ export interface AuditLogEntry {
   action: string;
   module: string;
   record_id: string;
+  project_code?: string;
+  parcel_id?: string;
+  person_id?: string;
   previous_value: string;
   new_value: string;
   created_at: string;
+}
+
+export interface PaymentVerificationRecord {
+  id: string;
+  nic_number: string;
+  person_id: string;
+  person_name: string;
+  project_code?: string;
+  parcel_id?: string;
+  total_compensation: number;
+  total_interest: number;
+  total_paid: number;
+  balance_due: number;
+  verification_status: 'Verified' | 'Pending Check' | 'Discrepancy Found';
+  verification_note: string;
+  verified_by: string;
+  verified_at: string;
 }
 
 export interface LatLngPoint {
@@ -613,6 +637,7 @@ export interface LandAcquisitionDataset {
   land_interest_status_history: LandInterestStatusHistory[];
   Parcels_persons_deadlines: ParcelPersonDeadline[];
   audit_log: AuditLogEntry[];
+  payment_verifications?: PaymentVerificationRecord[];
   parcel_gis_media: Record<string, ParcelGisMeta>;
   custom_gn_divisions?: string[];
   custom_statuses?: BI13StatusOption[];
@@ -1409,32 +1434,105 @@ export function deriveParcelWorkflowAlerts(
   return derived;
 }
 
-export function parseExtentToHectares(extentStr: string): number {
-  if (!extentStr) return 0;
-  const s = extentStr.trim();
+export function parseExtentToHectares(extentStr: string | number | undefined | null): number {
+  if (extentStr === undefined || extentStr === null) return 0;
+  if (typeof extentStr === 'number') {
+    return Number.isFinite(extentStr) && extentStr > 0 ? extentStr : 0;
+  }
+  const s = String(extentStr).trim();
+  if (!s || s === '—' || s === '-') return 0;
 
-  // Direct Hectare formats: "0.245 ha", "1.2 Hectares", "0.50 හෙක්"
-  const haMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:ha|hectare|hectares|හෙක්)/i);
-  if (haMatch) {
-    const val = Number(haMatch[1]);
+  // Normalize comma decimal or thousand separators cautiously
+  const cleanNum = (v: string) => Number(v.replace(/,/g, ''));
+
+  // 1. Direct Hectare formats: suffix ("0.245 ha", "1.2 Hectares", "0.50 හෙක්", "0.25 හෙ.") or prefix ("Ha. 0.25", "හෙ. 0.25")
+  const haSuffix = s.match(/(\d[\d,]*(?:\.\d+)?)\s*(?:ha\.?|hec\.?|hectare|hectares|හෙක්ටයාර|හෙක්\.?|හෙ\.)(?:\s|$|\))/i);
+  if (haSuffix) {
+    const val = cleanNum(haSuffix[1]);
+    return Number.isFinite(val) ? val : 0;
+  }
+  const haPrefix = s.match(/(?:^|\s|\()(?:ha\.?|hec\.?|hectare|hectares|හෙක්ටයාර|හෙක්\.?|හෙ\.)\s*[:\-]?\s*(\d[\d,]*(?:\.\d+)?)/i);
+  if (haPrefix) {
+    const val = cleanNum(haPrefix[1]);
     return Number.isFinite(val) ? val : 0;
   }
 
-  // Sri Lankan A-R-P format: e.g. "0A-1R-14.5P" or "1A 2R 10P"
-  const arpMatch = s.match(/(\d+(?:\.\d+)?)\s*A[\s-]+(\d+(?:\.\d+)?)\s*R[\s-]+(\d+(?:\.\d+)?)\s*P/i);
-  if (arpMatch) {
-    const acres = Number(arpMatch[1] || 0);
-    const roods = Number(arpMatch[2] || 0);
-    const perches = Number(arpMatch[3] || 0);
+  // 2. Sri Lankan A-R-P format with letters (English or Sinhala), e.g., "0A-1R-14.5P", "0A.1R.14P", "0A1R14P", "අ 0 රූ 1 ප 14"
+  const arpFull = s.match(
+    /(\d+(?:\.\d+)?)\s*(?:A|අ\.?|අක්කර)[\s.\-,/]*(\d+(?:\.\d+)?)\s*(?:R|රූ\.?|රූඩ්)[\s.\-,/]*(\d+(?:\.\d+)?)\s*(?:P|ප\.?|පර්චස්)?/i
+  );
+  if (arpFull) {
+    const acres = Number(arpFull[1] || 0);
+    const roods = Number(arpFull[2] || 0);
+    const perches = Number(arpFull[3] || 0);
     const totalPerches = acres * 160 + roods * 40 + perches;
-    return Number((totalPerches * 0.002529285).toFixed(4));
+    return Number((totalPerches * 0.002529285264).toFixed(4));
   }
 
-  // Perches format: e.g. "18.5 Perches" or "18.5 P"
-  const perchMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:perches|perch|p\b|පර්චස්)/i);
-  if (perchMatch) {
-    const perches = Number(perchMatch[1]);
-    return Number.isFinite(perches) ? Number((perches * 0.002529285).toFixed(4)) : 0;
+  // Partial A-R (e.g., "1A-2R") or R-P (e.g., "2R-15P")
+  const arOnly = s.match(/(\d+(?:\.\d+)?)\s*(?:A|අ\.?|අක්කර)[\s.\-,/]+(\d+(?:\.\d+)?)\s*(?:R|රූ\.?|රූඩ්)/i);
+  if (arOnly) {
+    const acres = Number(arOnly[1] || 0);
+    const roods = Number(arOnly[2] || 0);
+    return Number(((acres * 160 + roods * 40) * 0.002529285264).toFixed(4));
+  }
+  const rpOnly = s.match(/(\d+(?:\.\d+)?)\s*(?:R|රූ\.?|රූඩ්)[\s.\-,/]+(\d+(?:\.\d+)?)\s*(?:P|ප\.?|පර්චස්)/i);
+  if (rpOnly) {
+    const roods = Number(rpOnly[1] || 0);
+    const perches = Number(rpOnly[2] || 0);
+    return Number(((roods * 40 + perches) * 0.002529285264).toFixed(4));
+  }
+
+  // 3. Bare Sri Lankan A-R-P triple without letters: e.g., "0-1-12.5", "0/1/12", "0.1.12.5" (requires 2+ separators)
+  const bareArp = s.match(/(?:^|\s)(\d+)\s*[-./]\s*(\d+)\s*[-./]\s*(\d+(?:\.\d+)?)(?:\s|$)/);
+  if (bareArp) {
+    const acres = Number(bareArp[1] || 0);
+    const roods = Number(bareArp[2] || 0);
+    const perches = Number(bareArp[3] || 0);
+    if (roods < 4 && perches < 40) {
+      const totalPerches = acres * 160 + roods * 40 + perches;
+      return Number((totalPerches * 0.002529285264).toFixed(4));
+    }
+  }
+
+  // 4. Square meters / sq.m / m2
+  const sqmMatch = s.match(/(\d[\d,]*(?:\.\d+)?)\s*(?:sq\.?\s*m|sqm|m2|m²|ව\.?මී\.?)/i);
+  if (sqmMatch) {
+    const sqm = cleanNum(sqmMatch[1]);
+    return Number.isFinite(sqm) ? Number((sqm / 10000).toFixed(4)) : 0;
+  }
+
+  // 5. Acres only
+  const acreMatch = s.match(/(\d[\d,]*(?:\.\d+)?)\s*(?:acres?|ac\.?|අක්කර|අ\.?)(?:\s|$|\))/i);
+  if (acreMatch) {
+    const ac = cleanNum(acreMatch[1]);
+    return Number.isFinite(ac) ? Number((ac * 0.40468564224).toFixed(4)) : 0;
+  }
+
+  // 6. Roods only
+  const roodMatch = s.match(/(\d[\d,]*(?:\.\d+)?)\s*(?:roods?|r\.?|රූඩ්|රූ\.?)(?:\s|$|\))/i);
+  if (roodMatch) {
+    const rd = cleanNum(roodMatch[1]);
+    return Number.isFinite(rd) ? Number((rd * 0.10117141056).toFixed(4)) : 0;
+  }
+
+  // 7. Perches format: suffix ("18.5 Perches", "18.5 P", "18.5 ප.") or prefix ("ප. 18.5")
+  const perchSuffix = s.match(/(\d[\d,]*(?:\.\d+)?)\s*(?:perches?|p\.?|පර්චස්|ප\.)(?:\s|$|\))/i);
+  if (perchSuffix) {
+    const perches = cleanNum(perchSuffix[1]);
+    return Number.isFinite(perches) ? Number((perches * 0.002529285264).toFixed(4)) : 0;
+  }
+  const perchPrefix = s.match(/(?:^|\s|\()(?:perches?|පර්චස්|ප\.)\s*[:\-]?\s*(\d[\d,]*(?:\.\d+)?)/i);
+  if (perchPrefix) {
+    const perches = cleanNum(perchPrefix[1]);
+    return Number.isFinite(perches) ? Number((perches * 0.002529285264).toFixed(4)) : 0;
+  }
+
+  // 8. Pure numeric string (Google Sheet numeric extent column stored in Hectares)
+  const bareNum = s.match(/^\d[\d,]*(?:\.\d+)?$/);
+  if (bareNum) {
+    const val = cleanNum(bareNum[0]);
+    return Number.isFinite(val) && val > 0 ? Number(val.toFixed(4)) : 0;
   }
 
   return 0;
@@ -1456,6 +1554,7 @@ export function createEmptyDataset(): LandAcquisitionDataset {
     land_interest_status_history: [],
     Parcels_persons_deadlines: [],
     audit_log: [],
+    payment_verifications: [],
     parcel_gis_media: {},
     custom_gn_divisions: [],
     custom_statuses: [],

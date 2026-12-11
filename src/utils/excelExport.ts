@@ -445,13 +445,16 @@ export function buildFullDatasetWorkbook(dataset: LandAcquisitionDataset): Blob 
       'created_at',
       'updated_at',
     ]),
-    objectsToSheet('audit_log', dataset.audit_log, [
+    objectsToSheet('audit_logs', dataset.audit_log, [
       'id',
       'user_id',
       'username',
       'action',
       'module',
       'record_id',
+      'project_code',
+      'parcel_id',
+      'person_id',
       'previous_value',
       'new_value',
       'created_at',

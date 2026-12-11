@@ -16,6 +16,7 @@ import {
   normalizeStageFromSheetStatus,
   resolveParcelPoduStatus,
   resolveSubStatusDef,
+  type AuditLogEntry,
   type LandAcquisitionDataset,
   type LandCompensation,
   type LandInterest,
@@ -24,7 +25,9 @@ import {
   type LandPerson,
   type LandProject,
   type ParcelGisMeta,
+  type PaymentVerificationRecord,
   type ProjectGazetteFile,
+  type SheetUser,
   type StatusWorkflowAlert,
 } from '../types/landAcquisition';
 
@@ -315,6 +318,7 @@ function mapNormalizedDataset(
         land_interest_status_history: [],
         Parcels_persons_deadlines: [],
         audit_log: [],
+        payment_verifications: fallbackBase.payment_verifications || [],
         parcel_gis_media: {},
         custom_gn_divisions: fallbackBase.custom_gn_divisions || [],
         custom_statuses: fallbackBase.custom_statuses || [],
@@ -347,7 +351,7 @@ function mapNormalizedDataset(
       const prevProj = prevProjectsByCode.get(code.toLowerCase()) || prevProjectsByCode.get(pid.toLowerCase());
       const rawRemarks = getStr(r, ['remarks']);
       const parsedRemarks = extractTotalExtentFromRemarks(rawRemarks);
-      const explicitExtent = getStr(r, ['total_land_extent', 'land_extent']);
+      const explicitExtent = getStr(r, ['total_land_extent', 'land_extent', 'extent', 'total_extent', 'area']);
       const sheetGazettes: ProjectGazetteFile[] = parsedRemarks.gazetteDriveUrls.map((g, gIdx) => ({
         id: `GAZ-SH-${idx}-${gIdx}`,
         name: g.name,
@@ -437,7 +441,7 @@ function mapNormalizedDataset(
         surveyPlan: getStr(r, ['surveyPlan', 'survey_plan']),
         village: getStr(r, ['village']),
         GnDivision: getStr(r, ['Gn Division', 'GnDivision', 'gn_division']),
-        land_extent: getStr(r, ['land_extent']),
+        land_extent: getStr(r, ['land_extent', 'land-extent', 'extent', 'area']),
         location: getStr(r, ['location']),
         acquisition_reference: getStr(r, ['acquisition_reference']),
         current_status: normalizedStage,
@@ -647,6 +651,112 @@ function mapNormalizedDataset(
       period_label: getStr(r, ['period_label']),
       status_note: getStr(r, ['status_note']),
     }));
+  }
+
+  const userRows = getTabRows(byTabNormalized, ['Users', 'users']);
+  if (userRows.length) {
+    const parsedUsers: SheetUser[] = userRows.map((r, idx): SheetUser => ({
+      id: getStr(r, ['id', 'user_id', 'nic_number', 'username'], `USR-${idx + 1}`),
+      username: getStr(r, ['username', 'nic_number', 'id']),
+      password_hash: '',
+      full_name: getStr(r, ['full_name', 'name', 'username']),
+      role: (getStr(r, ['role'], 'subject_officer') as SheetUser['role']),
+      nic_number: getStr(r, ['nic_number']),
+      is_active: getStr(r, ['is_active'], 'true').toLowerCase() !== 'false',
+      ds_approved: getStr(r, ['ds_approved'], 'true').toLowerCase() !== 'false',
+      approval_ref: getStr(r, ['approval_ref']),
+      linked_parcel_ids: getStr(r, ['linked_parcel_ids'])
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean),
+      created_at: getStr(r, ['created_at']),
+      updated_at: getStr(r, ['updated_at']),
+    }));
+    const mergedUsers = [...parsedUsers];
+    for (const prevU of fallbackBase.Users || []) {
+      if (
+        !mergedUsers.some(
+          (u) =>
+            (u.id && u.id === prevU.id) ||
+            (u.username && u.username.toLowerCase() === (prevU.username || '').toLowerCase())
+        )
+      ) {
+        mergedUsers.push(prevU);
+      }
+    }
+    next.Users = mergedUsers;
+  }
+
+  const auditRows = getTabRows(byTabNormalized, ['audit_logs', 'audit_log', 'audit-logs', 'audit-log']);
+  if (auditRows.length) {
+    const sheetAudits: AuditLogEntry[] = auditRows.map((r, idx): AuditLogEntry => {
+      const uid = getStr(r, ['user_id', 'nic_number', 'officer_id']);
+      const matchedUser = uid
+        ? next.Users.find(
+            (u) =>
+              u.id.toLowerCase() === uid.toLowerCase() ||
+              u.username.toLowerCase() === uid.toLowerCase() ||
+              (u.nic_number || '').toLowerCase() === uid.toLowerCase()
+          )
+        : undefined;
+      const uname = getStr(r, ['username', 'user_name', 'officer_name']) || matchedUser?.full_name || uid || 'Officer';
+      const pCode = getStr(r, ['project_code', 'project_id']);
+      const pclId = getStr(r, ['parcel_id', 'landparcel_id', 'land_parcel_id']);
+      const perId = getStr(r, ['person_id', 'personal_id']);
+      const recId = getStr(r, ['record_id']) || perId || pclId || pCode || `AUD-ROW-${idx + 1}`;
+      return {
+        id: getStr(r, ['id'], `AUD-SH-${idx + 1}`),
+        user_id: uid || uname,
+        username: uname,
+        action: getStr(r, ['action'], 'UPDATE'),
+        module: getStr(r, ['module', 'table', 'tab'], 'general'),
+        record_id: recId,
+        project_code: pCode || undefined,
+        parcel_id: pclId || undefined,
+        person_id: perId || undefined,
+        previous_value: getStr(r, ['previous_value', 'old_value']),
+        new_value: getStr(r, ['new_value', 'summary', 'details']),
+        created_at: getStr(r, ['created_at', 'timestamp', 'date']) || new Date().toISOString(),
+      };
+    });
+    // Preserve any unsaved local entries from today not already in sheetAudits
+    const seenIds = new Set(sheetAudits.map((a) => a.id));
+    const combined = [...sheetAudits];
+    for (const localA of fallbackBase.audit_log || []) {
+      if (!seenIds.has(localA.id)) {
+        combined.push(localA);
+      }
+    }
+    combined.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    next.audit_log = combined;
+  } else {
+    next.audit_log = [...(fallbackBase.audit_log || [])];
+  }
+
+  const verificationRows = getTabRows(byTabNormalized, ['payment_verifications', 'payment-verifications']);
+  if (verificationRows.length) {
+    const sheetVerifications: PaymentVerificationRecord[] = verificationRows.map((r, idx) => ({
+      id: getStr(r, ['id'], `VER-SH-${idx + 1}`),
+      nic_number: getStr(r, ['nic_number']),
+      person_id: getStr(r, ['person_id', 'personal_id']),
+      person_name: getStr(r, ['person_name']),
+      project_code: getStr(r, ['project_code']),
+      parcel_id: getStr(r, ['parcel_id']),
+      total_compensation: getNum(r, ['total_compensation'], 0),
+      total_interest: getNum(r, ['total_interest'], 0),
+      total_paid: getNum(r, ['total_paid'], 0),
+      balance_due: getNum(r, ['balance_due'], 0),
+      verification_status: (getStr(r, ['verification_status'], 'Verified') as PaymentVerificationRecord['verification_status']),
+      verification_note: getStr(r, ['verification_note', 'notes']),
+      verified_by: getStr(r, ['verified_by']),
+      verified_at: getStr(r, ['verified_at', 'created_at']),
+    }));
+    const seenV = new Set(sheetVerifications.map((v) => v.id));
+    const mergedV = [...sheetVerifications];
+    for (const lv of fallbackBase.payment_verifications || []) {
+      if (!seenV.has(lv.id)) mergedV.push(lv);
+    }
+    next.payment_verifications = mergedV;
   }
 
   const gisRows = getTabRows(byTabNormalized, ['parcel_gis_media']);
@@ -1103,6 +1213,43 @@ export function serializeInterestForSheet(
     building_value: intr.building_value ?? 0,
     crop_value: intr.crop_value ?? 0,
     other_approved: intr.other_approved ?? 0,
+  };
+}
+
+export function serializeAuditLogForSheet(entry: AuditLogEntry): Record<string, unknown> {
+  return {
+    id: entry.id,
+    user_id: entry.user_id,
+    username: entry.username,
+    action: entry.action,
+    module: entry.module,
+    record_id: entry.record_id,
+    project_code: entry.project_code || '',
+    parcel_id: entry.parcel_id || '',
+    landparcel_id: entry.parcel_id || '',
+    person_id: entry.person_id || '',
+    previous_value: entry.previous_value,
+    new_value: entry.new_value,
+    created_at: entry.created_at,
+  };
+}
+
+export function serializePaymentVerificationForSheet(v: PaymentVerificationRecord): Record<string, unknown> {
+  return {
+    id: v.id,
+    nic_number: v.nic_number,
+    person_id: v.person_id,
+    person_name: v.person_name,
+    project_code: v.project_code || '',
+    parcel_id: v.parcel_id || '',
+    total_compensation: v.total_compensation,
+    total_interest: v.total_interest,
+    total_paid: v.total_paid,
+    balance_due: v.balance_due,
+    verification_status: v.verification_status,
+    verification_note: v.verification_note,
+    verified_by: v.verified_by,
+    verified_at: v.verified_at,
   };
 }
 

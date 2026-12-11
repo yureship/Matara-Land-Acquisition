@@ -34,7 +34,9 @@ const SCHEMA_HEADERS = {
   land_parcel_person_stages: ['id','parcel_id','person_id','current_status','status_date','created_at','updated_at'],
   land_interest_status_history: ['id','interest_id','status_id','status_date','created_at'],
   Parcels_persons_deadlines: ['id','parcel_id','person_id','deadline_description','deadline_date','is_acknowledged','acknowledged_by','acknowledged_at','created_at','updated_at'],
-  audit_log: ['id','user_id','username','action','module','record_id','previous_value','new_value','created_at'],
+  audit_logs: ['id','user_id','username','action','module','record_id','project_code','landparcel_id','person_id','previous_value','new_value','created_at'],
+  audit_log: ['id','user_id','username','action','module','record_id','project_code','landparcel_id','person_id','previous_value','new_value','created_at'],
+  payment_verifications: ['id','nic_number','person_id','person_name','project_code','parcel_id','total_compensation','total_interest','total_paid','balance_due','verification_status','verification_note','verified_by','verified_at'],
   Access_Requests: ['id','nic_number','full_name','parcel_number','contact_number','request_note','status','reviewed_by','created_at']
 };
 
@@ -48,7 +50,11 @@ function findSheetFlexible_(ss, requestedName) {
   var target = normName_(requestedName);
   var all = ss.getSheets();
   for (var i = 0; i < all.length; i++) {
-    if (normName_(all[i].getName()) === target) return all[i];
+    var cand = normName_(all[i].getName());
+    if (cand === target) return all[i];
+    if ((target === 'audit_logs' || target === 'audit_log') && (cand === 'audit_logs' || cand === 'audit_log')) {
+      return all[i];
+    }
   }
   return null;
 }
@@ -104,7 +110,7 @@ function readAllSheetsNonDestructive_() {
     'land-projects', 'land_parcel', 'land_person', 'land_compensation',
     'land-interest', 'land_payments', 'notifications', 'status_workflow_alerts',
     'land_status_history', 'land_parcel_person_stages',
-    'land_interest_status_history', 'Parcels_persons_deadlines', 'audit_log'
+    'land_interest_status_history', 'Parcels_persons_deadlines', 'audit_logs', 'payment_verifications'
   ];
   const result = {};
   tabNames.forEach(function(name) {
@@ -124,6 +130,27 @@ function readAllSheetsNonDestructive_() {
     }
     result[name] = rowsOut;
   });
+
+  // Expose public Users metadata (excluding password_hash) so officer performance & audit attribution match accurately
+  const usersSheet = findSheetFlexible_(ss, 'Users');
+  if (usersSheet) {
+    const uVals = usersSheet.getDataRange().getValues();
+    if (uVals.length >= 2) {
+      const uHeads = uVals[0];
+      const uRows = [];
+      for (var ur = 1; ur < uVals.length; ur++) {
+        const uRow = uVals[ur];
+        if (!uRow.some(function(c) { return String(c || '').trim() !== ''; })) continue;
+        const uObj = {};
+        uHeads.forEach(function(h, idx) {
+          if (normName_(h) === 'password_hash') return;
+          uObj[h] = uRow[idx];
+        });
+        uRows.push(uObj);
+      }
+      result['Users'] = uRows;
+    }
+  }
   return result;
 }
 

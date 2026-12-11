@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CalendarCheck,
+  ClipboardCheck,
   Cloud,
   Database,
   Download,
@@ -49,6 +50,7 @@ import { ParcelMapAndKmlView } from './components/ParcelMapAndKmlView';
 import { DriveMediaAndStorageView } from './components/DriveMediaAndStorageView';
 import { QuarterlyReportAndAlertsView } from './components/QuarterlyReportAndAlertsView';
 import { AppsScriptDeploymentView } from './components/AppsScriptDeploymentView';
+import { PaymentVerificationView } from './components/PaymentVerificationView';
 import { createMataraSeedDataset } from './data/mataraSeedData';
 import { pickLang, stageLabel, stageResponsible, t } from './i18n/labels';
 import {
@@ -60,9 +62,11 @@ import {
   loadDatasetFromGoogleSheet,
   mutateRecordInGoogleSheet,
   mutateRecordViaAppsScript,
+  serializeAuditLogForSheet,
   serializeCompensationForSheet,
   serializeInterestForSheet,
   serializeParcelForSheet,
+  serializePaymentVerificationForSheet,
   serializePersonForSheet,
   serializeProjectForSheet,
   signInWithGoogleWorkspace,
@@ -84,6 +88,7 @@ import {
   formatOptionByLang,
   isPerson10_1aStatus,
   isRecordSettledStatus,
+  parseExtentToHectares,
   parseFlexibleDateMs,
   resolveParcelPoduStatus,
   resolveSubStatusDef,
@@ -100,6 +105,7 @@ import {
   type LandProject,
   type Language,
   type LatLngPoint,
+  type PaymentVerificationRecord,
   type ProjectGazetteFile,
   type ProjectStatus,
   type StatusWorkflowAlert,
@@ -107,7 +113,16 @@ import {
 } from './types/landAcquisition';
 import { buildFullDatasetWorkbook, downloadBlob } from './utils/excelExport';
 
-type NavTab = 'overview' | 'projects' | 'map' | 'alerts' | 'reports' | 'media' | 'users' | 'deploy';
+type NavTab =
+  | 'overview'
+  | 'projects'
+  | 'payment_verify'
+  | 'map'
+  | 'alerts'
+  | 'reports'
+  | 'media'
+  | 'users'
+  | 'deploy';
 
 const LAST_BACKUP_STORAGE_KEY = 'matara_la_last_excel_backup_iso';
 const THEME_STORAGE_KEY = 'matara_la_theme';
@@ -296,17 +311,53 @@ export default function App() {
   const canPrintData = currentUser?.role === 'subject_officer';
   const isLandowner = currentUser?.role === 'landowner';
 
-  const makeAuditEntry = (action: string, module: string, recordId: string, summary: string): AuditLogEntry => ({
-    id: `AUD-${Date.now()}-${Math.floor(Math.random() * 999)}`,
-    user_id: currentUser?.id || 'OFFICER',
-    username: currentUser?.full_name || currentUser?.username || 'Subject Officer',
-    action,
-    module,
-    record_id: recordId,
-    previous_value: '',
-    new_value: summary,
-    created_at: new Date().toISOString(),
-  });
+  const makeAuditEntry = (
+    action: string,
+    module: string,
+    recordId: string,
+    summary: string,
+    meta?: {
+      project_code?: string;
+      parcel_id?: string;
+      person_id?: string;
+      previous_value?: string;
+    }
+  ): AuditLogEntry => {
+    const entry: AuditLogEntry = {
+      id: `AUD-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+      user_id: currentUser?.nic_number || currentUser?.id || currentUser?.username || 'OFFICER',
+      username: currentUser?.full_name || currentUser?.username || 'Subject Officer',
+      action,
+      module,
+      record_id: recordId,
+      project_code: meta?.project_code || '',
+      parcel_id: meta?.parcel_id || '',
+      person_id: meta?.person_id || '',
+      previous_value: meta?.previous_value || '',
+      new_value: summary,
+      created_at: new Date().toISOString(),
+    };
+    if (isValidAppsScriptUrl(gasUrlInput)) {
+      void mutateRecordViaAppsScript(
+        gasUrlInput,
+        'appendRecord',
+        'audit_logs',
+        serializeAuditLogForSheet(entry),
+        entry.id
+      );
+    } else if (workspaceToken && spreadsheetInput.trim()) {
+      void mutateRecordInGoogleSheet(
+        workspaceToken,
+        spreadsheetInput,
+        'appendRecord',
+        ['audit_logs', 'audit_log', 'audit-logs', 'audit-log'],
+        serializeAuditLogForSheet(entry)
+      ).catch(() => {
+        // Silent background audit append; keep local entry intact
+      });
+    }
+    return entry;
+  };
 
   const handleGoogleSignIn = async () => {
     try {
@@ -509,41 +560,80 @@ export default function App() {
       return visibleParcels.filter((pcl) => codes.has(pcl.current_status)).length;
     });
 
+    const todayIso = new Date().toISOString().slice(0, 10);
     const officerMap = new Map<
       string,
       {
         officer: string;
+        userId: string;
+        role: string;
         projectsCount: number;
         parcelsCount: number;
         completedParcels: number;
         actionsCount: number;
+        todayActionsCount: number;
         totalHandledAmount: number;
+        projectsTouched: Set<string>;
+        parcelsTouched: Set<string>;
+        moduleCounts: Record<string, number>;
+        lastActiveAt: string;
       }
     >();
 
-    const ensureOfficer = (name: string) => {
-      const key = name.trim() || 'විෂය නිලධාරි (Subject Officer)';
+    // Index known staff users for matching both user_id (ID/NIC/username) and full_name
+    const userAliasToDisplay = new Map<string, { display: string; userId: string; role: string }>();
+    for (const u of dataset.Users) {
+      if (!u.full_name?.trim() && !u.username?.trim()) continue;
+      const display = (u.full_name || u.username).trim();
+      const userId = (u.nic_number || u.id || u.username || '').trim();
+      const info = { display, userId, role: u.role };
+      if (u.full_name?.trim()) userAliasToDisplay.set(u.full_name.trim().toLowerCase(), info);
+      if (u.username?.trim()) userAliasToDisplay.set(u.username.trim().toLowerCase(), info);
+      if (u.id?.trim()) userAliasToDisplay.set(u.id.trim().toLowerCase(), info);
+      if (u.nic_number?.trim()) userAliasToDisplay.set(u.nic_number.trim().toLowerCase(), info);
+    }
+
+    const ensureOfficer = (rawName: string, rawUserId?: string) => {
+      const lookupKey = (rawName || rawUserId || '').trim().toLowerCase();
+      const idLookupKey = (rawUserId || '').trim().toLowerCase();
+      const resolved =
+        userAliasToDisplay.get(lookupKey) ||
+        userAliasToDisplay.get(idLookupKey) ||
+        null;
+      const key = resolved?.display || rawName.trim() || rawUserId?.trim() || 'විෂය නිලධාරි (Subject Officer)';
       const existing = officerMap.get(key);
-      if (existing) return existing;
+      if (existing) {
+        if (!existing.userId && (resolved?.userId || rawUserId)) {
+          existing.userId = resolved?.userId || rawUserId || '';
+        }
+        return existing;
+      }
       const created = {
         officer: key,
+        userId: resolved?.userId || rawUserId || '',
+        role: resolved?.role || 'subject_officer',
         projectsCount: 0,
         parcelsCount: 0,
         completedParcels: 0,
         actionsCount: 0,
+        todayActionsCount: 0,
         totalHandledAmount: 0,
+        projectsTouched: new Set<string>(),
+        parcelsTouched: new Set<string>(),
+        moduleCounts: {} as Record<string, number>,
+        lastActiveAt: '',
       };
       officerMap.set(key, created);
       return created;
     };
 
     for (const u of dataset.Users) {
-      if (u.role === 'subject_officer' && u.full_name?.trim()) {
-        ensureOfficer(u.full_name.trim());
+      if (u.role === 'subject_officer' && (u.full_name?.trim() || u.username?.trim())) {
+        ensureOfficer(u.full_name?.trim() || u.username, u.nic_number || u.id);
       }
     }
     if (currentUser?.role === 'subject_officer' && currentUser.full_name?.trim()) {
-      ensureOfficer(currentUser.full_name.trim());
+      ensureOfficer(currentUser.full_name.trim(), currentUser.nic_number || currentUser.id);
     }
 
     const defaultOfficerName =
@@ -555,7 +645,12 @@ export default function App() {
       const officerName = proj.assigned_officer?.trim() || defaultOfficerName;
       const bucket = ensureOfficer(officerName);
       bucket.projectsCount += 1;
-      const projParcels = visibleParcels.filter((pcl) => pcl.project_id === proj.id);
+      const projParcels = visibleParcels.filter(
+        (pcl) =>
+          pcl.project_id === proj.id ||
+          (Boolean(proj.project_code) &&
+            (pcl.project_code || '').trim().toLowerCase() === proj.project_code.trim().toLowerCase())
+      );
       bucket.parcelsCount += projParcels.length;
       bucket.completedParcels += projParcels.filter(
         (pcl) => pcl.current_status === '16_SECTION_38' || pcl.current_status === '17_HANDOVER'
@@ -567,25 +662,60 @@ export default function App() {
       bucket.totalHandledAmount += compSum;
     }
 
-    for (const pay of dataset.land_payments) {
-      if (pay.entered_by?.trim()) {
-        const bucket = ensureOfficer(pay.entered_by.trim());
-        bucket.actionsCount += 1;
-      }
-    }
-
     for (const aud of dataset.audit_log) {
-      if (aud.username?.trim() && aud.username !== 'SYSTEM') {
-        const bucket = ensureOfficer(aud.username.trim());
-        bucket.actionsCount += 1;
+      const actorRaw = (aud.username || aud.user_id || '').trim();
+      if (!actorRaw || actorRaw.toUpperCase() === 'SYSTEM') continue;
+      const bucket = ensureOfficer(actorRaw, aud.user_id);
+      bucket.actionsCount += 1;
+      const audDate = (aud.created_at || '').slice(0, 10);
+      if (audDate && audDate >= todayIso) {
+        bucket.todayActionsCount += 1;
+      }
+      if (aud.project_code?.trim()) {
+        bucket.projectsTouched.add(aud.project_code.trim());
+      }
+      if (aud.parcel_id?.trim()) {
+        bucket.parcelsTouched.add(aud.parcel_id.trim());
+      }
+      if (aud.module?.trim()) {
+        const mod = aud.module.trim();
+        bucket.moduleCounts[mod] = (bucket.moduleCounts[mod] || 0) + 1;
+      }
+      if (aud.created_at && (!bucket.lastActiveAt || aud.created_at > bucket.lastActiveAt)) {
+        bucket.lastActiveAt = aud.created_at;
       }
     }
 
-    const officerPerformance = Array.from(officerMap.values()).sort(
-      (a, b) =>
-        b.projectsCount + b.parcelsCount + b.actionsCount -
-        (a.projectsCount + a.parcelsCount + a.actionsCount)
-    );
+    const officerPerformance = Array.from(officerMap.values())
+      .map((item) => {
+        const topModules = Object.entries(item.moduleCounts)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 3)
+          .map(([mod, cnt]) => `${mod} (${cnt})`)
+          .join(' · ');
+        return {
+          officer: item.officer,
+          userId: item.userId,
+          role: item.role,
+          projectsCount: item.projectsCount,
+          parcelsCount: item.parcelsCount,
+          completedParcels: item.completedParcels,
+          actionsCount: item.actionsCount,
+          todayActionsCount: item.todayActionsCount,
+          totalHandledAmount: item.totalHandledAmount,
+          auditProjectsCount: item.projectsTouched.size,
+          auditParcelsCount: item.parcelsTouched.size,
+          topModules,
+          lastActiveAt: item.lastActiveAt,
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.actionsCount * 2 +
+          b.projectsCount +
+          b.parcelsCount -
+          (a.actionsCount * 2 + a.projectsCount + a.parcelsCount)
+      );
 
     return {
       overdueAlerts,
@@ -623,7 +753,10 @@ export default function App() {
       return {
         ...prev,
         custom_gn_divisions: Array.from(existing).sort(),
-        audit_log: [makeAuditEntry('ADD_GN_DIVISION', 'GN_Divisions', clean, `Added GN Division: ${clean}`), ...prev.audit_log],
+        audit_log: [
+          makeAuditEntry('ADD_GN_DIVISION', 'GN_Divisions', clean, `Added GN Division: ${clean}`),
+          ...prev.audit_log,
+        ],
       };
     });
   };
@@ -636,7 +769,10 @@ export default function App() {
       return {
         ...prev,
         custom_statuses: [opt, ...current],
-        audit_log: [makeAuditEntry('ADD_CUSTOM_STATUS', 'BI13_Statuses', opt.id, `[පොදු ${opt.poduStatus}] ${opt.subStatusSi}`), ...prev.audit_log],
+        audit_log: [
+          makeAuditEntry('ADD_CUSTOM_STATUS', 'BI13_Statuses', opt.id, `[පොදු ${opt.poduStatus}] ${opt.subStatusSi}`),
+          ...prev.audit_log,
+        ],
       };
     });
   };
@@ -798,6 +934,7 @@ export default function App() {
 
   const handleSaveProject = (proj: LandProject, mode: 'create' | 'edit') => {
     if (!canMutateData) return;
+    const prevProj = dataset.Land_projects.find((p) => p.id === proj.id);
     setDataset((prev) => {
       const gnSet = new Set(prev.custom_gn_divisions || []);
       if (proj.gn_division?.trim()) gnSet.add(proj.gn_division.trim());
@@ -808,7 +945,14 @@ export default function App() {
             ? [proj, ...prev.Land_projects]
             : prev.Land_projects.map((p) => (p.id === proj.id ? proj : p)),
         custom_gn_divisions: Array.from(gnSet).sort(),
-        audit_log: [makeAuditEntry(mode.toUpperCase(), 'land-projects', proj.project_code, `${proj.project_code} - ${proj.project_name}`), ...prev.audit_log],
+        audit_log: [
+          makeAuditEntry(mode.toUpperCase(), 'land-projects', proj.project_code, `${proj.project_code} - ${proj.project_name}`, {
+            project_code: proj.project_code,
+            previous_value:
+              mode === 'edit' && prevProj ? `${prevProj.status} | ${prevProj.total_land_extent || ''}` : '',
+          }),
+          ...prev.audit_log,
+        ],
       };
     });
     const payload = serializeProjectForSheet(proj);
@@ -906,7 +1050,20 @@ export default function App() {
           : prev.status_workflow_alerts,
         parcel_gis_media: nextGis,
         custom_gn_divisions: Array.from(gnSet).sort(),
-        audit_log: [makeAuditEntry(mode.toUpperCase(), 'land_parcel', enrichedParcel.parcel_id || enrichedParcel.id, enrichedParcel.parcel_number), ...prev.audit_log],
+        audit_log: [
+          makeAuditEntry(
+            mode.toUpperCase(),
+            'land_parcel',
+            enrichedParcel.parcel_id || enrichedParcel.id,
+            `${enrichedParcel.parcel_number}: ${enrichedParcel.sub_status || enrichedParcel.current_status}`,
+            {
+              project_code: enrichedParcel.project_code,
+              parcel_id: enrichedParcel.parcel_id || enrichedParcel.id,
+              previous_value: prevParcel ? `${prevParcel.sub_status || prevParcel.current_status} (${prevParcel.status_date || ''})` : '',
+            }
+          ),
+          ...prev.audit_log,
+        ],
       };
     });
 
@@ -938,6 +1095,7 @@ export default function App() {
     if (!canMutateData) return;
     const pcl = dataset.land_parcel.find((p) => p.id === per.parcel_id || p.parcel_id === per.parcel_id);
     const pr = dataset.Land_projects.find((x) => x.id === pcl?.project_id);
+    const prevPer = dataset.Land_person.find((p) => p.id === per.id);
     const enriched: LandPerson = {
       ...per,
       personal_id: per.personal_id || per.person_id || per.id,
@@ -949,7 +1107,21 @@ export default function App() {
       ...prev,
       Land_person:
         mode === 'create' ? [enriched, ...prev.Land_person] : prev.Land_person.map((p) => (p.id === enriched.id ? enriched : p)),
-      audit_log: [makeAuditEntry(mode.toUpperCase(), 'land_person', enriched.personal_id || enriched.id, `${enriched.person_name} (${enriched.nic_number})`), ...prev.audit_log],
+      audit_log: [
+        makeAuditEntry(
+          mode.toUpperCase(),
+          'land_person',
+          enriched.personal_id || enriched.id,
+          `${enriched.person_name} (${enriched.nic_number}) · ${enriched.current_status || ''}`,
+          {
+            project_code: enriched.project_code,
+            parcel_id: enriched.parcel_id,
+            person_id: enriched.personal_id || enriched.id,
+            previous_value: prevPer ? `${prevPer.current_status || ''} (${prevPer.status_date || ''})` : '',
+          }
+        ),
+        ...prev.audit_log,
+      ],
     }));
     const payload = serializePersonForSheet(enriched, pcl, pr);
     syncSheetAndGas(
@@ -971,13 +1143,28 @@ export default function App() {
     const pcl = dataset.land_parcel.find((p) => p.id === cmp.parcel_id || p.parcel_id === cmp.parcel_id);
     const pr = dataset.Land_projects.find((x) => x.id === pcl?.project_id);
     const per = dataset.Land_person.find((x) => x.id === cmp.person_id || x.personal_id === cmp.person_id);
+    const prevComp = dataset.land_compensation.find((c) => c.id === cmp.id);
     setDataset((prev) => ({
       ...prev,
       land_compensation:
         mode === 'create'
           ? [cmp, ...prev.land_compensation]
           : prev.land_compensation.map((c) => (c.id === cmp.id ? cmp : c)),
-      audit_log: [makeAuditEntry(mode.toUpperCase(), 'land_compensation', cmp.id, `LKR ${cmp.compensation_amount.toLocaleString()}`), ...prev.audit_log],
+      audit_log: [
+        makeAuditEntry(
+          mode.toUpperCase(),
+          'land_compensation',
+          cmp.id,
+          `LKR ${cmp.compensation_amount.toLocaleString()} (${cmp.current_status})`,
+          {
+            project_code: cmp.project_code || pcl?.project_code || pr?.project_code,
+            parcel_id: pcl?.parcel_id || cmp.parcel_id,
+            person_id: cmp.personal_id || per?.personal_id || cmp.person_id,
+            previous_value: prevComp ? `LKR ${prevComp.compensation_amount.toLocaleString()} (${prevComp.current_status})` : '',
+          }
+        ),
+        ...prev.audit_log,
+      ],
     }));
     const payload = serializeCompensationForSheet(cmp, pcl, pr, per);
     syncSheetAndGas(
@@ -1004,13 +1191,30 @@ export default function App() {
     const pcl = dataset.land_parcel.find((p) => p.id === intr.parcel_id || p.parcel_id === intr.parcel_id);
     const pr = dataset.Land_projects.find((x) => x.id === pcl?.project_id);
     const per = dataset.Land_person.find((x) => x.id === intr.person_id || x.personal_id === intr.person_id);
+    const prevIntr = dataset.land_interest.find((i) => i.id === intr.id);
     setDataset((prev) => ({
       ...prev,
       land_interest:
         mode === 'create'
           ? [intr, ...prev.land_interest]
           : prev.land_interest.map((i) => (i.id === intr.id ? intr : i)),
-      audit_log: [makeAuditEntry(mode.toUpperCase(), 'land-interest', intr.id, `LKR ${(intr.interest_amount || intr.compensation_amount || 0).toLocaleString()}`), ...prev.audit_log],
+      audit_log: [
+        makeAuditEntry(
+          mode.toUpperCase(),
+          'land-interest',
+          intr.id,
+          `LKR ${(intr.interest_amount || intr.compensation_amount || 0).toLocaleString()} (${intr.current_status})`,
+          {
+            project_code: intr.project_code || pcl?.project_code || pr?.project_code,
+            parcel_id: pcl?.parcel_id || intr.parcel_id,
+            person_id: intr.personal_id || per?.personal_id || intr.person_id,
+            previous_value: prevIntr
+              ? `LKR ${(prevIntr.interest_amount || prevIntr.compensation_amount || 0).toLocaleString()} (${prevIntr.current_status})`
+              : '',
+          }
+        ),
+        ...prev.audit_log,
+      ],
     }));
     const payload = serializeInterestForSheet(intr, pcl, pr, per);
     syncSheetAndGas(
@@ -1034,13 +1238,29 @@ export default function App() {
 
   const handleSavePayment = (pay: LandPayment, mode: 'create' | 'edit') => {
     if (!canMutateData) return;
+    const pcl = dataset.land_parcel.find((p) => p.id === pay.parcel_id || p.parcel_id === pay.parcel_id);
+    const prevPay = dataset.land_payments.find((p) => p.id === pay.id);
     setDataset((prev) => ({
       ...prev,
       land_payments:
         mode === 'create'
           ? [pay, ...prev.land_payments]
           : prev.land_payments.map((p) => (p.id === pay.id ? pay : p)),
-      audit_log: [makeAuditEntry(mode.toUpperCase(), 'land_payments', pay.id, `${pay.payment_reference} LKR ${pay.amount.toLocaleString()}`), ...prev.audit_log],
+      audit_log: [
+        makeAuditEntry(
+          mode.toUpperCase(),
+          'land_payments',
+          pay.id,
+          `${pay.payment_reference} LKR ${pay.amount.toLocaleString()}`,
+          {
+            project_code: pcl?.project_code || '',
+            parcel_id: pcl?.parcel_id || pay.parcel_id,
+            person_id: pay.person_id,
+            previous_value: prevPay ? `LKR ${prevPay.amount.toLocaleString()} (${prevPay.status})` : '',
+          }
+        ),
+        ...prev.audit_log,
+      ],
     }));
     syncSheetAndGas(
       mode === 'create' ? 'appendRecord' : 'updateRecord',
@@ -1053,24 +1273,72 @@ export default function App() {
     );
   };
 
+  const handleSavePaymentVerification = (record: PaymentVerificationRecord) => {
+    if (isLandowner) return;
+    setDataset((prev) => ({
+      ...prev,
+      payment_verifications: [record, ...(prev.payment_verifications || [])],
+      audit_log: [
+        makeAuditEntry(
+          'VERIFY_PAYMENT',
+          'payment_verifications',
+          record.id,
+          `${record.verification_status}: ${record.person_name} (${record.nic_number}) · Paid LKR ${record.total_paid.toLocaleString()} — ${record.verification_note}`,
+          {
+            project_code: record.project_code,
+            parcel_id: record.parcel_id,
+            person_id: record.person_id || record.nic_number,
+            previous_value: `Due LKR ${record.balance_due.toLocaleString()}`,
+          }
+        ),
+        ...prev.audit_log,
+      ],
+    }));
+    const payload = serializePaymentVerificationForSheet(record);
+    if (isValidAppsScriptUrl(gasUrlInput)) {
+      void mutateRecordViaAppsScript(gasUrlInput, 'appendRecord', 'payment_verifications', payload, record.id);
+    } else if (workspaceToken && spreadsheetInput.trim()) {
+      void mutateRecordInGoogleSheet(
+        workspaceToken,
+        spreadsheetInput,
+        'appendRecord',
+        ['payment_verifications', 'payment-verifications'],
+        payload
+      ).catch(() => {
+        // Silent background save; state kept locally
+      });
+    }
+  };
+
   const handleDeleteRecord = (entity: CrudEntityType, id: string, label: string) => {
     if (!canMutateData) return;
 
     // Capture exact sheet row & identifiers before updating local state
     let sheetRow: number | undefined;
     let matchFields: Array<{ key: string; value: string }> = [];
+    let auditProjectCode = '';
+    let auditParcelId = '';
+    let auditPersonId = '';
     if (entity === 'project') {
       const rec = dataset.Land_projects.find((p) => p.id === id);
       sheetRow = rec?.sheet_row;
-      if (rec?.project_code) matchFields = [{ key: 'project_code', value: rec.project_code }];
+      if (rec?.project_code) {
+        matchFields = [{ key: 'project_code', value: rec.project_code }];
+        auditProjectCode = rec.project_code;
+      }
     } else if (entity === 'parcel') {
       const rec = dataset.land_parcel.find((p) => p.id === id);
       sheetRow = rec?.sheet_row;
       matchFields = [{ key: 'parcel_id', value: rec?.parcel_id || id }];
+      auditProjectCode = rec?.project_code || '';
+      auditParcelId = rec?.parcel_id || id;
     } else if (entity === 'person') {
       const rec = dataset.Land_person.find((p) => p.id === id);
       sheetRow = rec?.sheet_row;
       matchFields = [{ key: 'personal_id', value: rec?.personal_id || id }];
+      auditProjectCode = rec?.project_code || '';
+      auditParcelId = rec?.parcel_id || '';
+      auditPersonId = rec?.personal_id || id;
     } else if (entity === 'compensation') {
       const rec = dataset.land_compensation.find((c) => c.id === id);
       sheetRow = rec?.sheet_row;
@@ -1079,6 +1347,9 @@ export default function App() {
           { key: 'parcel_id', value: rec.parcel_id },
           ...(rec.personal_id ? [{ key: 'personal_id', value: rec.personal_id }] : []),
         ];
+        auditProjectCode = rec.project_code || '';
+        auditParcelId = rec.parcel_id;
+        auditPersonId = rec.personal_id || rec.person_id;
       }
     } else if (entity === 'interest') {
       const rec = dataset.land_interest.find((i) => i.id === id);
@@ -1088,9 +1359,15 @@ export default function App() {
           { key: 'parcel_id', value: rec.parcel_id },
           ...(rec.personal_id ? [{ key: 'personal_id', value: rec.personal_id }] : []),
         ];
+        auditProjectCode = rec.project_code || '';
+        auditParcelId = rec.parcel_id;
+        auditPersonId = rec.personal_id || rec.person_id;
       }
     } else if (entity === 'payment') {
+      const rec = dataset.land_payments.find((p) => p.id === id);
       matchFields = [{ key: 'id', value: id }];
+      auditParcelId = rec?.parcel_id || '';
+      auditPersonId = rec?.person_id || '';
     }
 
     setDataset((prev) => {
@@ -1113,7 +1390,15 @@ export default function App() {
       } else if (entity === 'payment') {
         next.land_payments = prev.land_payments.filter((p) => p.id !== id);
       }
-      next.audit_log = [makeAuditEntry('DELETE', entity, id, `Deleted ${label}`), ...prev.audit_log];
+      next.audit_log = [
+        makeAuditEntry('DELETE', entity, id, `Deleted ${label}`, {
+          project_code: auditProjectCode,
+          parcel_id: auditParcelId,
+          person_id: auditPersonId,
+          previous_value: label,
+        }),
+        ...prev.audit_log,
+      ];
       return next;
     });
 
@@ -1215,8 +1500,13 @@ export default function App() {
         makeAuditEntry(
           'STAGE_UPDATE',
           'land_parcel',
-          parcelId,
-          `${target.parcel_number}: [Podu ${poduStatus}] ${subStatusText || nextStage}`
+          target.parcel_id || parcelId,
+          `${target.parcel_number}: [Podu ${poduStatus}] ${subStatusText || nextStage}`,
+          {
+            project_code: target.project_code || parentProj?.project_code || '',
+            parcel_id: target.parcel_id || target.id,
+            previous_value: target.sub_status || target.current_status,
+          }
         ),
         ...prev.audit_log,
       ],
@@ -1286,6 +1576,8 @@ export default function App() {
     setDataset((prev) => {
       const exists = prev.status_workflow_alerts.some((a) => a.id === alertId);
       if (exists) {
+        const matched = prev.status_workflow_alerts.find((a) => a.id === alertId);
+        const proj = prev.Land_projects.find((p) => p.id === matched?.project_id);
         return {
           ...prev,
           status_workflow_alerts: prev.status_workflow_alerts.map((a) =>
@@ -1299,10 +1591,20 @@ export default function App() {
                 }
               : a
           ),
+          audit_log: [
+            makeAuditEntry('COMPLETE_ALERT', 'status_workflow_alerts', alertId, `Completed SLA alert: ${matched?.sub_status || matched?.latest_status || alertId}`, {
+              project_code: proj?.project_code || '',
+              parcel_id: matched?.parcel_id || '',
+              person_id: matched?.person_id || '',
+              previous_value: 'Pending',
+            }),
+            ...prev.audit_log,
+          ],
         };
       }
       const derived = deriveParcelWorkflowAlerts(prev).find((a) => a.id === alertId);
       if (!derived) return prev;
+      const proj = prev.Land_projects.find((p) => p.id === derived.project_id);
       return {
         ...prev,
         status_workflow_alerts: [
@@ -1315,6 +1617,15 @@ export default function App() {
             updated_at: now,
           },
           ...prev.status_workflow_alerts,
+        ],
+        audit_log: [
+          makeAuditEntry('COMPLETE_ALERT', 'status_workflow_alerts', alertId, `Completed SLA alert: ${derived.sub_status || derived.latest_status || alertId}`, {
+            project_code: proj?.project_code || '',
+            parcel_id: derived.parcel_id || '',
+            person_id: derived.person_id || '',
+            previous_value: 'Pending',
+          }),
+          ...prev.audit_log,
         ],
       };
     });
@@ -1379,6 +1690,16 @@ export default function App() {
       icon: <Database className="h-4 w-4" />,
       chipClass: 'from-amber-500 to-orange-500 text-white',
     },
+    ...(!isLandowner
+      ? [
+          {
+            id: 'payment_verify' as NavTab,
+            label: t(lang, 'navPaymentVerify'),
+            icon: <ClipboardCheck className="h-4 w-4" />,
+            chipClass: 'from-teal-500 to-emerald-600 text-white',
+          },
+        ]
+      : []),
     {
       id: 'map',
       label: t(lang, 'navMap'),
@@ -1744,57 +2065,57 @@ export default function App() {
                   </section>
                 )}
 
-                {/* 4 Colorful Royal KPI Cards */}
+                {/* 4 Pastel Glass KPI Cards */}
                 <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-violet-700 via-purple-700 to-indigo-800 p-5 text-white shadow-lg">
-                    <p className="text-xs font-medium text-violet-100">
+                  <div className="relative overflow-hidden rounded-2xl border border-violet-300/65 bg-gradient-to-br from-violet-100/85 via-purple-50/80 to-indigo-100/80 p-5 text-violet-950 shadow-md shadow-violet-200/40 backdrop-blur-xl dark:border-violet-400/30 dark:from-violet-500/20 dark:via-purple-500/15 dark:to-indigo-500/20 dark:text-violet-50 dark:shadow-none">
+                    <p className="text-xs font-semibold text-violet-800/90 dark:text-violet-200">
                       {pickLang(lang, 'මුළු අත්පත් ව්‍යාපෘති', 'மொத்த சுவீகரிப்பு திட்டங்கள்', 'Total Acquisition Projects')}
                     </p>
-                    <p className="mt-2 font-mono text-3xl font-extrabold tabular-nums">
+                    <p className="mt-2 font-mono text-3xl font-extrabold text-violet-950 tabular-nums dark:text-white">
                       {visibleProjects.length}
                     </p>
-                    <p className="mt-1.5 text-xs text-violet-100/90 tabular-nums">
+                    <p className="mt-1.5 text-xs font-medium text-violet-700/90 tabular-nums dark:text-violet-200/85">
                       {visibleProjects.filter((p) => p.status === 'Completed').length} {pickLang(lang, 'අවසන්', 'முடிந்தது', 'Completed')} ·{' '}
                       {visibleProjects.filter((p) => p.status === 'In Progress').length} {pickLang(lang, 'ක්‍රියාත්මකයි', 'செயலில்', 'In Progress')}
                     </p>
                   </div>
 
-                  <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-amber-500 via-amber-600 to-orange-600 p-5 text-violet-950 shadow-lg">
-                    <p className="text-xs font-bold text-violet-950/80">
+                  <div className="relative overflow-hidden rounded-2xl border border-amber-300/70 bg-gradient-to-br from-amber-100/85 via-orange-50/80 to-yellow-100/75 p-5 text-amber-950 shadow-md shadow-amber-200/40 backdrop-blur-xl dark:border-amber-300/30 dark:from-amber-400/20 dark:via-orange-400/15 dark:to-yellow-400/15 dark:text-amber-50 dark:shadow-none">
+                    <p className="text-xs font-semibold text-amber-900/90 dark:text-amber-200">
                       {pickLang(lang, 'ලියාපදිංචි බිම් කොටස් (Lots)', 'பதிவு செய்யப்பட்ட காணிகள்', 'Registered Land Parcels')}
                     </p>
-                    <p className="mt-2 font-mono text-3xl font-extrabold tabular-nums">
+                    <p className="mt-2 font-mono text-3xl font-extrabold text-amber-950 tabular-nums dark:text-white">
                       {visibleParcels.length}
                     </p>
-                    <p className="mt-1.5 text-xs font-semibold text-violet-950/85">
+                    <p className="mt-1.5 text-xs font-medium text-amber-800/90 dark:text-amber-200/85">
                       {pickLang(lang, 'GPS සහ KML සිතියම් සමඟ', 'GPS & KML வரைபடத்துடன்', 'Mapped with GPS & KML polygons')}
                     </p>
                   </div>
 
-                  <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-rose-600 via-pink-600 to-fuchsia-700 p-5 text-white shadow-lg">
-                    <p className="text-xs font-medium text-rose-100">
+                  <div className="relative overflow-hidden rounded-2xl border border-rose-300/70 bg-gradient-to-br from-rose-100/85 via-pink-50/80 to-fuchsia-100/75 p-5 text-rose-950 shadow-md shadow-rose-200/40 backdrop-blur-xl dark:border-rose-400/30 dark:from-rose-500/20 dark:via-pink-500/15 dark:to-fuchsia-500/15 dark:text-rose-50 dark:shadow-none">
+                    <p className="text-xs font-semibold text-rose-900/90 dark:text-rose-200">
                       {pickLang(lang, 'ප්‍රමාද වූ කාලසීමා ඇඟවීම්', 'காலாவதியான எச்சரிக்கைகள்', 'Overdue SLA Alerts')}
                     </p>
-                    <p className="mt-2 font-mono text-3xl font-extrabold tabular-nums">
+                    <p className="mt-2 font-mono text-3xl font-extrabold text-rose-950 tabular-nums dark:text-white">
                       {metrics.overdueAlerts}
                     </p>
                     <button
                       type="button"
                       onClick={() => setActiveTab('alerts')}
-                      className="mt-1.5 text-xs font-bold text-amber-200 hover:underline"
+                      className="mt-1.5 text-xs font-bold text-rose-700 hover:underline dark:text-amber-200"
                     >
                       {pickLang(lang, 'කාලසීමා පරීක්ෂා කරන්න →', 'எச்சரிக்கைகளைக் காண்க →', 'Review workflow alerts →')}
                     </button>
                   </div>
 
-                  <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-600 via-teal-600 to-cyan-700 p-5 text-white shadow-lg">
-                    <p className="text-xs font-medium text-emerald-100">
+                  <div className="relative overflow-hidden rounded-2xl border border-emerald-300/70 bg-gradient-to-br from-emerald-100/85 via-teal-50/80 to-cyan-100/75 p-5 text-emerald-950 shadow-md shadow-emerald-200/40 backdrop-blur-xl dark:border-emerald-400/30 dark:from-emerald-500/20 dark:via-teal-500/15 dark:to-cyan-500/15 dark:text-emerald-50 dark:shadow-none">
+                    <p className="text-xs font-semibold text-emerald-900/90 dark:text-emerald-200">
                       {pickLang(lang, 'ගෙවූ මුළු මුදල (LKR)', 'வழங்கப்பட்ட மொத்தத் தொகை', 'Total Amount Paid')}
                     </p>
-                    <p className="mt-2 font-mono text-2xl font-extrabold tabular-nums">
+                    <p className="mt-2 font-mono text-2xl font-extrabold text-emerald-950 tabular-nums dark:text-white">
                       LKR {metrics.totalPaid.toLocaleString()}
                     </p>
-                    <p className="mt-1.5 text-xs text-emerald-100/90 tabular-nums">
+                    <p className="mt-1.5 text-xs font-medium text-emerald-800/90 tabular-nums dark:text-emerald-200/85">
                       {pickLang(lang, 'මුළු හිඟ මුදල', 'நிலுவைத் தொகை', 'Due')}: LKR {metrics.totalDue.toLocaleString()}
                     </p>
                   </div>
@@ -1848,7 +2169,7 @@ export default function App() {
 
                 {/* Smart Analytics Row: 6-Phase Funnel + Subject Officer Performance */}
                 <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-                  <div className="royal-glass rounded-2xl p-5 lg:col-span-7">
+                  <div className={`${isLandowner ? 'lg:col-span-12' : 'lg:col-span-7'} royal-glass rounded-2xl p-5`}>
                     <div className="mb-4 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
                       <div className="flex items-center gap-2">
                         <Sparkles className="h-4 w-4 text-amber-500" />
@@ -1905,45 +2226,77 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="royal-glass rounded-2xl p-5 lg:col-span-5">
-                    <div className="mb-4 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
-                      <div className="flex items-center gap-2">
-                        <UserCheck className="h-4 w-4 text-violet-700 dark:text-amber-400" />
-                        <h3 className="text-sm font-bold text-violet-950 dark:text-white">
-                          {pickLang(
-                            lang,
-                            'විෂය නිලධාරියාගේ නම අනුව කාර්යසාධනය',
-                            'விடய அலுவலர் செயல்திறன்',
-                            'Subject Officer Performance'
-                          )}
-                        </h3>
-                      </div>
-                      <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums dark:text-amber-300">
-                        {metrics.officerPerformance.length} {pickLang(lang, 'නිලධාරීන්', 'அலுவலர்கள்', 'Officers')}
-                      </span>
-                    </div>
-
-                    <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-                      {metrics.officerPerformance.map((item) => (
-                        <div key={item.officer} className="flex items-center justify-between gap-2 rounded-xl border border-violet-200/60 bg-white/60 px-3.5 py-2.5 text-xs dark:border-violet-800 dark:bg-violet-950/45">
-                          <div className="min-w-0">
-                            <p className="truncate font-bold text-violet-950 dark:text-white">{item.officer}</p>
-                            <p className="mt-0.5 text-[11px] text-violet-700 dark:text-violet-300 tabular-nums">
-                              {item.projectsCount} {pickLang(lang, 'ව්‍යාපෘති', 'திட்டம்', 'projects')} · {item.parcelsCount} {pickLang(lang, 'බිම් කොටස්', 'காணிகள்', 'parcels')} · {item.actionsCount} {pickLang(lang, 'ක්‍රියා', 'செயல்கள்', 'actions')}
-                            </p>
+                  {!isLandowner && (
+                    <div className="royal-glass rounded-2xl p-5 lg:col-span-5">
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <UserCheck className="h-4 w-4 text-violet-700 dark:text-amber-400" />
+                            <h3 className="text-sm font-bold text-violet-950 dark:text-white">
+                              {pickLang(
+                                lang,
+                                'විෂය නිලධාරියාගේ නම අනුව කාර්යසාධනය (Audit Log)',
+                                'விடய அலுவலர் செயல்திறன் (Audit Log)',
+                                'Subject Officer Performance (Audit Log)'
+                              )}
+                            </h3>
                           </div>
-                          <div className="text-right shrink-0">
-                            <p className="font-mono font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
-                              {item.completedParcels}/{item.parcelsCount}
-                            </p>
-                            <p className="text-[10px] text-violet-600 dark:text-violet-300">
-                              {pickLang(lang, 'සම්පූර්ණ', 'முடிந்தது', 'Completed')}
-                            </p>
-                          </div>
+                          <p className="mt-0.5 text-[11px] text-violet-700/85 dark:text-violet-300">
+                            {pickLang(
+                              lang,
+                              'සියලුම පද්ධති පරිපාලක, පරිපාලන නිලධාරී සහ විෂය නිලධාරීන් සඳහා විවෘතයි',
+                              'அனைத்து அதிகாரிகளுக்கும் செயல்திறன் விவரம்',
+                              'Visible across System Admin, Admin Officers & all Subject Officers'
+                            )}
+                          </p>
                         </div>
-                      ))}
+                        <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums dark:text-amber-300">
+                          {metrics.officerPerformance.length} {pickLang(lang, 'නිලධාරීන්', 'அலுவலர்கள்', 'Officers')}
+                        </span>
+                      </div>
+
+                      <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
+                        {metrics.officerPerformance.map((item) => (
+                          <div key={item.officer} className="rounded-xl border border-violet-200/70 bg-white/75 px-3.5 py-2.5 text-xs dark:border-violet-800 dark:bg-violet-950/55">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="truncate font-bold text-violet-950 dark:text-white">
+                                  {item.officer}
+                                  {item.userId ? (
+                                    <span className="ml-1.5 font-mono text-[10px] font-medium text-violet-600 dark:text-violet-300">
+                                      ({item.userId})
+                                    </span>
+                                  ) : null}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-violet-700 tabular-nums dark:text-violet-300">
+                                  {item.actionsCount} {pickLang(lang, 'ක්‍රියා (Audit)', 'செயல்கள்', 'audit actions')}
+                                  {item.todayActionsCount > 0
+                                    ? ` · ${item.todayActionsCount} ${pickLang(lang, 'අද දින', 'இன்று', 'today')}`
+                                    : ''}
+                                  {' · '}
+                                  {item.auditProjectsCount || item.projectsCount} {pickLang(lang, 'ව්‍යාපෘති', 'திட்டம்', 'projects')} ·{' '}
+                                  {item.auditParcelsCount || item.parcelsCount} {pickLang(lang, 'බිම් කොටස්', 'காணிகள்', 'parcels')}
+                                </p>
+                                {item.topModules && (
+                                  <p className="mt-0.5 truncate font-mono text-[10px] text-amber-800 dark:text-amber-300">
+                                    {item.topModules}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="shrink-0 text-right">
+                                <p className="font-mono font-extrabold text-emerald-700 tabular-nums dark:text-emerald-400">
+                                  {item.actionsCount}
+                                </p>
+                                <p className="text-[10px] text-violet-600 dark:text-violet-300">
+                                  {item.lastActiveAt ? item.lastActiveAt.slice(0, 10) : pickLang(lang, 'සක්‍රියයි', 'செயலில்', 'Active')}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </section>
 
                 {/* 18-Step Legal Workflow Pipeline */}
@@ -2105,11 +2458,11 @@ export default function App() {
                         </button>
                       )}
 
-                      {canPrintData && (
+                      {!isLandowner && (
                         <button
                           type="button"
                           onClick={() => window.print()}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100 dark:bg-amber-500/20 dark:text-amber-200"
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-700 via-violet-700 to-purple-700 px-4 py-1.5 text-xs font-bold text-white shadow-md hover:opacity-95"
                         >
                           <Printer className="h-3.5 w-3.5" />
                           {t(lang, 'printReport')}
@@ -2196,8 +2549,8 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Projects Register Table */}
-                <div className="royal-glass overflow-hidden rounded-2xl">
+                {/* Projects Register Table (Screen Only) */}
+                <div className="no-print royal-glass overflow-hidden rounded-2xl">
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead>
@@ -2372,7 +2725,7 @@ export default function App() {
 
                   return (
                     <div
-                      className="fixed inset-0 z-40 flex items-center justify-center bg-violet-950/65 p-3 backdrop-blur-sm sm:p-6"
+                      className="no-print fixed inset-0 z-40 flex items-center justify-center bg-violet-950/65 p-3 backdrop-blur-sm sm:p-6"
                       onClick={() => setInspectedProjectId(null)}
                     >
                       <div
@@ -2829,15 +3182,205 @@ export default function App() {
                   );
                 })()}
 
+                {/* Official Filtered Projects & Parcels Print Report (Print Only) */}
+                {!noticePrintTarget && !gazettePreviewTarget && (
+                  <div className="hidden print-only rounded-none bg-white p-4 text-xs text-slate-900">
+                    <div className="border-b-2 border-slate-800 pb-3 text-center">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                        මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය · ඉඩම් අත්පත් කර ගැනීමේ අංශය (Divisional Secretariat – Matara)
+                      </p>
+                      <h2 className="mt-1 text-base font-extrabold text-slate-900">
+                        පෙරහන් කළ ව්‍යාපෘති සහ බිම් කොටස් ප්‍රගති වාර්තාව (Filtered Projects Progress Report)
+                      </h2>
+                      <p className="mt-1 text-[11px] text-slate-600">
+                        නිකුත් කළ දිනය: {new Date().toISOString().slice(0, 10)} · තත්ත්වය: {statusFilter} · GN වසම: {gnFilter} · අදියර: {stageFilter === 'All' ? 'All' : stageFilter}
+                        {searchQuery.trim() ? ` · සෙවුම: "${searchQuery.trim()}"` : ''}
+                      </p>
+                    </div>
+
+                    {(() => {
+                      const phaseCodes =
+                        phaseFilter !== 'All'
+                          ? new Set(ACQUISITION_STAGES.filter((s) => s.phase === phaseFilter).map((s) => s.code))
+                          : null;
+                      let grandParcels = 0;
+                      let grandHa = 0;
+                      let grandComp = 0;
+                      let grandInterest = 0;
+                      let grandPaid = 0;
+
+                      const printRows = filteredProjects.map((proj, idx) => {
+                        const prCodeNorm = (proj.project_code || '').trim().toLowerCase();
+                        const allPrParcels = visibleParcels.filter(
+                          (pcl) =>
+                            pcl.project_id === proj.id ||
+                            (Boolean(prCodeNorm) && (pcl.project_code || '').trim().toLowerCase() === prCodeNorm)
+                        );
+                        const matchingParcels = allPrParcels.filter((pcl) => {
+                          if (stageFilter !== 'All' && pcl.current_status !== stageFilter) return false;
+                          if (phaseCodes && !phaseCodes.has(pcl.current_status)) return false;
+                          return true;
+                        });
+                        const pclRefs = new Set<string>();
+                        matchingParcels.forEach((p) => {
+                          if (p.id) pclRefs.add(p.id.trim().toLowerCase());
+                          if (p.parcel_id) pclRefs.add(p.parcel_id.trim().toLowerCase());
+                          if (p.parcel_number) pclRefs.add(p.parcel_number.trim().toLowerCase());
+                        });
+
+                        const parcelHa = matchingParcels.reduce((s, p) => s + parseExtentToHectares(p.land_extent), 0);
+                        const projHa = parseExtentToHectares(proj.total_land_extent || '');
+                        const kmlHa = matchingParcels.reduce(
+                          (s, p) => s + ((dataset.parcel_gis_media[p.id]?.areaSqMeters || 0) / 10000),
+                          0
+                        );
+                        const effectiveHa = parcelHa > 0 ? parcelHa : projHa > 0 ? projHa : kmlHa;
+
+                        const projComps = dataset.land_compensation.filter(
+                          (c) =>
+                            (c.parcel_id && pclRefs.has(c.parcel_id.trim().toLowerCase())) ||
+                            (stageFilter === 'All' &&
+                              phaseFilter === 'All' &&
+                              Boolean(prCodeNorm) &&
+                              (c.project_code || '').trim().toLowerCase() === prCodeNorm)
+                        );
+                        const projInts = dataset.land_interest.filter(
+                          (i) =>
+                            (i.parcel_id && pclRefs.has(i.parcel_id.trim().toLowerCase())) ||
+                            (stageFilter === 'All' &&
+                              phaseFilter === 'All' &&
+                              Boolean(prCodeNorm) &&
+                              (i.project_code || '').trim().toLowerCase() === prCodeNorm)
+                        );
+                        const compSum = projComps.reduce((s, c) => s + (c.compensation_amount || 0), 0);
+                        const intSum = projInts.reduce((s, i) => s + (i.interest_amount || i.compensation_amount || 0), 0);
+                        const settledComp = projComps
+                          .filter((c) => isRecordSettledStatus(c.current_status) || Boolean(c.payment_date))
+                          .reduce((s, c) => s + (c.compensation_amount || 0), 0);
+                        const settledInt = projInts
+                          .filter((i) => isRecordSettledStatus(i.current_status) || Boolean(i.payment_date))
+                          .reduce((s, i) => s + (i.net_interest_amount ?? (i.interest_amount || i.compensation_amount || 0)), 0);
+                        const explicitPay = dataset.land_payments
+                          .filter((pay) => pay.parcel_id && pclRefs.has(pay.parcel_id.trim().toLowerCase()))
+                          .reduce((s, pay) => s + (pay.amount || 0), 0);
+                        const paidSum = Math.max(explicitPay, settledComp + settledInt);
+
+                        grandParcels += matchingParcels.length;
+                        grandHa += effectiveHa;
+                        grandComp += compSum;
+                        grandInterest += intSum;
+                        grandPaid += paidSum;
+
+                        const stageSummary = Array.from(
+                          new Set(
+                            matchingParcels.map((pcl) => {
+                              const st = ACQUISITION_STAGES.find((x) => x.code === pcl.current_status);
+                              return pcl.sub_status || (st ? `${st.stepNo}. ${st.labelSi}` : pcl.current_status);
+                            })
+                          )
+                        )
+                          .slice(0, 2)
+                          .join(' / ');
+
+                        return (
+                          <tr key={proj.id} className="border-b border-slate-300 align-top">
+                            <td className="px-2 py-1.5 font-mono">{idx + 1}</td>
+                            <td className="px-2 py-1.5 font-mono font-bold whitespace-nowrap">{proj.project_code}</td>
+                            <td className="px-2 py-1.5">
+                              <div className="font-bold">{proj.project_name}</div>
+                              <div className="text-[10px] text-slate-600">
+                                {proj.requesting_institution} {proj.gazette_number ? `· Gazette: ${proj.gazette_number}` : ''}
+                              </div>
+                              {stageSummary && (
+                                <div className="text-[10px] text-slate-700">{stageSummary}</div>
+                              )}
+                            </td>
+                            <td className="px-2 py-1.5">{proj.gn_division || '—'}</td>
+                            <td className="px-2 py-1.5">{proj.status}</td>
+                            <td className="px-2 py-1.5 text-right font-mono font-bold tabular-nums">{matchingParcels.length}</td>
+                            <td className="px-2 py-1.5 text-right font-mono tabular-nums">{effectiveHa.toFixed(4)} ha</td>
+                            <td className="px-2 py-1.5 text-right font-mono tabular-nums">{compSum.toLocaleString()}</td>
+                            <td className="px-2 py-1.5 text-right font-mono tabular-nums">{intSum.toLocaleString()}</td>
+                            <td className="px-2 py-1.5 text-right font-mono font-bold tabular-nums">{paidSum.toLocaleString()}</td>
+                          </tr>
+                        );
+                      });
+
+                      return (
+                        <>
+                          <table className="mt-3 w-full border-collapse text-left text-[11px]">
+                            <thead>
+                              <tr className="border-y-2 border-slate-800 bg-slate-100 font-bold text-slate-900">
+                                <th className="px-2 py-2">#</th>
+                                <th className="px-2 py-2">කේතය</th>
+                                <th className="px-2 py-2">ව්‍යාපෘතිය සහ වත්මන් පියවර</th>
+                                <th className="px-2 py-2">GN වසම</th>
+                                <th className="px-2 py-2">තත්ත්වය</th>
+                                <th className="px-2 py-2 text-right">බිම් කොටස්</th>
+                                <th className="px-2 py-2 text-right">භූමි ප්‍රමාණය</th>
+                                <th className="px-2 py-2 text-right">වන්දි (LKR)</th>
+                                <th className="px-2 py-2 text-right">පොලී (LKR)</th>
+                                <th className="px-2 py-2 text-right">ගෙවූ මුදල</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {printRows.length === 0 ? (
+                                <tr>
+                                  <td colSpan={10} className="py-6 text-center text-slate-500">
+                                    තෝරාගත් පෙරහන් වලට ගැළපෙන ව්‍යාපෘති නැත.
+                                  </td>
+                                </tr>
+                              ) : (
+                                printRows
+                              )}
+                            </tbody>
+                            <tfoot>
+                              <tr className="border-t-2 border-slate-800 bg-slate-100 font-extrabold text-slate-900">
+                                <td colSpan={5} className="px-2 py-2 text-right">
+                                  මුළු එකතුව ({filteredProjects.length} ව්‍යාපෘති):
+                                </td>
+                                <td className="px-2 py-2 text-right font-mono tabular-nums">{grandParcels}</td>
+                                <td className="px-2 py-2 text-right font-mono tabular-nums">{grandHa.toFixed(4)} ha</td>
+                                <td className="px-2 py-2 text-right font-mono tabular-nums">{grandComp.toLocaleString()}</td>
+                                <td className="px-2 py-2 text-right font-mono tabular-nums">{grandInterest.toLocaleString()}</td>
+                                <td className="px-2 py-2 text-right font-mono tabular-nums">{grandPaid.toLocaleString()}</td>
+                              </tr>
+                            </tfoot>
+                          </table>
+
+                          <div className="mt-10 grid grid-cols-3 gap-6 text-center text-[11px] text-slate-700">
+                            <div className="border-t border-slate-400 pt-1.5">සකස් කළේ (විෂය නිලධාරී)</div>
+                            <div className="border-t border-slate-400 pt-1.5">පරීක්ෂා කළේ (පරිපාලන නිලධාරී)</div>
+                            <div className="border-t border-slate-400 pt-1.5">ප්‍රාදේශීය ලේකම් (මාතර)</div>
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
+
                 {/* Complete Full-Schema Data Entry & Audit Registers Workbench */}
-                <AllRegistersWorkbench
-                  lang={lang}
-                  dataset={dataset}
-                  canMutate={canMutateData}
-                  onOpenModal={(target) => setCrudModal(target)}
-                  onDeleteRecord={handleDeleteRecord}
-                />
+                <div className="no-print">
+                  <AllRegistersWorkbench
+                    lang={lang}
+                    dataset={dataset}
+                    canMutate={canMutateData}
+                    onOpenModal={(target) => setCrudModal(target)}
+                    onDeleteRecord={handleDeleteRecord}
+                  />
+                </div>
               </div>
+            )}
+
+            {activeTab === 'payment_verify' && !isLandowner && (
+              <PaymentVerificationView
+                lang={lang}
+                dataset={dataset}
+                currentOfficerName={currentUser?.full_name || currentUser?.username || 'Officer'}
+                canVerify={!isLandowner}
+                canPrint={!isLandowner}
+                onSaveVerification={handleSavePaymentVerification}
+              />
             )}
 
             {activeTab === 'map' && (
@@ -2942,7 +3485,7 @@ export default function App() {
       />
 
       {pendingSheetMutation && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-violet-950/60 p-4 backdrop-blur-sm">
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-violet-950/60 p-4 backdrop-blur-sm">
           <div className="royal-glass w-full max-w-md rounded-2xl p-5 shadow-2xl">
             <h4 className="text-sm font-bold text-violet-950 dark:text-white">
               {pickLang(
@@ -2993,7 +3536,7 @@ export default function App() {
 
       {gazettePreviewTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-violet-950/75 p-4 backdrop-blur-sm"
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-violet-950/75 p-4 backdrop-blur-sm"
           onClick={() => setGazettePreviewTarget(null)}
         >
           <div

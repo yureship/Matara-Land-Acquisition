@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Calculator, Edit3, ExternalLink, FileText, Plus, Printer, ShieldAlert, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { Calculator, Download, Edit3, ExternalLink, FileText, Plus, Printer, Search, ShieldAlert, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { pickLang, stageLabel } from '../i18n/labels';
+import { buildSingleTableWorkbook, downloadBlob } from '../utils/excelExport';
 import {
   ACQUISITION_STAGES,
   BI13_SUB_STATUSES,
@@ -2567,13 +2568,94 @@ export function AllRegistersWorkbench({
   onDeleteRecord,
 }: AllRegistersWorkbenchProps) {
   const [activeSheet, setActiveSheet] = useState<'person' | 'compensation' | 'interest' | 'payment' | 'audit'>('compensation');
+  const [auditProjectFilter, setAuditProjectFilter] = useState('');
+  const [auditParcelFilter, setAuditParcelFilter] = useState('');
+  const [auditPersonFilter, setAuditPersonFilter] = useState('');
+  const [auditUserFilter, setAuditUserFilter] = useState('');
+  const [auditDateMode, setAuditDateMode] = useState<'all' | 'today_onwards'>('all');
+
+  const todayIsoDate = useMemo(() => new Date().toISOString().slice(0, 10), []);
+
+  const filteredAuditLogs = useMemo(() => {
+    const pq = auditProjectFilter.trim().toLowerCase();
+    const pclq = auditParcelFilter.trim().toLowerCase();
+    const perq = auditPersonFilter.trim().toLowerCase();
+    const uq = auditUserFilter.trim().toLowerCase();
+    return dataset.audit_log.filter((a) => {
+      if (auditDateMode === 'today_onwards') {
+        const d = (a.created_at || '').slice(0, 10);
+        if (!d || d < todayIsoDate) return false;
+      }
+      if (pq) {
+        const matchProj =
+          (a.project_code || '').toLowerCase().includes(pq) ||
+          (a.record_id || '').toLowerCase().includes(pq) ||
+          (a.new_value || '').toLowerCase().includes(pq);
+        if (!matchProj) return false;
+      }
+      if (pclq) {
+        const matchParcel =
+          (a.parcel_id || '').toLowerCase().includes(pclq) ||
+          (a.record_id || '').toLowerCase().includes(pclq) ||
+          (a.new_value || '').toLowerCase().includes(pclq);
+        if (!matchParcel) return false;
+      }
+      if (perq) {
+        const matchPerson =
+          (a.person_id || '').toLowerCase().includes(perq) ||
+          (a.record_id || '').toLowerCase().includes(perq) ||
+          (a.new_value || '').toLowerCase().includes(perq);
+        if (!matchPerson) return false;
+      }
+      if (uq) {
+        const matchUser =
+          (a.user_id || '').toLowerCase().includes(uq) ||
+          (a.username || '').toLowerCase().includes(uq);
+        if (!matchUser) return false;
+      }
+      return true;
+    });
+  }, [dataset.audit_log, auditProjectFilter, auditParcelFilter, auditPersonFilter, auditUserFilter, auditDateMode, todayIsoDate]);
+
+  const handleExportAuditExcel = () => {
+    const headers = [
+      'id',
+      'created_at',
+      'user_id',
+      'username',
+      'action',
+      'module',
+      'project_code',
+      'parcel_id',
+      'person_id',
+      'record_id',
+      'previous_value',
+      'new_value',
+    ];
+    const rows = filteredAuditLogs.map((a) => [
+      a.id,
+      a.created_at,
+      a.user_id,
+      a.username,
+      a.action,
+      a.module,
+      a.project_code || '',
+      a.parcel_id || '',
+      a.person_id || '',
+      a.record_id,
+      a.previous_value,
+      a.new_value,
+    ]);
+    const blob = buildSingleTableWorkbook('audit_logs', headers, rows);
+    downloadBlob(blob, `Matara_Audit_Logs_${todayIsoDate}.xlsx`);
+  };
 
   const tabs: Array<{ id: typeof activeSheet; label: string; count: number }> = [
     { id: 'person', label: pickLang(lang, 'හිමිකරුවන් (Land_person)', 'உரிமையாளர்கள்', 'Claimants (Land_person)'), count: dataset.Land_person.length },
     { id: 'compensation', label: pickLang(lang, 'වන්දි (land_compensation)', 'நட்டஈடு', 'Compensation'), count: dataset.land_compensation.length },
     { id: 'interest', label: pickLang(lang, 'පොලී (land_interest)', 'வட்டி', 'Interest'), count: dataset.land_interest.length },
     { id: 'payment', label: pickLang(lang, 'ගෙවීම් (land_payments)', 'கொடுப்பனவுகள்', 'Payments'), count: dataset.land_payments.length },
-    { id: 'audit', label: pickLang(lang, 'විගණන ලොගය (audit_log)', 'தணிக்கைப் பதிவு', 'Audit Log'), count: dataset.audit_log.length },
+    { id: 'audit', label: pickLang(lang, 'විගණන ලොගය (audit_logs)', 'தணிக்கைப் பதிவு', 'Audit Logs'), count: dataset.audit_log.length },
   ];
 
   return (
@@ -2856,36 +2938,137 @@ export function AllRegistersWorkbench({
         )}
 
         {activeSheet === 'audit' && (
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-violet-200/70 text-violet-700 dark:border-violet-800 dark:text-violet-300">
-                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'වේලාව', 'நேரம்', 'Timestamp')}</th>
-                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'නිලධාරියා', 'அலுவலர்', 'User')}</th>
-                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'ක්‍රියාව', 'செயல்', 'Action')}</th>
-                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'වගුව', 'பகுதி', 'Module')}</th>
-                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'විස්තරය', 'விவரம்', 'Change Summary')}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
-              {dataset.audit_log.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-3 py-6 text-center text-violet-500">
-                    {pickLang(lang, 'තවම විගණන සටහන් නැත.', 'இன்னும் தணிக்கைப் பதிவுகள் இல்லை.', 'No audit entries recorded in this session yet.')}
-                  </td>
+          <div className="space-y-3">
+            {/* Multi-field Search & Date Filter Bar for Audit Logs */}
+            <div className="rounded-xl border border-violet-200/80 bg-violet-50/70 p-3 dark:border-violet-800 dark:bg-violet-950/60">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="relative">
+                  <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-violet-400" />
+                  <input
+                    type="text"
+                    value={auditProjectFilter}
+                    onChange={(e) => setAuditProjectFilter(e.target.value)}
+                    placeholder="project_code..."
+                    className="w-full rounded-lg border border-violet-200 bg-white py-1.5 pl-8 pr-2 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={auditParcelFilter}
+                  onChange={(e) => setAuditParcelFilter(e.target.value)}
+                  placeholder="parcel_id..."
+                  className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+                <input
+                  type="text"
+                  value={auditPersonFilter}
+                  onChange={(e) => setAuditPersonFilter(e.target.value)}
+                  placeholder="person_id..."
+                  className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+                <input
+                  type="text"
+                  value={auditUserFilter}
+                  onChange={(e) => setAuditUserFilter(e.target.value)}
+                  placeholder="user_id / username..."
+                  className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={auditDateMode}
+                    onChange={(e) => setAuditDateMode(e.target.value as 'all' | 'today_onwards')}
+                    className="flex-1 rounded-lg border border-violet-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                  >
+                    <option value="all">{pickLang(lang, 'සියල්ල (Sheet + අද සිට)', 'அனைத்தும்', 'All (Sheet + Live)')}</option>
+                    <option value="today_onwards">{pickLang(lang, `අද සිට (${todayIsoDate}+)`, `இன்று முதல் (${todayIsoDate}+)`, `Today Onwards (${todayIsoDate}+)`)}</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleExportAuditExcel}
+                    className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-amber-400/30 dark:bg-violet-900 dark:text-amber-200"
+                    title="Export filtered audit logs (.xlsx)"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-violet-700 dark:text-violet-300">
+                <span>
+                  {pickLang(
+                    lang,
+                    `පෙන්වන විගණන සටහන්: ${filteredAuditLogs.length} / ${dataset.audit_log.length}`,
+                    `காட்டப்படும் பதிவுகள்: ${filteredAuditLogs.length} / ${dataset.audit_log.length}`,
+                    `Showing ${filteredAuditLogs.length} of ${dataset.audit_log.length} audit entries (Google Sheet audit_logs + Live)`
+                  )}
+                </span>
+                {(auditProjectFilter || auditParcelFilter || auditPersonFilter || auditUserFilter || auditDateMode !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuditProjectFilter('');
+                      setAuditParcelFilter('');
+                      setAuditPersonFilter('');
+                      setAuditUserFilter('');
+                      setAuditDateMode('all');
+                    }}
+                    className="font-semibold text-amber-700 hover:underline dark:text-amber-300"
+                  >
+                    {pickLang(lang, 'පෙරහන් හිස් කරන්න', 'வடிகட்டியை மீட்டமை', 'Clear filters')}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-violet-200/70 text-violet-700 dark:border-violet-800 dark:text-violet-300">
+                  <th className="px-3 py-2 font-semibold">{pickLang(lang, 'වේලාව (created_at)', 'நேரம்', 'Timestamp')}</th>
+                  <th className="px-3 py-2 font-semibold">{pickLang(lang, 'නිලධාරි (user_id)', 'பயனர்', 'User')}</th>
+                  <th className="px-3 py-2 font-semibold">{pickLang(lang, 'ක්‍රියාව / වගුව', 'செயல் / பகுதி', 'Action / Module')}</th>
+                  <th className="px-3 py-2 font-semibold">Project / Parcel / Person</th>
+                  <th className="px-3 py-2 font-semibold">{pickLang(lang, 'පෙර අගය', 'முந்தைய', 'Previous')}</th>
+                  <th className="px-3 py-2 font-semibold">{pickLang(lang, 'නව අගය / විස්තරය', 'புதிய', 'New Value')}</th>
                 </tr>
-              ) : (
-                dataset.audit_log.map((a) => (
-                  <tr key={a.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
-                    <td className="px-3 py-2.5 font-mono tabular-nums text-violet-700 dark:text-violet-300">{a.created_at.slice(0, 19).replace('T', ' ')}</td>
-                    <td className="px-3 py-2.5 font-semibold text-violet-950 dark:text-white">{a.username}</td>
-                    <td className="px-3 py-2.5 font-semibold text-amber-700 dark:text-amber-300">{a.action}</td>
-                    <td className="px-3 py-2.5 font-mono text-violet-700 dark:text-violet-200">{a.module}</td>
-                    <td className="px-3 py-2.5 text-violet-800 dark:text-violet-200">{a.new_value}</td>
+              </thead>
+              <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
+                {filteredAuditLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-6 text-center text-violet-500">
+                      {pickLang(lang, 'තෝරාගත් පෙරහනට ගැළපෙන විගණන සටහන් නැත.', 'தணிக்கைப் பதிவுகள் இல்லை.', 'No audit entries match the selected filters.')}
+                    </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  filteredAuditLogs.slice(0, 250).map((a) => (
+                    <tr key={a.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
+                      <td className="px-3 py-2.5 font-mono text-[11px] tabular-nums text-violet-700 whitespace-nowrap dark:text-violet-300">
+                        {(a.created_at || '').slice(0, 19).replace('T', ' ')}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <p className="font-semibold text-violet-950 dark:text-white">{a.username}</p>
+                        {a.user_id && a.user_id !== a.username && (
+                          <p className="font-mono text-[10px] text-violet-600 dark:text-amber-300">{a.user_id}</p>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span className="font-semibold text-amber-700 dark:text-amber-300">{a.action}</span>
+                        <p className="font-mono text-[11px] text-violet-700 dark:text-violet-200">{a.module}</p>
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-[11px] text-violet-800 dark:text-violet-200">
+                        {a.project_code && <div>P: {a.project_code}</div>}
+                        {a.parcel_id && <div>L: {a.parcel_id}</div>}
+                        {a.person_id && <div>O: {a.person_id}</div>}
+                        {!a.project_code && !a.parcel_id && !a.person_id && <span>{a.record_id || '—'}</span>}
+                      </td>
+                      <td className="max-w-[180px] truncate px-3 py-2.5 text-violet-600 dark:text-violet-300" title={a.previous_value}>
+                        {a.previous_value || '—'}
+                      </td>
+                      <td className="max-w-[260px] px-3 py-2.5 text-violet-900 dark:text-violet-100">{a.new_value || '—'}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>

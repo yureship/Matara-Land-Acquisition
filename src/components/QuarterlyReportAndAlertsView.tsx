@@ -181,10 +181,17 @@ export function QuarterlyReportAndAlertsView({
 
   const matrixRows = useMemo(() => {
     return dataset.Land_projects.filter((proj) => !proj.start_date || proj.start_date <= quarterCutoff).map((proj, index) => {
+      const projCodeNorm = (proj.project_code || '').trim().toLowerCase();
       const projParcels = dataset.land_parcel.filter(
-        (pcl) => pcl.project_id === proj.id && (!pcl.status_date || pcl.status_date <= quarterCutoff)
+        (pcl) =>
+          (pcl.project_id === proj.id ||
+            (Boolean(projCodeNorm) && (pcl.project_code || '').trim().toLowerCase() === projCodeNorm)) &&
+          (!pcl.status_date || pcl.status_date <= quarterCutoff)
       );
-      const totalHectares = projParcels.reduce((sum, pcl) => sum + parseExtentToHectares(pcl.land_extent), 0);
+      const parcelHa = projParcels.reduce((sum, pcl) => sum + parseExtentToHectares(pcl.land_extent), 0);
+      const projHa = parseExtentToHectares(proj.total_land_extent || '');
+      const kmlHa = projParcels.reduce((sum, pcl) => sum + ((dataset.parcel_gis_media[pcl.id]?.areaSqMeters || 0) / 10000), 0);
+      const totalHectares = parcelHa > 0 ? parcelHa : projHa > 0 ? projHa : kmlHa;
       const counts: Record<string, number> = {};
       for (const col of QUARTERLY_PODU_COLUMNS) {
         counts[col] = 0;
@@ -229,7 +236,7 @@ export function QuarterlyReportAndAlertsView({
         rowTotal,
       };
     });
-  }, [dataset.Land_projects, dataset.land_parcel, dataset.custom_statuses, quarterCutoff]);
+  }, [dataset.Land_projects, dataset.land_parcel, dataset.custom_statuses, dataset.parcel_gis_media, quarterCutoff]);
 
   const matrixFooterTotals = useMemo(() => {
     const colSums: Record<string, number> = {};
@@ -323,36 +330,36 @@ export function QuarterlyReportAndAlertsView({
         totalInterest: 0,
       };
 
+      const projCodeNorm = (proj.project_code || '').trim().toLowerCase();
       const projParcels = dataset.land_parcel.filter(
         (pcl) =>
           pcl.project_id === proj.id ||
-          (Boolean(proj.project_code) && pcl.project_code?.toLowerCase() === proj.project_code.toLowerCase())
+          (Boolean(projCodeNorm) && (pcl.project_code || '').trim().toLowerCase() === projCodeNorm)
       );
       const parcelIds = new Set<string>();
       projParcels.forEach((p) => {
-        if (p.id) parcelIds.add(p.id);
-        if (p.parcel_id) parcelIds.add(p.parcel_id);
-        if (p.parcel_number) parcelIds.add(p.parcel_number);
+        if (p.id) parcelIds.add(p.id.trim().toLowerCase());
+        if (p.parcel_id) parcelIds.add(p.parcel_id.trim().toLowerCase());
+        if (p.parcel_number) parcelIds.add(p.parcel_number.trim().toLowerCase());
       });
+      const hasParcelMatch = (val?: string) => Boolean(val) && parcelIds.has(val!.trim().toLowerCase());
+      const hasProjMatch = (val?: string) =>
+        Boolean(projCodeNorm) && Boolean(val) && val!.trim().toLowerCase() === projCodeNorm;
 
       const projPersons = dataset.Land_person.filter(
-        (per) =>
-          parcelIds.has(per.parcel_id) ||
-          (Boolean(proj.project_code) && per.project_code?.toLowerCase() === proj.project_code.toLowerCase())
+        (per) => hasParcelMatch(per.parcel_id) || hasProjMatch(per.project_code)
       );
       const projComps = dataset.land_compensation.filter(
-        (c) =>
-          parcelIds.has(c.parcel_id) ||
-          (Boolean(proj.project_code) && c.project_code?.toLowerCase() === proj.project_code.toLowerCase())
+        (c) => hasParcelMatch(c.parcel_id) || hasProjMatch(c.project_code)
       );
       const projInterests = dataset.land_interest.filter(
-        (i) =>
-          parcelIds.has(i.parcel_id) ||
-          (Boolean(proj.project_code) && i.project_code?.toLowerCase() === proj.project_code.toLowerCase())
+        (i) => hasParcelMatch(i.parcel_id) || hasProjMatch(i.project_code)
       );
 
       const parcelHa = projParcels.reduce((s, p) => s + parseExtentToHectares(p.land_extent), 0);
-      const projectHa = parcelHa > 0 ? parcelHa : parseExtentToHectares(proj.total_land_extent || '');
+      const projHa = parseExtentToHectares(proj.total_land_extent || '');
+      const kmlHa = projParcels.reduce((s, p) => s + ((dataset.parcel_gis_media[p.id]?.areaSqMeters || 0) / 10000), 0);
+      const projectHa = parcelHa > 0 ? parcelHa : projHa > 0 ? projHa : kmlHa;
 
       entry.projectCount += 1;
       entry.parcelCount += projParcels.length;
@@ -662,22 +669,51 @@ export function QuarterlyReportAndAlertsView({
       const rows = dataset.Land_projects.filter(
         (pr) => matchProject(pr.id, pr.project_code) && matchGn(pr.gn_division) && inDateRange(pr.start_date)
       ).map((pr) => {
+        const prCodeNorm = (pr.project_code || '').trim().toLowerCase();
         const pcls = dataset.land_parcel.filter(
-          (p) => p.project_id === pr.id || p.project_code?.toLowerCase() === pr.project_code.toLowerCase()
+          (p) =>
+            p.project_id === pr.id ||
+            (Boolean(prCodeNorm) && (p.project_code || '').trim().toLowerCase() === prCodeNorm)
         );
+        const pclRefs = new Set<string>();
+        pcls.forEach((p) => {
+          if (p.id) pclRefs.add(p.id.trim().toLowerCase());
+          if (p.parcel_id) pclRefs.add(p.parcel_id.trim().toLowerCase());
+          if (p.parcel_number) pclRefs.add(p.parcel_number.trim().toLowerCase());
+        });
         const compSum = dataset.land_compensation
-          .filter((c) => pcls.some((p) => p.id === c.parcel_id || p.parcel_id === c.parcel_id) || c.project_code === pr.project_code)
+          .filter(
+            (c) =>
+              (c.parcel_id && pclRefs.has(c.parcel_id.trim().toLowerCase())) ||
+              (Boolean(prCodeNorm) && (c.project_code || '').trim().toLowerCase() === prCodeNorm)
+          )
           .reduce((s, c) => s + (c.compensation_amount || 0), 0);
         const intSum = dataset.land_interest
-          .filter((i) => pcls.some((p) => p.id === i.parcel_id || p.parcel_id === i.parcel_id) || i.project_code === pr.project_code)
+          .filter(
+            (i) =>
+              (i.parcel_id && pclRefs.has(i.parcel_id.trim().toLowerCase())) ||
+              (Boolean(prCodeNorm) && (i.project_code || '').trim().toLowerCase() === prCodeNorm)
+          )
           .reduce((s, i) => s + (i.interest_amount || i.compensation_amount || 0), 0);
+
+        const parcelHa = pcls.reduce((s, p) => s + parseExtentToHectares(p.land_extent), 0);
+        const projHa = parseExtentToHectares(pr.total_land_extent || '');
+        const kmlHa = pcls.reduce((s, p) => s + ((dataset.parcel_gis_media[p.id]?.areaSqMeters || 0) / 10000), 0);
+        const effectiveHa = parcelHa > 0 ? parcelHa : projHa > 0 ? projHa : kmlHa;
+        const extentDisplay =
+          effectiveHa > 0
+            ? `${effectiveHa.toFixed(4)} ha`
+            : pr.total_land_extent?.trim()
+              ? pr.total_land_extent
+              : '0.0000 ha';
+
         return [
           pr.project_code,
           pr.project_name,
           pr.gn_division || '—',
           pr.status,
           pcls.length,
-          pr.total_land_extent || `${pcls.reduce((s, p) => s + parseExtentToHectares(p.land_extent), 0).toFixed(4)} ha`,
+          extentDisplay,
           compSum,
           intSum,
         ];
