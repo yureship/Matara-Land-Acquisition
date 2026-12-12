@@ -769,6 +769,16 @@ function mapNormalizedDataset(
       verification_note: getStr(r, ['verification_note', 'notes']),
       verified_by: getStr(r, ['verified_by']),
       verified_at: getStr(r, ['verified_at', 'created_at']),
+      record_stage: getStr(r, ['record_stage']) === 'officer_note' ? 'officer_note' : getStr(r, ['record_stage']) === 'ds_verified' ? 'ds_verified' : undefined,
+      verification_method: ((): PaymentVerificationRecord['verification_method'] => {
+        const m = getStr(r, ['verification_method']);
+        return m === 'digital' || m === 'physical' ? m : '';
+      })(),
+      physical_ref: getStr(r, ['physical_ref']),
+      digital_signature_hash: getStr(r, ['digital_signature_hash']),
+      prepared_by: getStr(r, ['prepared_by']),
+      prepared_by_role: getStr(r, ['prepared_by_role']),
+      verified_by_role: getStr(r, ['verified_by_role']),
     }));
     const seenV = new Set(sheetVerifications.map((v) => v.id));
     const mergedV = [...sheetVerifications];
@@ -897,6 +907,23 @@ function mapNormalizedDataset(
       created_by: getStr(r, ['created_by']),
       created_at: getStr(r, ['created_at']) || new Date().toISOString(),
       updated_at: getStr(r, ['updated_at']) || new Date().toISOString(),
+      signature_status: ((): IssuedDocumentRecord['signature_status'] => {
+        const st = getStr(r, ['signature_status']);
+        if (st === 'pending_ds_sign' || st === 'digitally_signed') return st;
+        return 'none';
+      })(),
+      signature_target_role: ((): IssuedDocumentRecord['signature_target_role'] => {
+        const tr = getStr(r, ['signature_target_role']);
+        if (tr === 'divisional_secretary' || tr === 'assistant_divisional_secretary' || tr === 'either_ds_ads') return tr;
+        return '';
+      })(),
+      forwarded_for_sign_by: getStr(r, ['forwarded_for_sign_by']),
+      forwarded_for_sign_at: getStr(r, ['forwarded_for_sign_at']),
+      signed_by: getStr(r, ['signed_by']),
+      signed_role: getStr(r, ['signed_role']),
+      signed_at: getStr(r, ['signed_at']),
+      digital_signature_hash: getStr(r, ['digital_signature_hash']),
+      digital_signature_note: getStr(r, ['digital_signature_note']),
       sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2,
     }));
     const seenDoc = new Set(parsedDocs.map((d) => d.id));
@@ -1178,7 +1205,8 @@ export async function mutateRecordInGoogleSheet(
         'id','doc_kind','notice_section_code','notice_section_label','project_id','project_code','project_name',
         'parcel_id','parcel_number','preliminary_plan_no','person_id','person_name','person_nic','my_no','your_no',
         'letter_date','recipient_name','recipient_address','subject','body_content','signatory_title','created_by',
-        'created_at','updated_at'
+        'created_at','updated_at','signature_status','signature_target_role','forwarded_for_sign_by',
+        'forwarded_for_sign_at','signed_by','signed_role','signed_at','digital_signature_hash','digital_signature_note'
       ];
       const endCol = colLetter(docHeaders.length - 1);
       const headerRes = await fetch(
@@ -1544,6 +1572,13 @@ export function serializePaymentVerificationForSheet(v: PaymentVerificationRecor
     verification_note: v.verification_note,
     verified_by: v.verified_by,
     verified_at: v.verified_at,
+    record_stage: v.record_stage || '',
+    verification_method: v.verification_method || '',
+    physical_ref: v.physical_ref || '',
+    digital_signature_hash: v.digital_signature_hash || '',
+    prepared_by: v.prepared_by || '',
+    prepared_by_role: v.prepared_by_role || '',
+    verified_by_role: v.verified_by_role || '',
   };
 }
 
@@ -1660,6 +1695,15 @@ export function serializeIssuedDocumentForSheet(doc: IssuedDocumentRecord): Reco
     created_by: doc.created_by,
     created_at: doc.created_at,
     updated_at: doc.updated_at,
+    signature_status: doc.signature_status || 'none',
+    signature_target_role: doc.signature_target_role || '',
+    forwarded_for_sign_by: doc.forwarded_for_sign_by || '',
+    forwarded_for_sign_at: doc.forwarded_for_sign_at || '',
+    signed_by: doc.signed_by || '',
+    signed_role: doc.signed_role || '',
+    signed_at: doc.signed_at || '',
+    digital_signature_hash: doc.digital_signature_hash || '',
+    digital_signature_note: doc.digital_signature_note || '',
   };
 }
 

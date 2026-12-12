@@ -1297,8 +1297,12 @@ export function LoginPortalPage({
       {/* Top Trilingual + Theme Bar */}
       <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-violet-700 via-purple-700 to-amber-500 text-white shadow-md">
-            <Landmark className="h-5 w-5" />
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/95 p-1 shadow-md ring-1 ring-amber-400/50">
+            <img
+              src="/assets/aistudio/images_7190501d.png"
+              alt="ශ්‍රී ලංකා රාජ්‍ය ලාංඡනය"
+              className="h-full w-full object-contain"
+            />
           </div>
           <div>
             <p className="text-sm font-bold text-violet-950 dark:text-amber-100">

@@ -232,6 +232,15 @@ interface StoredIssuedDocument {
   created_by: string;
   created_at: string;
   updated_at: string;
+  signature_status?: 'none' | 'pending_ds_sign' | 'digitally_signed';
+  signature_target_role?: 'divisional_secretary' | 'assistant_divisional_secretary' | 'either_ds_ads' | '';
+  forwarded_for_sign_by?: string;
+  forwarded_for_sign_at?: string;
+  signed_by?: string;
+  signed_role?: string;
+  signed_at?: string;
+  digital_signature_hash?: string;
+  digital_signature_note?: string;
 }
 
 interface AuthStore {
@@ -1530,7 +1539,7 @@ async function createServer() {
     res.json({ documents: store.issued_documents });
   });
 
-  app.post('/api/issued-documents', requireAuth, requireRole(OFFICER_ROLES), (req: AuthedRequest, res) => {
+  app.post('/api/issued-documents', requireAuth, requireRole(['subject_officer']), (req: AuthedRequest, res) => {
     const body = req.body as Partial<StoredIssuedDocument>;
     const docKind = body.doc_kind === 'notice' ? 'notice' : 'letter';
     const myNo = String(body.my_no || '').trim();
@@ -1547,6 +1556,14 @@ async function createServer() {
     }
 
     const now = new Date().toISOString();
+    const validTargetRole =
+      body.signature_target_role === 'divisional_secretary' ||
+      body.signature_target_role === 'assistant_divisional_secretary' ||
+      body.signature_target_role === 'either_ds_ads'
+        ? body.signature_target_role
+        : '';
+    const requestedPending = body.signature_status === 'pending_ds_sign' && Boolean(validTargetRole);
+
     const record: StoredIssuedDocument = {
       id: body.id && String(body.id).trim() ? String(body.id).trim() : `DOC-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
       doc_kind: docKind,
@@ -1572,12 +1589,26 @@ async function createServer() {
       created_by: String(body.created_by || req.sessionUser?.full_name || 'Officer').trim(),
       created_at: body.created_at ? String(body.created_at) : now,
       updated_at: now,
+      signature_status: requestedPending ? 'pending_ds_sign' : 'none',
+      signature_target_role: requestedPending ? validTargetRole : '',
+      forwarded_for_sign_by: requestedPending ? req.sessionUser?.full_name || 'Subject Officer' : '',
+      forwarded_for_sign_at: requestedPending ? now : '',
+      signed_by: '',
+      signed_role: '',
+      signed_at: '',
+      digital_signature_hash: '',
+      digital_signature_note: '',
     };
 
     const store = readStore();
     const existingIdx = store.issued_documents.findIndex((d) => d.id === record.id);
     if (existingIdx >= 0) {
-      store.issued_documents[existingIdx] = { ...store.issued_documents[existingIdx], ...record, created_at: store.issued_documents[existingIdx].created_at, updated_at: now };
+      store.issued_documents[existingIdx] = {
+        ...store.issued_documents[existingIdx],
+        ...record,
+        created_at: store.issued_documents[existingIdx].created_at,
+        updated_at: now,
+      };
     } else {
       store.issued_documents.unshift(record);
     }
@@ -1585,51 +1616,174 @@ async function createServer() {
     res.status(201).json({ document: record });
   });
 
-  app.patch('/api/issued-documents/:id', requireAuth, requireRole(OFFICER_ROLES), (req: AuthedRequest, res) => {
-    const store = readStore();
-    const idx = store.issued_documents.findIndex((d) => d.id === req.params.id);
-    if (idx === -1) {
-      res.status(404).json({ error: 'Issued document not found.' });
-      return;
-    }
-    const existing = store.issued_documents[idx];
-    const body = req.body as Partial<StoredIssuedDocument>;
-    const nextKind = body.doc_kind === 'notice' || body.doc_kind === 'letter' ? body.doc_kind : existing.doc_kind;
-    const nextMyNo = typeof body.my_no === 'string' ? body.my_no.trim() : existing.my_no;
-    if (nextKind === 'letter' && !nextMyNo) {
-      res.status(400).json({ error: 'මගේ අංකය (My No) is required for official letters.' });
-      return;
-    }
-    const updated: StoredIssuedDocument = {
-      ...existing,
-      doc_kind: nextKind,
-      notice_section_code: typeof body.notice_section_code === 'string' ? body.notice_section_code.trim() : existing.notice_section_code,
-      notice_section_label: typeof body.notice_section_label === 'string' ? body.notice_section_label.trim() : existing.notice_section_label,
-      project_id: typeof body.project_id === 'string' ? body.project_id.trim() : existing.project_id,
-      project_code: typeof body.project_code === 'string' ? body.project_code.trim() : existing.project_code,
-      project_name: typeof body.project_name === 'string' ? body.project_name.trim() : existing.project_name,
-      parcel_id: typeof body.parcel_id === 'string' ? body.parcel_id.trim() : existing.parcel_id,
-      parcel_number: typeof body.parcel_number === 'string' ? body.parcel_number.trim() : existing.parcel_number,
-      preliminary_plan_no: typeof body.preliminary_plan_no === 'string' ? body.preliminary_plan_no.trim() : existing.preliminary_plan_no,
-      person_id: typeof body.person_id === 'string' ? body.person_id.trim() : existing.person_id,
-      person_name: typeof body.person_name === 'string' ? body.person_name.trim() : existing.person_name,
-      person_nic: typeof body.person_nic === 'string' ? body.person_nic.trim().toUpperCase() : existing.person_nic,
-      my_no: nextMyNo,
-      your_no: typeof body.your_no === 'string' ? body.your_no.trim() : existing.your_no,
-      letter_date: typeof body.letter_date === 'string' ? body.letter_date.trim() : existing.letter_date,
-      recipient_name: typeof body.recipient_name === 'string' ? body.recipient_name.trim() : existing.recipient_name,
-      recipient_address: typeof body.recipient_address === 'string' ? body.recipient_address.trim() : existing.recipient_address,
-      subject: typeof body.subject === 'string' ? body.subject.trim() : existing.subject,
-      body_content: typeof body.body_content === 'string' ? body.body_content : existing.body_content,
-      signatory_title: typeof body.signatory_title === 'string' ? body.signatory_title.trim() : existing.signatory_title,
-      updated_at: new Date().toISOString(),
-    };
-    store.issued_documents[idx] = updated;
-    writeStore(store);
-    res.json({ document: updated });
-  });
+  app.patch(
+    '/api/issued-documents/:id',
+    requireAuth,
+    requireRole(['subject_officer', 'divisional_secretary', 'assistant_divisional_secretary']),
+    (req: AuthedRequest, res) => {
+      const store = readStore();
+      const idx = store.issued_documents.findIndex((d) => d.id === req.params.id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Issued document not found.' });
+        return;
+      }
+      const existing = store.issued_documents[idx];
+      const body = req.body as Partial<StoredIssuedDocument>;
+      const callerRole = req.sessionUser?.role;
+      const now = new Date().toISOString();
 
-  app.delete('/api/issued-documents/:id', requireAuth, requireRole(OFFICER_ROLES), (req: AuthedRequest, res) => {
+      // DS / Asst. DS can apply Digital Signature without modifying document text
+      if (callerRole === 'divisional_secretary' || callerRole === 'assistant_divisional_secretary') {
+        if (body.signature_status !== 'digitally_signed') {
+          res.status(403).json({
+            error: 'Divisional Secretary / Asst. DS can only apply a digital signature to documents.',
+          });
+          return;
+        }
+        const targetRole = existing.signature_target_role || '';
+        if (
+          (targetRole === 'divisional_secretary' && callerRole !== 'divisional_secretary') ||
+          (targetRole === 'assistant_divisional_secretary' && callerRole !== 'assistant_divisional_secretary')
+        ) {
+          res.status(403).json({
+            error: 'This document is routed to a specific signatory role for digital signature.',
+          });
+          return;
+        }
+        const updatedSigned: StoredIssuedDocument = {
+          ...existing,
+          signature_status: 'digitally_signed',
+          signed_by: req.sessionUser?.full_name || 'Signatory Officer',
+          signed_role: callerRole,
+          signed_at: now,
+          digital_signature_hash:
+            existing.digital_signature_hash ||
+            `DSIG-${crypto.randomBytes(6).toString('hex').toUpperCase()}`,
+          digital_signature_note:
+            typeof body.digital_signature_note === 'string'
+              ? body.digital_signature_note.trim()
+              : existing.digital_signature_note || '',
+          updated_at: now,
+        };
+        store.issued_documents[idx] = updatedSigned;
+        writeStore(store);
+        res.json({ document: updatedSigned });
+        return;
+      }
+
+      // Subject Officer editing/updating or forwarding for digital signature
+      const nextKind =
+        body.doc_kind === 'notice' || body.doc_kind === 'letter' ? body.doc_kind : existing.doc_kind;
+      const nextMyNo = typeof body.my_no === 'string' ? body.my_no.trim() : existing.my_no;
+      if (nextKind === 'letter' && !nextMyNo) {
+        res.status(400).json({ error: 'මගේ අංකය (My No) is required for official letters.' });
+        return;
+      }
+
+      const nextSubject = typeof body.subject === 'string' ? body.subject.trim() : existing.subject;
+      const nextBody = typeof body.body_content === 'string' ? body.body_content : existing.body_content;
+      const contentModified =
+        nextKind !== existing.doc_kind ||
+        nextMyNo !== existing.my_no ||
+        (typeof body.your_no === 'string' && body.your_no.trim() !== (existing.your_no || '')) ||
+        (typeof body.letter_date === 'string' && body.letter_date.trim() !== existing.letter_date) ||
+        (typeof body.recipient_name === 'string' && body.recipient_name.trim() !== existing.recipient_name) ||
+        (typeof body.recipient_address === 'string' &&
+          body.recipient_address.trim() !== existing.recipient_address) ||
+        nextSubject !== existing.subject ||
+        nextBody !== existing.body_content ||
+        (typeof body.signatory_title === 'string' &&
+          body.signatory_title.trim() !== (existing.signatory_title || ''));
+
+      const validTargetRole =
+        body.signature_target_role === 'divisional_secretary' ||
+        body.signature_target_role === 'assistant_divisional_secretary' ||
+        body.signature_target_role === 'either_ds_ads'
+          ? body.signature_target_role
+          : body.signature_target_role === ''
+            ? ''
+            : existing.signature_target_role || '';
+
+      const wantsForward =
+        body.signature_status === 'pending_ds_sign' && Boolean(validTargetRole);
+      const keepExistingSigned =
+        !contentModified &&
+        existing.signature_status === 'digitally_signed' &&
+        body.signature_status !== 'none' &&
+        !wantsForward;
+
+      const updated: StoredIssuedDocument = {
+        ...existing,
+        doc_kind: nextKind,
+        notice_section_code:
+          typeof body.notice_section_code === 'string'
+            ? body.notice_section_code.trim()
+            : existing.notice_section_code,
+        notice_section_label:
+          typeof body.notice_section_label === 'string'
+            ? body.notice_section_label.trim()
+            : existing.notice_section_label,
+        project_id: typeof body.project_id === 'string' ? body.project_id.trim() : existing.project_id,
+        project_code: typeof body.project_code === 'string' ? body.project_code.trim() : existing.project_code,
+        project_name: typeof body.project_name === 'string' ? body.project_name.trim() : existing.project_name,
+        parcel_id: typeof body.parcel_id === 'string' ? body.parcel_id.trim() : existing.parcel_id,
+        parcel_number:
+          typeof body.parcel_number === 'string' ? body.parcel_number.trim() : existing.parcel_number,
+        preliminary_plan_no:
+          typeof body.preliminary_plan_no === 'string'
+            ? body.preliminary_plan_no.trim()
+            : existing.preliminary_plan_no,
+        person_id: typeof body.person_id === 'string' ? body.person_id.trim() : existing.person_id,
+        person_name: typeof body.person_name === 'string' ? body.person_name.trim() : existing.person_name,
+        person_nic:
+          typeof body.person_nic === 'string' ? body.person_nic.trim().toUpperCase() : existing.person_nic,
+        my_no: nextMyNo,
+        your_no: typeof body.your_no === 'string' ? body.your_no.trim() : existing.your_no,
+        letter_date: typeof body.letter_date === 'string' ? body.letter_date.trim() : existing.letter_date,
+        recipient_name:
+          typeof body.recipient_name === 'string' ? body.recipient_name.trim() : existing.recipient_name,
+        recipient_address:
+          typeof body.recipient_address === 'string'
+            ? body.recipient_address.trim()
+            : existing.recipient_address,
+        subject: nextSubject,
+        body_content: nextBody,
+        signatory_title:
+          typeof body.signatory_title === 'string' ? body.signatory_title.trim() : existing.signatory_title,
+        signature_status: keepExistingSigned
+          ? 'digitally_signed'
+          : wantsForward
+            ? 'pending_ds_sign'
+            : 'none',
+        signature_target_role: keepExistingSigned
+          ? existing.signature_target_role || ''
+          : wantsForward
+            ? validTargetRole
+            : '',
+        forwarded_for_sign_by: keepExistingSigned
+          ? existing.forwarded_for_sign_by || ''
+          : wantsForward
+            ? req.sessionUser?.full_name || 'Subject Officer'
+            : '',
+        forwarded_for_sign_at: keepExistingSigned
+          ? existing.forwarded_for_sign_at || ''
+          : wantsForward
+            ? now
+            : '',
+        signed_by: keepExistingSigned ? existing.signed_by || '' : '',
+        signed_role: keepExistingSigned ? existing.signed_role || '' : '',
+        signed_at: keepExistingSigned ? existing.signed_at || '' : '',
+        digital_signature_hash: keepExistingSigned ? existing.digital_signature_hash || '' : '',
+        digital_signature_note: keepExistingSigned ? existing.digital_signature_note || '' : '',
+        updated_at: now,
+      };
+      store.issued_documents[idx] = updated;
+      writeStore(store);
+      res.json({ document: updated });
+    }
+  );
+
+  app.delete('/api/issued-documents/:id', requireAuth, requireRole(['subject_officer']), (req: AuthedRequest, res) => {
     const store = readStore();
     const idx = store.issued_documents.findIndex((d) => d.id === req.params.id);
     if (idx === -1) {

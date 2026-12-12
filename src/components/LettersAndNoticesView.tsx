@@ -7,12 +7,16 @@ import {
   FilePlus2,
   FileText,
   FolderOpen,
+  Lock,
+  PenTool,
   Printer,
   RotateCcw,
   Save,
   Scissors,
   ScrollText,
   Search,
+  Send,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
@@ -46,7 +50,21 @@ interface LettersAndNoticesViewProps {
   initialSeed?: LetterComposerSeed | null;
   onClearInitialSeed?: () => void;
   onSaveDocument: (doc: IssuedDocumentRecord) => Promise<void> | void;
+  onSignDocument?: (doc: IssuedDocumentRecord, note: string) => Promise<IssuedDocumentRecord | void> | void;
   onDeleteDocument?: (docId: string) => Promise<void> | void;
+}
+
+function formatSignatoryRoleLabel(role?: string): string {
+  switch (role) {
+    case 'divisional_secretary':
+      return 'ප්‍රාදේශීය ලේකම් (Divisional Secretary)';
+    case 'assistant_divisional_secretary':
+      return 'සහකාර ප්‍රාදේශීය ලේකම් (Asst. Divisional Secretary)';
+    case 'either_ds_ads':
+      return 'ප්‍රාදේශීය ලේකම් / සහකාර ප්‍රා.ලේ.';
+    default:
+      return role || 'බලයලත් නිලධාරි';
+  }
 }
 
 interface NoticeSectionOption {
@@ -426,9 +444,21 @@ function buildPrintableHtmlDocument(
       })
       .join('');
 
+    const digitalSealHtml =
+      isLastPage && doc.signature_status === 'digitally_signed'
+        ? `<div style="margin-top:16pt;margin-bottom:8pt;border:1.5px solid #047857;background:#ecfdf5;border-radius:6pt;padding:7pt 10pt;font-size:9pt;color:#064e3b;width:270pt;">
+             <div style="font-weight:bold;font-size:9.5pt;color:#047857;margin-bottom:2pt;">&#10004; DIGITALLY SIGNED / ඩිජිටල් අත්සනින් තහවුරු කළ නිල ලේඛනයකි</div>
+             <div><strong>අත්සන් කළ නිලධාරි:</strong> ${escapeHtml(doc.signed_by || '—')}</div>
+             <div><strong>තනතුර:</strong> ${escapeHtml(formatSignatoryRoleLabel(doc.signed_role))}</div>
+             <div><strong>දිනය හා වේලාව:</strong> ${escapeHtml((doc.signed_at || '').slice(0, 19).replace('T', ' '))}</div>
+             <div><strong>සත්‍යාපන කේතය:</strong> <span style="font-family:monospace;font-weight:bold;">${escapeHtml(doc.digital_signature_hash || 'DSIG')}</span></div>
+             ${doc.digital_signature_note ? `<div style="margin-top:2pt;"><strong>සටහන:</strong> ${escapeHtml(doc.digital_signature_note)}</div>` : ''}
+           </div>`
+        : '';
+
     const signatoryHtml = isLastPage
-      ? `<div style="margin-top:26pt;text-align:left;width:230pt;">
-           <p style="margin:0 0 22pt 0;font-size:10.5pt;">මෙයට විශ්වාසී,</p>
+      ? `${digitalSealHtml}<div style="margin-top:${doc.signature_status === 'digitally_signed' ? '10pt' : '26pt'};text-align:left;width:240pt;">
+           <p style="margin:0 0 ${doc.signature_status === 'digitally_signed' ? '8pt' : '22pt'} 0;font-size:10.5pt;">මෙයට විශ්වාසී,</p>
            <div style="border-top:1px dotted #444;padding-top:4pt;font-size:10.5pt;font-weight:bold;white-space:pre-line;">${escapeHtml(
              signatoryLabel
            )}</div>
@@ -640,9 +670,15 @@ export function LettersAndNoticesView({
   initialSeed,
   onClearInitialSeed,
   onSaveDocument,
+  onSignDocument,
   onDeleteDocument,
 }: LettersAndNoticesViewProps) {
-  const [subTab, setSubTab] = useState<'compose' | 'view'>('compose');
+  const isSubjectOfficer = currentUser?.role === 'subject_officer';
+  const isDsOrAds =
+    currentUser?.role === 'divisional_secretary' ||
+    currentUser?.role === 'assistant_divisional_secretary';
+
+  const [subTab, setSubTab] = useState<'compose' | 'view'>(isSubjectOfficer ? 'compose' : 'view');
   const [docKind, setDocKind] = useState<'letter' | 'notice'>('letter');
   const [editingDocId, setEditingDocId] = useState<string | null>(null);
 
@@ -661,19 +697,30 @@ export function LettersAndNoticesView({
   const [subject, setSubject] = useState<string>('');
   const [bodyContent, setBodyContent] = useState<string>('');
   const [signatoryTitle, setSignatoryTitle] = useState<string>('ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි,\nමාතර කඩවත්සතර.');
+  const [signatureTargetRole, setSignatureTargetRole] = useState<
+    'none' | 'either_ds_ads' | 'divisional_secretary' | 'assistant_divisional_secretary'
+  >('none');
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [busySaving, setBusySaving] = useState(false);
+  const [signNote, setSignNote] = useState<string>('');
+  const [busySigning, setBusySigning] = useState(false);
 
   // View tab filters & preview modal
   const [viewSearch, setViewSearch] = useState<string>('');
-  const [viewKindFilter, setViewKindFilter] = useState<'all' | 'letter' | 'notice'>('all');
+  const [viewKindFilter, setViewKindFilter] = useState<'all' | 'letter' | 'notice' | 'pending_sign'>('all');
   const [previewDoc, setPreviewDoc] = useState<IssuedDocumentRecord | null>(null);
 
   // Hidden Blob iframe for portrait A4 PDF print without window.open
   const printIframeRef = useRef<HTMLIFrameElement | null>(null);
   const printBlobUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isSubjectOfficer && subTab === 'compose') {
+      setSubTab('view');
+    }
+  }, [isSubjectOfficer, subTab]);
 
   useEffect(() => {
     return () => {
@@ -750,6 +797,11 @@ export function LettersAndNoticesView({
   }, [dataset.land_compensation, selectedParcel]);
 
   const loadDocIntoComposer = (doc: IssuedDocumentRecord) => {
+    if (!isSubjectOfficer) {
+      setSubTab('view');
+      setPreviewDoc(doc);
+      return;
+    }
     setSubTab('compose');
     setEditingDocId(doc.id);
     setDocKind(doc.doc_kind);
@@ -765,19 +817,36 @@ export function LettersAndNoticesView({
     setSubject(doc.subject || '');
     setBodyContent(doc.body_content || '');
     setSignatoryTitle(doc.signatory_title || 'ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි,\nමාතර කඩවත්සතර.');
+    setSignatureTargetRole(
+      doc.signature_target_role === 'divisional_secretary' ||
+        doc.signature_target_role === 'assistant_divisional_secretary' ||
+        doc.signature_target_role === 'either_ds_ads'
+        ? doc.signature_target_role
+        : 'none'
+    );
     setFormError(null);
     setSaveFeedback(null);
   };
 
   useEffect(() => {
     if (initialDocToEdit) {
-      loadDocIntoComposer(initialDocToEdit);
+      if (isSubjectOfficer) {
+        loadDocIntoComposer(initialDocToEdit);
+      } else {
+        setSubTab('view');
+        setPreviewDoc(initialDocToEdit);
+      }
       onClearInitialSeed?.();
     }
-  }, [initialDocToEdit]);
+  }, [initialDocToEdit, isSubjectOfficer]);
 
   useEffect(() => {
     if (!initialSeed) return;
+    if (!isSubjectOfficer) {
+      setSubTab('view');
+      onClearInitialSeed?.();
+      return;
+    }
     setSubTab('compose');
     setEditingDocId(null);
     setDocKind(initialSeed.docKind || 'letter');
@@ -812,7 +881,7 @@ export function LettersAndNoticesView({
       if (!recipientAddress) setRecipientAddress(tpl.recipientAddress);
     }
     onClearInitialSeed?.();
-  }, [initialSeed]);
+  }, [initialSeed, isSubjectOfficer]);
 
   const handleResetComposer = () => {
     setEditingDocId(null);
@@ -826,6 +895,7 @@ export function LettersAndNoticesView({
     setRecipientAddress('');
     setSubject('');
     setBodyContent('');
+    setSignatureTargetRole('none');
     setFormError(null);
     setSaveFeedback(null);
   };
@@ -929,6 +999,15 @@ export function LettersAndNoticesView({
       : undefined;
     const sectionDef = STATUTORY_NOTICE_SECTIONS.find((s) => s.code === noticeSectionCode);
     const nowIso = new Date().toISOString();
+    const wantsForward = signatureTargetRole !== 'none';
+    const keepSigned =
+      existing &&
+      existing.signature_status === 'digitally_signed' &&
+      !wantsForward &&
+      existing.body_content === bodyContent &&
+      existing.subject === subject.trim() &&
+      existing.my_no === myNo.trim();
+
     return {
       id: existing?.id || `DOC-${Date.now()}`,
       doc_kind: docKind,
@@ -954,6 +1033,31 @@ export function LettersAndNoticesView({
       created_by: existing?.created_by || currentUser?.full_name || 'Officer',
       created_at: existing?.created_at || nowIso,
       updated_at: nowIso,
+      signature_status: keepSigned
+        ? 'digitally_signed'
+        : wantsForward
+          ? 'pending_ds_sign'
+          : 'none',
+      signature_target_role: keepSigned
+        ? existing?.signature_target_role || ''
+        : wantsForward
+          ? signatureTargetRole
+          : '',
+      forwarded_for_sign_by: keepSigned
+        ? existing?.forwarded_for_sign_by || ''
+        : wantsForward
+          ? currentUser?.full_name || 'Subject Officer'
+          : '',
+      forwarded_for_sign_at: keepSigned
+        ? existing?.forwarded_for_sign_at || ''
+        : wantsForward
+          ? nowIso
+          : '',
+      signed_by: keepSigned ? existing?.signed_by || '' : '',
+      signed_role: keepSigned ? existing?.signed_role || '' : '',
+      signed_at: keepSigned ? existing?.signed_at || '' : '',
+      digital_signature_hash: keepSigned ? existing?.digital_signature_hash || '' : '',
+      digital_signature_note: keepSigned ? existing?.digital_signature_note || '' : '',
       sheet_row: existing?.sheet_row,
     };
   };
@@ -979,6 +1083,7 @@ export function LettersAndNoticesView({
   };
 
   const handleSaveCurrentDocument = async () => {
+    if (!isSubjectOfficer) return;
     const err = validateDraft();
     if (err) {
       setFormError(err);
@@ -991,19 +1096,50 @@ export function LettersAndNoticesView({
       await onSaveDocument(record);
       setEditingDocId(record.id);
       setSaveFeedback(
-        pickLang(
-          lang,
-          `ලේඛනය සාර්ථකව සුරැකිණි (${record.id}). අවශ්‍ය නම් පසුවද මෙම ස්ථානයේම සංශෝධනය කළ හැක.`,
-          `ஆவணம் சேமிக்கப்பட்டது (${record.id}).`,
-          `Document saved (${record.id}). You can continue editing it anytime.`
-        )
+        record.signature_status === 'pending_ds_sign'
+          ? pickLang(
+              lang,
+              `ලේඛනය සුරැකි අතර Digital අත්සන සඳහා (${formatSignatoryRoleLabel(record.signature_target_role)}) වෙත යොමු කරන ලදී.`,
+              `ஆவணம் சேமிக்கப்பட்டு டிஜிட்டல் கையொப்பத்திற்கு அனுப்பப்பட்டது.`,
+              `Document saved and forwarded for digital signature.`
+            )
+          : pickLang(
+              lang,
+              `ලේඛනය සාර්ථකව සුරැකිණි (${record.id}). අවශ්‍ය නම් පසුවද මෙම ස්ථානයේම සංශෝධනය කළ හැක.`,
+              `ஆவணம் சேமிக்கப்பட்டது (${record.id}).`,
+              `Document saved (${record.id}). You can continue editing it anytime.`
+            )
       );
     } finally {
       setBusySaving(false);
     }
   };
 
+  const handleApplyDigitalSignature = async (doc: IssuedDocumentRecord) => {
+    if (!isDsOrAds || !onSignDocument) return;
+    setBusySigning(true);
+    try {
+      const resDoc = await onSignDocument(doc, signNote.trim());
+      if (resDoc && previewDoc?.id === doc.id) {
+        setPreviewDoc(resDoc);
+      } else if (previewDoc?.id === doc.id) {
+        setPreviewDoc({
+          ...doc,
+          signature_status: 'digitally_signed',
+          signed_by: currentUser?.full_name || 'Signatory Officer',
+          signed_role: currentUser?.role || '',
+          signed_at: new Date().toISOString(),
+          digital_signature_note: signNote.trim(),
+        });
+      }
+      setSignNote('');
+    } finally {
+      setBusySigning(false);
+    }
+  };
+
   const handlePrintPdfDocument = async (targetDoc?: IssuedDocumentRecord) => {
+    if (!isSubjectOfficer) return;
     const doc = targetDoc || buildCurrentDraftRecord();
     if (!targetDoc) {
       const err = validateDraft();
@@ -1036,6 +1172,7 @@ export function LettersAndNoticesView({
   };
 
   const handleDownloadWordDocument = async (targetDoc?: IssuedDocumentRecord) => {
+    if (!isSubjectOfficer) return;
     const doc = targetDoc || buildCurrentDraftRecord();
     if (!targetDoc) {
       const err = validateDraft();
@@ -1063,12 +1200,21 @@ export function LettersAndNoticesView({
     [bodyContent, recipientName, recipientAddress, subject]
   );
 
+  const pendingSignatureCount = useMemo(
+    () => (dataset.issued_documents || []).filter((d) => d.signature_status === 'pending_ds_sign').length,
+    [dataset.issued_documents]
+  );
+
   // Saved / Issued Documents filtering for Sub-tab 2 ("ලිපි හා දැන්වීම් බැලීම")
   const filteredIssuedDocs = useMemo(() => {
     const docs = dataset.issued_documents || [];
     const q = viewSearch.trim().toLowerCase();
     return docs.filter((doc) => {
-      if (viewKindFilter !== 'all' && doc.doc_kind !== viewKindFilter) return false;
+      if (viewKindFilter === 'pending_sign') {
+        if (doc.signature_status !== 'pending_ds_sign') return false;
+      } else if (viewKindFilter !== 'all' && doc.doc_kind !== viewKindFilter) {
+        return false;
+      }
       if (!q) return true;
 
       const linkedProject = dataset.Land_projects.find(
@@ -1139,28 +1285,49 @@ export function LettersAndNoticesView({
             )}
           </h2>
           <p className="text-xs text-violet-700/80 dark:text-violet-300">
-            {pickLang(
-              lang,
-              'මාතර කඩවත්සතර ප්‍රාදේශීය ලේකම් කාර්යාලයේ නිල ලිපි ශීර්ෂය (Page 1 පමණක්) සහ වගන්ති අනුව දැන්වීම් Word / PDF ලෙස සකස් කරන්න.',
-              'முதல் பக்கத்தில் மட்டும் அதிகாரபூர்வ தலைப்புடன் கடிதங்கள் மற்றும் பிரிவு வாரியான அறிவிப்புகள்.',
-              'Generate letterhead letters (Page 1 header/footer + blank continuation pages) & section notices in PDF / Word.'
-            )}
+            {isSubjectOfficer
+              ? pickLang(
+                  lang,
+                  'විෂය භාර නිලධාරි (Subject Officer) සඳහා ලිපි / දැන්වීම් සකස් කිරීම, මුද්‍රණය සහ ප්‍රාදේශීය ලේකම් / සහකාර ප්‍රා.ලේ. Digital අත්සනට යොමු කිරීම.',
+                  'பாட அலுவலர் கடிதங்கள் / அறிவிப்புகளை அச்சிடவும் டிஜிட்டல் கையொப்பத்திற்கு அனுப்பவும்.',
+                  'Subject Officer composer & printing — optionally forward letters/notices to DS or Asst. DS for digital signature.'
+                )
+              : isDsOrAds
+                ? pickLang(
+                    lang,
+                    'නිකුත් කළ සියලු ලිපි හා දැන්වීම් පරීක්ෂා කර ප්‍රාදේශීය ලේකම් / සහකාර ප්‍රා.ලේ. Digital අත්සන යොදන්න. (මුද්‍රණය Subject Officer සඳහා පමණි)',
+                    'அனைத்து கடிதங்களையும் பார்வையிட்டு டிஜிட்டல் கையொப்பமிடவும்.',
+                    'View all issued letters & notices and apply Digital Signature where requested. (Printing is restricted to Subject Officer.)'
+                  )
+                : pickLang(
+                    lang,
+                    'සියලු නිකුත් කළ ලිපි හා දැන්වීම් කියවීමට/බැලීමට පමණි. (මුද්‍රණය Subject Officer හට පමණක් සීමා කර ඇත)',
+                    'அனைத்து கடிதங்கள் மற்றும் அறிவிப்புகளைப் பார்வையிட மட்டும்.',
+                    'Read-only archive of all issued letters & notices. (Printing is restricted to Subject Officer.)'
+                  )}
           </p>
         </div>
 
         <div className="flex items-center gap-1 rounded-xl border border-violet-200/80 bg-violet-100/70 p-1 dark:border-violet-800 dark:bg-violet-950/70">
-          <button
-            type="button"
-            onClick={() => setSubTab('compose')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition-all ${
-              subTab === 'compose'
-                ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-sm'
-                : 'text-violet-900 hover:bg-white/60 dark:text-violet-200 dark:hover:bg-violet-900/50'
-            }`}
-          >
-            <FilePlus2 className="h-3.5 w-3.5" />
-            {pickLang(lang, 'ලිපි හා දැන්වීම් මුද්‍රණය', 'கடிதங்கள் & அறிவிப்புகள் அச்சு', 'Print / Compose Letters & Notices')}
-          </button>
+          {isSubjectOfficer ? (
+            <button
+              type="button"
+              onClick={() => setSubTab('compose')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition-all ${
+                subTab === 'compose'
+                  ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-sm'
+                  : 'text-violet-900 hover:bg-white/60 dark:text-violet-200 dark:hover:bg-violet-900/50'
+              }`}
+            >
+              <FilePlus2 className="h-3.5 w-3.5" />
+              {pickLang(lang, 'ලිපි හා දැන්වීම් මුද්‍රණය', 'கடிதங்கள் & அறிவிப்புகள் அச்சு', 'Print / Compose Letters & Notices')}
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-lg bg-slate-200/80 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:bg-violet-900/60 dark:text-violet-200">
+              <Lock className="h-3 w-3" />
+              {pickLang(lang, 'මුද්‍රණය: Subject Officer පමණි', 'அச்சு: Subject Officer மட்டும்', 'Print: Subject Officer Only')}
+            </span>
+          )}
           <button
             type="button"
             onClick={() => setSubTab('view')}
@@ -1180,7 +1347,7 @@ export function LettersAndNoticesView({
       {/* ===================================================================== */}
       {/* SUB-TAB 1: COMPOSE & PRINT LETTERS OR STATUTORY NOTICES              */}
       {/* ===================================================================== */}
-      {subTab === 'compose' && (
+      {subTab === 'compose' && isSubjectOfficer && (
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
           {/* Left Composer Column */}
           <div className="royal-glass space-y-4 rounded-2xl p-5 xl:col-span-5">
@@ -1475,6 +1642,44 @@ export function LettersAndNoticesView({
               />
             </div>
 
+            <div className="rounded-xl border border-emerald-300/80 bg-emerald-50/75 p-3 dark:border-emerald-700/50 dark:bg-emerald-950/30">
+              <label className="mb-1 flex items-center gap-1.5 text-[11px] font-bold text-emerald-950 dark:text-emerald-200">
+                <Send className="h-3.5 w-3.5" />
+                {pickLang(
+                  lang,
+                  'ප්‍රාදේශීය ලේකම් / සහකාර ප්‍රා.ලේ. Digital අත්සනට යොමු කිරීම (අවශ්‍ය නම්)',
+                  'DS / Asst. DS டிஜிட்டல் கையொப்பத்திற்கு அனுப்புதல் (விரும்பினால்)',
+                  'Forward to DS / Asst. DS for Digital Signature (Optional)'
+                )}
+              </label>
+              <select
+                value={signatureTargetRole}
+                onChange={(e) =>
+                  setSignatureTargetRole(
+                    e.target.value as
+                      | 'none'
+                      | 'either_ds_ads'
+                      | 'divisional_secretary'
+                      | 'assistant_divisional_secretary'
+                  )
+                }
+                className="w-full rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-emerald-700 dark:bg-violet-950 dark:text-white"
+              >
+                <option value="none">
+                  {pickLang(lang, 'යොමු නොකරන්න (මුද්‍රණයට පමණි)', 'அனுப்ப வேண்டாம்', 'Do Not Forward (Subject Officer Only)')}
+                </option>
+                <option value="either_ds_ads">
+                  {pickLang(lang, 'ප්‍රාදේශීය ලේකම් හෝ සහකාර ප්‍රා.ලේ. Digital අත්සනට යොමු කරන්න', 'DS அல்லது Asst. DS கையொப்பத்திற்கு அனுப்புக', 'Forward to Divisional Secretary or Asst. DS')}
+                </option>
+                <option value="divisional_secretary">
+                  {pickLang(lang, 'ප්‍රාදේශීය ලේකම් (DS) Digital අත්සනට පමණක් යොමු කරන්න', 'பிரதேச செயலாளர் (DS) கையொப்பத்திற்கு மட்டும்', 'Forward to Divisional Secretary Only')}
+                </option>
+                <option value="assistant_divisional_secretary">
+                  {pickLang(lang, 'සහකාර ප්‍රාදේශීය ලේකම් (Asst. DS) Digital අත්සනට පමණක් යොමු කරන්න', 'உதவிப் பிரதேச செயலாளர் (Asst. DS) கையொப்பத்திற்கு மட்டும்', 'Forward to Assistant Divisional Secretary Only')}
+                </option>
+              </select>
+            </div>
+
             {formError && (
               <div className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 dark:border-rose-700 dark:bg-rose-950/60 dark:text-rose-200">
                 {formError}
@@ -1686,7 +1891,7 @@ export function LettersAndNoticesView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {(['all', 'letter', 'notice'] as const).map((kind) => (
+              {(['all', 'letter', 'notice', 'pending_sign'] as const).map((kind) => (
                 <button
                   key={kind}
                   type="button"
@@ -1701,7 +1906,14 @@ export function LettersAndNoticesView({
                     ? pickLang(lang, 'සියල්ල', 'அனைத்தும்', 'All')
                     : kind === 'letter'
                       ? pickLang(lang, 'ලිපි පමණක්', 'கடிதங்கள்', 'Letters')
-                      : pickLang(lang, 'දැන්වීම් පමණක්', 'அறிவிப்புகள்', 'Notices')}
+                      : kind === 'notice'
+                        ? pickLang(lang, 'දැන්වීම් පමණක්', 'அறிவிப்புகள்', 'Notices')
+                        : pickLang(
+                            lang,
+                            `Digital අත්සනට (${pendingSignatureCount})`,
+                            `டிஜிட்டல் கையொப்பம் (${pendingSignatureCount})`,
+                            `Pending Digital Sign (${pendingSignatureCount})`
+                          )}
                 </button>
               ))}
             </div>
@@ -1733,97 +1945,140 @@ export function LettersAndNoticesView({
                     </td>
                   </tr>
                 ) : (
-                  filteredIssuedDocs.map((doc) => (
-                    <tr key={doc.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
-                      <td className="px-3 py-2.5">
-                        <span
-                          className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-bold ${
-                            doc.doc_kind === 'notice'
-                              ? 'bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-200'
-                              : 'bg-violet-100 text-violet-900 dark:bg-violet-800 dark:text-violet-100'
-                          }`}
-                        >
-                          {doc.doc_kind === 'notice'
-                            ? doc.notice_section_label || doc.notice_section_code || 'දැන්වීම'
-                            : 'නිල ලිපිය'}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2.5 font-mono">
-                        <p className="font-bold text-violet-950 dark:text-amber-200">{doc.my_no}</p>
-                        <p className="text-[11px] text-violet-600 dark:text-violet-300">{doc.letter_date}</p>
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <p className="font-semibold text-violet-950 dark:text-white">{doc.project_name || '—'}</p>
-                        {doc.project_code && <p className="font-mono text-[10px] text-violet-600 dark:text-violet-300">{doc.project_code}</p>}
-                      </td>
-                      <td className="px-3 py-2.5 font-mono">
-                        <p className="font-semibold text-violet-950 dark:text-white">{doc.parcel_number || doc.parcel_id || '—'}</p>
-                        {doc.preliminary_plan_no && (
-                          <p className="text-[10px] text-emerald-700 dark:text-emerald-300">{doc.preliminary_plan_no}</p>
-                        )}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <p className="font-semibold text-violet-950 dark:text-white">
-                          {doc.person_name || doc.recipient_name || '—'}
-                        </p>
-                        {doc.person_nic && (
-                          <p className="font-mono text-[10px] text-amber-700 dark:text-amber-300">NIC: {doc.person_nic}</p>
-                        )}
-                      </td>
-                      <td className="max-w-[220px] px-3 py-2.5">
-                        <p className="line-clamp-2 font-medium text-violet-900 dark:text-violet-100">{doc.subject || '—'}</p>
-                        <p className="text-[10px] text-violet-500 dark:text-violet-400">
-                          {doc.created_by}
-                        </p>
-                      </td>
-                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => setPreviewDoc(doc)}
-                            className="rounded-lg border border-violet-300 p-1.5 text-violet-800 hover:bg-violet-100 dark:border-violet-700 dark:text-violet-200"
-                            title={pickLang(lang, 'පෙරදසුන', 'பார்க்க', 'Preview')}
+                  filteredIssuedDocs.map((doc) => {
+                    const targetRole = doc.signature_target_role || '';
+                    const canCurrentDsSign =
+                      isDsOrAds &&
+                      Boolean(onSignDocument) &&
+                      doc.signature_status !== 'digitally_signed' &&
+                      (targetRole === '' ||
+                        targetRole === 'either_ds_ads' ||
+                        targetRole === currentUser?.role);
+                    return (
+                      <tr key={doc.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                              doc.doc_kind === 'notice'
+                                ? 'bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-200'
+                                : 'bg-violet-100 text-violet-900 dark:bg-violet-800 dark:text-violet-100'
+                            }`}
                           >
-                            <Eye className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => loadDocIntoComposer(doc)}
-                            className="rounded-lg border border-amber-300 p-1.5 text-amber-800 hover:bg-amber-50 dark:border-amber-600/40 dark:text-amber-300"
-                            title={pickLang(lang, 'සංශෝධනය', 'திருத்து', 'Edit Document')}
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDownloadWordDocument(doc)}
-                            className="rounded-lg border border-sky-300 p-1.5 text-sky-800 hover:bg-sky-50 dark:border-sky-600/40 dark:text-sky-300"
-                            title="Word (.doc)"
-                          >
-                            <Download className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handlePrintPdfDocument(doc)}
-                            className="rounded-lg border border-emerald-300 p-1.5 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-600/40 dark:text-emerald-300"
-                            title="PDF Print"
-                          >
-                            <Printer className="h-3.5 w-3.5" />
-                          </button>
-                          {onDeleteDocument && (
+                            {doc.doc_kind === 'notice'
+                              ? doc.notice_section_label || doc.notice_section_code || 'දැන්වීම'
+                              : 'නිල ලිපිය'}
+                          </span>
+                          <div className="mt-1">
+                            {doc.signature_status === 'digitally_signed' ? (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200">
+                                <ShieldCheck className="h-3 w-3" />
+                                Digital අත්සන තබා ඇත · {doc.signed_by}
+                              </span>
+                            ) : doc.signature_status === 'pending_ds_sign' ? (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-500/20 dark:text-amber-200">
+                                <PenTool className="h-3 w-3" />
+                                {formatSignatoryRoleLabel(doc.signature_target_role)} අත්සනට යොමු කර ඇත
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-slate-500 dark:text-violet-400">
+                                Digital අත්සනට යොමු නොකළ
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 font-mono">
+                          <p className="font-bold text-violet-950 dark:text-amber-200">{doc.my_no}</p>
+                          <p className="text-[11px] text-violet-600 dark:text-violet-300">{doc.letter_date}</p>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <p className="font-semibold text-violet-950 dark:text-white">{doc.project_name || '—'}</p>
+                          {doc.project_code && <p className="font-mono text-[10px] text-violet-600 dark:text-violet-300">{doc.project_code}</p>}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono">
+                          <p className="font-semibold text-violet-950 dark:text-white">{doc.parcel_number || doc.parcel_id || '—'}</p>
+                          {doc.preliminary_plan_no && (
+                            <p className="text-[10px] text-emerald-700 dark:text-emerald-300">{doc.preliminary_plan_no}</p>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <p className="font-semibold text-violet-950 dark:text-white">
+                            {doc.person_name || doc.recipient_name || '—'}
+                          </p>
+                          {doc.person_nic && (
+                            <p className="font-mono text-[10px] text-amber-700 dark:text-amber-300">NIC: {doc.person_nic}</p>
+                          )}
+                        </td>
+                        <td className="max-w-[220px] px-3 py-2.5">
+                          <p className="line-clamp-2 font-medium text-violet-900 dark:text-violet-100">{doc.subject || '—'}</p>
+                          <p className="text-[10px] text-violet-500 dark:text-violet-400">
+                            {doc.created_by}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
-                              onClick={() => void onDeleteDocument(doc.id)}
-                              className="rounded-lg border border-rose-300 p-1.5 text-rose-700 hover:bg-rose-50 dark:border-rose-600/40 dark:text-rose-400"
-                              title={pickLang(lang, 'මකන්න', 'நீக்கு', 'Delete')}
+                              onClick={() => setPreviewDoc(doc)}
+                              className="rounded-lg border border-violet-300 p-1.5 text-violet-800 hover:bg-violet-100 dark:border-violet-700 dark:text-violet-200"
+                              title={pickLang(lang, 'පෙරදසුන / බලන්න', 'பார்க்க', 'Preview / Inspect')}
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Eye className="h-3.5 w-3.5" />
                             </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                            {canCurrentDsSign && (
+                              <button
+                                type="button"
+                                disabled={busySigning}
+                                onClick={() => setPreviewDoc(doc)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                title={pickLang(lang, 'Digital අත්සන යොදන්න', 'டிஜிட்டல் கையொப்பம்', 'Digitally Sign')}
+                              >
+                                <PenTool className="h-3 w-3" />
+                                {pickLang(lang, 'Digital අත්සන', 'கையொப்பம்', 'Sign')}
+                              </button>
+                            )}
+                            {isSubjectOfficer && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => loadDocIntoComposer(doc)}
+                                  className="rounded-lg border border-amber-300 p-1.5 text-amber-800 hover:bg-amber-50 dark:border-amber-600/40 dark:text-amber-300"
+                                  title={pickLang(lang, 'සංශෝධනය', 'திருத்து', 'Edit Document')}
+                                >
+                                  <Edit3 className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDownloadWordDocument(doc)}
+                                  className="rounded-lg border border-sky-300 p-1.5 text-sky-800 hover:bg-sky-50 dark:border-sky-600/40 dark:text-sky-300"
+                                  title="Word (.doc)"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handlePrintPdfDocument(doc)}
+                                  className="rounded-lg border border-emerald-300 p-1.5 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-600/40 dark:text-emerald-300"
+                                  title="PDF Print"
+                                >
+                                  <Printer className="h-3.5 w-3.5" />
+                                </button>
+                                {onDeleteDocument && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void onDeleteDocument(doc.id)}
+                                    className="rounded-lg border border-rose-300 p-1.5 text-rose-700 hover:bg-rose-50 dark:border-rose-600/40 dark:text-rose-400"
+                                    title={pickLang(lang, 'මකන්න', 'நீக்கு', 'Delete')}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1853,34 +2108,38 @@ export function LettersAndNoticesView({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = previewDoc;
-                    setPreviewDoc(null);
-                    loadDocIntoComposer(target);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-950 dark:bg-amber-500/20 dark:text-amber-200"
-                >
-                  <Edit3 className="h-3.5 w-3.5" />
-                  {pickLang(lang, 'සංශෝධනය කරන්න', 'திருத்து', 'Edit in Composer')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadWordDocument(previewDoc)}
-                  className="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-bold text-white"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Word (.doc)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handlePrintPdfDocument(previewDoc)}
-                  className="inline-flex items-center gap-1 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-bold text-violet-950"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  Print PDF
-                </button>
+                {isSubjectOfficer && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = previewDoc;
+                        setPreviewDoc(null);
+                        loadDocIntoComposer(target);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-950 dark:bg-amber-500/20 dark:text-amber-200"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      {pickLang(lang, 'සංශෝධනය කරන්න', 'திருத்து', 'Edit in Composer')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadWordDocument(previewDoc)}
+                      className="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-bold text-white"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Word (.doc)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handlePrintPdfDocument(previewDoc)}
+                      className="inline-flex items-center gap-1 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-bold text-violet-950"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      Print PDF
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => setPreviewDoc(null)}
@@ -1890,6 +2149,43 @@ export function LettersAndNoticesView({
                 </button>
               </div>
             </div>
+
+            {isDsOrAds &&
+              onSignDocument &&
+              previewDoc.signature_status !== 'digitally_signed' &&
+              (!previewDoc.signature_target_role ||
+                previewDoc.signature_target_role === 'either_ds_ads' ||
+                previewDoc.signature_target_role === currentUser?.role) && (
+                <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-emerald-400/70 bg-emerald-50/90 p-3 text-xs dark:border-emerald-700 dark:bg-emerald-950/60">
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-300" />
+                  <input
+                    type="text"
+                    value={signNote}
+                    onChange={(e) => setSignNote(e.target.value)}
+                    placeholder={pickLang(
+                      lang,
+                      'Digital අත්සන් සටහන (විකල්පයි)...',
+                      'டிஜிட்டல் கையொப்பக் குறிப்பு (விருப்பம்)...',
+                      'Optional digital signature remark...'
+                    )}
+                    className="min-w-[200px] flex-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-emerald-700 dark:bg-violet-950 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={busySigning}
+                    onClick={() => void handleApplyDigitalSignature(previewDoc)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-1.5 text-xs font-bold text-white shadow-sm hover:opacity-95 disabled:opacity-50"
+                  >
+                    <PenTool className="h-3.5 w-3.5" />
+                    {pickLang(
+                      lang,
+                      'Digital අත්සන යොදන්න (Digitally Sign)',
+                      'டிஜிட்டல் கையொப்பமிடுக',
+                      'Apply Digital Signature'
+                    )}
+                  </button>
+                </div>
+              )}
 
             <div className="flex-1 space-y-4 overflow-y-auto rounded-xl bg-slate-200/80 p-4 dark:bg-slate-900">
               {splitLetterBodyIntoPages(
@@ -1938,10 +2234,36 @@ export function LettersAndNoticesView({
                       )}
                       <div className="mt-3 whitespace-pre-wrap text-xs leading-relaxed">{pgText}</div>
                       {isLast && (
-                        <div className="mt-8 w-56 text-xs">
-                          <p className="mb-6">මෙයට විශ්වාසී,</p>
-                          <div className="whitespace-pre-line border-t border-dotted border-slate-500 pt-1.5 font-bold">
-                            {previewDoc.signatory_title || 'ප්‍රාදේශීය ලේකම්, මාතර කඩවත්සතර.'}
+                        <div className="mt-6 space-y-3 text-xs">
+                          {previewDoc.signature_status === 'digitally_signed' && (
+                            <div className="w-72 rounded-lg border border-emerald-600 bg-emerald-50/90 p-2.5 text-[10.5px] text-emerald-950">
+                              <p className="font-bold text-emerald-800">
+                                ✔ DIGITALLY SIGNED / ඩිජිටල් අත්සනින් තහවුරු කළ ලේඛනයකි
+                              </p>
+                              <p className="mt-0.5">
+                                <strong>නිලධාරි:</strong> {previewDoc.signed_by}
+                              </p>
+                              <p>
+                                <strong>තනතුර:</strong> {formatSignatoryRoleLabel(previewDoc.signed_role)}
+                              </p>
+                              <p>
+                                <strong>දිනය:</strong> {(previewDoc.signed_at || '').slice(0, 19).replace('T', ' ')}
+                              </p>
+                              <p className="font-mono font-bold">
+                                <strong>Code:</strong> {previewDoc.digital_signature_hash}
+                              </p>
+                              {previewDoc.digital_signature_note && (
+                                <p className="mt-0.5 italic">{previewDoc.digital_signature_note}</p>
+                              )}
+                            </div>
+                          )}
+                          <div className="w-56">
+                            <p className={previewDoc.signature_status === 'digitally_signed' ? 'mb-2' : 'mb-6'}>
+                              මෙයට විශ්වාසී,
+                            </p>
+                            <div className="whitespace-pre-line border-t border-dotted border-slate-500 pt-1.5 font-bold">
+                              {previewDoc.signatory_title || 'ප්‍රාදේශීය ලේකම්, මාතර කඩවත්සතර.'}
+                            </div>
                           </div>
                         </div>
                       )}

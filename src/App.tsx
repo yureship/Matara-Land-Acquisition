@@ -8,6 +8,7 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
   FileSpreadsheet,
   FileText,
   FolderKanban,
@@ -1427,29 +1428,58 @@ export default function App() {
   };
 
   const handleSavePaymentVerification = (record: PaymentVerificationRecord) => {
-    if (isLandowner) return;
+    const role = currentUser?.role;
+    const isSo = role === 'subject_officer';
+    const isDs = role === 'divisional_secretary' || role === 'assistant_divisional_secretary';
+    if (!isSo && !isDs) return;
+    if (isSo && record.record_stage === 'ds_verified') return;
+
+    const normalizedRecord: PaymentVerificationRecord = isSo
+      ? {
+          ...record,
+          record_stage: 'officer_note',
+          verification_method: '',
+          digital_signature_hash: '',
+          physical_ref: '',
+          verification_status:
+            record.verification_status === 'Discrepancy Found' ? 'Discrepancy Found' : 'Pending Check',
+          prepared_by: currentUser?.full_name || record.verified_by,
+          prepared_by_role: 'subject_officer',
+        }
+      : {
+          ...record,
+          record_stage: 'ds_verified',
+          verified_by_role: role,
+        };
+
+    const auditAction = isSo
+      ? 'ADD_PAYMENT_NOTE'
+      : normalizedRecord.verification_method === 'physical'
+        ? 'VERIFY_PAYMENT_PHYSICAL'
+        : 'VERIFY_PAYMENT_DIGITAL';
+
     setDataset((prev) => ({
       ...prev,
-      payment_verifications: [record, ...(prev.payment_verifications || [])],
+      payment_verifications: [normalizedRecord, ...(prev.payment_verifications || [])],
       audit_log: [
         makeAuditEntry(
-          'VERIFY_PAYMENT',
+          auditAction,
           'payment_verifications',
-          record.id,
-          `${record.verification_status}: ${record.person_name} (${record.nic_number}) · Paid LKR ${record.total_paid.toLocaleString()} — ${record.verification_note}`,
+          normalizedRecord.id,
+          `${normalizedRecord.verification_status}: ${normalizedRecord.person_name} (${normalizedRecord.nic_number}) · Paid LKR ${normalizedRecord.total_paid.toLocaleString()} — ${normalizedRecord.verification_note}`,
           {
-            project_code: record.project_code,
-            parcel_id: record.parcel_id,
-            person_id: record.person_id || record.nic_number,
-            previous_value: `Due LKR ${record.balance_due.toLocaleString()}`,
+            project_code: normalizedRecord.project_code,
+            parcel_id: normalizedRecord.parcel_id,
+            person_id: normalizedRecord.person_id || normalizedRecord.nic_number,
+            previous_value: `Due LKR ${normalizedRecord.balance_due.toLocaleString()}`,
           }
         ),
         ...prev.audit_log,
       ],
     }));
-    const payload = serializePaymentVerificationForSheet(record);
+    const payload = serializePaymentVerificationForSheet(normalizedRecord);
     if (isValidAppsScriptUrl(gasUrlInput)) {
-      void mutateRecordViaAppsScript(gasUrlInput, 'appendRecord', 'payment_verifications', payload, record.id);
+      void mutateRecordViaAppsScript(gasUrlInput, 'appendRecord', 'payment_verifications', payload, normalizedRecord.id);
     } else if (workspaceToken && spreadsheetInput.trim()) {
       void mutateRecordInGoogleSheet(
         workspaceToken,
@@ -2141,7 +2171,7 @@ export default function App() {
   };
 
   const handleSaveIssuedDocument = async (doc: IssuedDocumentRecord): Promise<void> => {
-    if (isLandowner) return;
+    if (currentUser?.role !== 'subject_officer') return;
     const exists = (dataset.issued_documents || []).some((d) => d.id === doc.id);
     let savedDoc: IssuedDocumentRecord = {
       ...doc,
@@ -2206,8 +2236,95 @@ export default function App() {
     );
   };
 
+  const handleSignIssuedDocument = async (
+    doc: IssuedDocumentRecord,
+    note: string
+  ): Promise<IssuedDocumentRecord | void> => {
+    const role = currentUser?.role;
+    if (role !== 'divisional_secretary' && role !== 'assistant_divisional_secretary') return;
+    if (
+      (doc.signature_target_role === 'divisional_secretary' && role !== 'divisional_secretary') ||
+      (doc.signature_target_role === 'assistant_divisional_secretary' &&
+        role !== 'assistant_divisional_secretary')
+    ) {
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let signedDoc: IssuedDocumentRecord = {
+      ...doc,
+      signature_status: 'digitally_signed',
+      signed_by: currentUser?.full_name || currentUser?.username || 'Signatory Officer',
+      signed_role: role,
+      signed_at: nowIso,
+      digital_signature_hash:
+        doc.digital_signature_hash ||
+        `DSIG-${Math.random().toString(16).slice(2, 10).toUpperCase()}`,
+      digital_signature_note: note,
+      updated_at: nowIso,
+    };
+
+    if (authToken) {
+      try {
+        const res = await fetch(`/api/issued-documents/${encodeURIComponent(doc.id)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            signature_status: 'digitally_signed',
+            digital_signature_note: note,
+          }),
+        }).catch(() => null);
+        if (res && res.ok && res.headers.get('content-type')?.includes('application/json')) {
+          const data = (await res.json()) as { document?: IssuedDocumentRecord };
+          if (data.document) signedDoc = { ...signedDoc, ...data.document };
+        }
+      } catch {
+        // Fallback to local/Sheet sync
+      }
+    }
+
+    setDataset((prev) => ({
+      ...prev,
+      issued_documents: (prev.issued_documents || []).map((d) =>
+        d.id === signedDoc.id ? signedDoc : d
+      ),
+      audit_log: [
+        makeAuditEntry(
+          'DIGITAL_SIGN_DOCUMENT',
+          'issued_documents',
+          signedDoc.id,
+          `Digitally signed ${signedDoc.my_no} (${signedDoc.digital_signature_hash})`,
+          {
+            project_code: signedDoc.project_code,
+            parcel_id: signedDoc.parcel_id,
+            person_id: signedDoc.person_id,
+          }
+        ),
+        ...prev.audit_log,
+      ],
+    }));
+
+    syncSheetAndGas(
+      'updateRecord',
+      'issued_documents',
+      ['issued_documents', 'issued-documents'],
+      serializeIssuedDocumentForSheet(signedDoc),
+      `Digitally Signed ${signedDoc.my_no}`,
+      signedDoc.id,
+      {
+        sheetRow: signedDoc.sheet_row,
+        matchFields: [{ key: 'id', value: signedDoc.id }],
+      }
+    );
+
+    return signedDoc;
+  };
+
   const handleDeleteIssuedDocument = async (docId: string): Promise<void> => {
-    if (isLandowner) return;
+    if (currentUser?.role !== 'subject_officer') return;
     const existing = (dataset.issued_documents || []).find((d) => d.id === docId);
     if (!existing) return;
 
@@ -2497,8 +2614,12 @@ export default function App() {
         <aside className="no-print royal-glass hidden w-68 shrink-0 flex-col border-r border-violet-200/70 lg:flex dark:border-amber-400/20">
           <div className="border-b border-violet-200/70 px-5 py-5 dark:border-amber-400/20">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-violet-700 via-purple-700 to-amber-500 text-white shadow-md">
-                <Landmark className="h-5 w-5" />
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/95 p-1 shadow-md ring-1 ring-amber-400/50">
+                <img
+                  src="/assets/aistudio/images_7190501d.png"
+                  alt="ශ්‍රී ලංකා රාජ්‍ය ලාංඡනය"
+                  className="h-full w-full object-contain"
+                />
               </div>
               <div className="min-w-0">
                 <h1 className="truncate text-sm font-extrabold tracking-tight text-violet-950 dark:text-amber-100">
@@ -2550,7 +2671,16 @@ export default function App() {
             <div className="fixed inset-0 bg-violet-950/60 backdrop-blur-xs" onClick={() => setMobileMenuOpen(false)} />
             <div className="royal-glass relative z-10 flex w-72 flex-col p-4 shadow-2xl">
               <div className="mb-4 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
-                <span className="text-sm font-bold text-violet-950 dark:text-amber-100">{t(lang, 'brandTitle')}</span>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/95 p-1 shadow-sm ring-1 ring-amber-400/50">
+                    <img
+                      src="/assets/aistudio/images_7190501d.png"
+                      alt="ශ්‍රී ලංකා රාජ්‍ය ලාංඡනය"
+                      className="h-full w-full object-contain"
+                    />
+                  </div>
+                  <span className="truncate text-sm font-bold text-violet-950 dark:text-amber-100">{t(lang, 'brandTitle')}</span>
+                </div>
                 <button type="button" onClick={() => setMobileMenuOpen(false)} className="p-1 text-violet-700 dark:text-amber-300">
                   <X className="h-5 w-5" />
                 </button>
@@ -3589,19 +3719,21 @@ export default function App() {
                                     )}
                                   </span>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingIssuedDoc(null);
-                                    setLetterSeed({ projectId: inspectedProject.id, docKind: 'letter' });
-                                    setInspectedProjectId(null);
-                                    setActiveTab('notices_letters');
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-violet-700 to-amber-600 px-2.5 py-1 text-[11px] font-bold text-white"
-                                >
-                                  <Plus className="h-3 w-3" />
-                                  {pickLang(lang, 'ලිපියක් / දැන්වීමක් සකසන්න', 'புதிய கடிதம்/அறிவிப்பு', 'Compose Letter / Notice')}
-                                </button>
+                                {canMutateData && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingIssuedDoc(null);
+                                      setLetterSeed({ projectId: inspectedProject.id, docKind: 'letter' });
+                                      setInspectedProjectId(null);
+                                      setActiveTab('notices_letters');
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-violet-700 to-amber-600 px-2.5 py-1 text-[11px] font-bold text-white"
+                                  >
+                                    <Plus className="h-3 w-3" />
+                                    {pickLang(lang, 'ලිපියක් / දැන්වීමක් සකසන්න', 'புதிய கடிதம்/அறிவிப்பு', 'Compose Letter / Notice')}
+                                  </button>
+                                )}
                               </div>
                               {projectIssuedDocs.length > 0 && (
                                 <div className="mt-2.5 flex flex-wrap gap-2">
@@ -3621,7 +3753,11 @@ export default function App() {
                                         [{doc.doc_kind === 'notice' ? doc.notice_section_code || 'දැන්වීම' : 'ලිපිය'}] {doc.my_no}
                                       </span>
                                       <span className="max-w-[180px] truncate opacity-80">· {doc.subject || doc.recipient_name}</span>
-                                      <Edit3 className="h-3 w-3 shrink-0 opacity-75" />
+                                      {canMutateData ? (
+                                        <Edit3 className="h-3 w-3 shrink-0 opacity-75" />
+                                      ) : (
+                                        <Eye className="h-3 w-3 shrink-0 opacity-75" />
+                                      )}
                                     </button>
                                   ))}
                                 </div>
@@ -3993,40 +4129,42 @@ export default function App() {
                                             ))
                                           )}
                                         </div>
-                                        <div className="flex items-center gap-1.5">
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setEditingIssuedDoc(null);
-                                              setLetterSeed({
-                                                projectId: inspectedProject.id,
-                                                parcelId: pcl.id,
-                                                docKind: 'letter',
-                                              });
-                                              setInspectedProjectId(null);
-                                              setActiveTab('notices_letters');
-                                            }}
-                                            className="rounded-lg border border-violet-300 px-2 py-0.5 text-[11px] font-bold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
-                                          >
-                                            + {pickLang(lang, 'ලිපියක්', 'கடிதம்', 'Letter')}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setEditingIssuedDoc(null);
-                                              setLetterSeed({
-                                                projectId: inspectedProject.id,
-                                                parcelId: pcl.id,
-                                                docKind: 'notice',
-                                              });
-                                              setInspectedProjectId(null);
-                                              setActiveTab('notices_letters');
-                                            }}
-                                            className="rounded-lg border border-amber-400 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-950 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200"
-                                          >
-                                            + {pickLang(lang, 'දැන්වීමක්', 'அறிவிப்பு', 'Notice')}
-                                          </button>
-                                        </div>
+                                        {canMutateData && (
+                                          <div className="flex items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditingIssuedDoc(null);
+                                                setLetterSeed({
+                                                  projectId: inspectedProject.id,
+                                                  parcelId: pcl.id,
+                                                  docKind: 'letter',
+                                                });
+                                                setInspectedProjectId(null);
+                                                setActiveTab('notices_letters');
+                                              }}
+                                              className="rounded-lg border border-violet-300 px-2 py-0.5 text-[11px] font-bold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
+                                            >
+                                              + {pickLang(lang, 'ලිපියක්', 'கடிதம்', 'Letter')}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditingIssuedDoc(null);
+                                                setLetterSeed({
+                                                  projectId: inspectedProject.id,
+                                                  parcelId: pcl.id,
+                                                  docKind: 'notice',
+                                                });
+                                                setInspectedProjectId(null);
+                                                setActiveTab('notices_letters');
+                                              }}
+                                              className="rounded-lg border border-amber-400 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-950 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200"
+                                            >
+                                              + {pickLang(lang, 'දැන්වීමක්', 'அறிவிப்பு', 'Notice')}
+                                            </button>
+                                          </div>
+                                        )}
                                       </div>
                                     );
                                   })()}
@@ -4235,8 +4373,13 @@ export default function App() {
                 lang={lang}
                 dataset={dataset}
                 currentOfficerName={currentUser?.full_name || currentUser?.username || 'Officer'}
-                canVerify={!isLandowner}
-                canPrint={!isLandowner}
+                currentUserRole={currentUser?.role}
+                canVerify={
+                  currentUser?.role === 'subject_officer' ||
+                  currentUser?.role === 'divisional_secretary' ||
+                  currentUser?.role === 'assistant_divisional_secretary'
+                }
+                canPrint={canPrintData}
                 onSaveVerification={handleSavePaymentVerification}
               />
             )}
@@ -4278,7 +4421,8 @@ export default function App() {
                   setLetterSeed(null);
                 }}
                 onSaveDocument={handleSaveIssuedDocument}
-                onDeleteDocument={handleDeleteIssuedDocument}
+                onSignDocument={handleSignIssuedDocument}
+                onDeleteDocument={canMutateData ? handleDeleteIssuedDocument : undefined}
               />
             )}
 

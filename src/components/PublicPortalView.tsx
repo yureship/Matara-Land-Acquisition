@@ -4,7 +4,6 @@ import {
   Building2,
   ExternalLink,
   FileText,
-  Landmark,
   LogIn,
   MessageSquarePlus,
   Moon,
@@ -205,8 +204,12 @@ export function PublicPortalView({
       <header className="no-print royal-glass sticky top-0 z-30 border-b border-violet-200/70 px-4 py-3 sm:px-8 dark:border-amber-400/20">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-violet-700 via-purple-700 to-amber-500 text-white shadow-md">
-              <Landmark className="h-5 w-5" />
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/95 p-1 shadow-md ring-1 ring-amber-400/50">
+              <img
+                src="/assets/aistudio/images_7190501d.png"
+                alt="ශ්‍රී ලංකා රාජ්‍ය ලාංඡනය"
+                className="h-full w-full object-contain"
+              />
             </div>
             <div className="min-w-0">
               <p className="truncate text-sm font-extrabold text-violet-950 dark:text-amber-100">

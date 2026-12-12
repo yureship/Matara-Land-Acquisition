@@ -597,6 +597,13 @@ export interface PaymentVerificationRecord {
   verification_note: string;
   verified_by: string;
   verified_at: string;
+  record_stage?: 'officer_note' | 'ds_verified';
+  verification_method?: 'digital' | 'physical' | '';
+  physical_ref?: string;
+  digital_signature_hash?: string;
+  prepared_by?: string;
+  prepared_by_role?: string;
+  verified_by_role?: string;
 }
 
 export interface LatLngPoint {
@@ -722,6 +729,15 @@ export interface IssuedDocumentRecord {
   created_by: string;
   created_at: string;
   updated_at: string;
+  signature_status?: 'none' | 'pending_ds_sign' | 'digitally_signed';
+  signature_target_role?: 'divisional_secretary' | 'assistant_divisional_secretary' | 'either_ds_ads' | '';
+  forwarded_for_sign_by?: string;
+  forwarded_for_sign_at?: string;
+  signed_by?: string;
+  signed_role?: string;
+  signed_at?: string;
+  digital_signature_hash?: string;
+  digital_signature_note?: string;
   sheet_row?: number;
 }
 
