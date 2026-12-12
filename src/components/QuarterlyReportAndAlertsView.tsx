@@ -164,12 +164,129 @@ export function QuarterlyReportAndAlertsView({
   const activeAlertFilter: 'all' | 'overdue' | 'upcoming' | 'completed' =
     alertFilter ?? (alertCounts.overdue > 0 ? 'overdue' : 'all');
 
+  const [selectedAlertPodu, setSelectedAlertPodu] = useState<string>('ALL');
+
   const filteredAlerts = useMemo(() => {
     return enrichedAlerts.filter((a) => {
+      if (activeAlertFilter === 'overdue' && !a.isOverdue) return false;
+      if (activeAlertFilter === 'upcoming' && !(!a.is_completed && !a.isOverdue)) return false;
+      if (activeAlertFilter === 'completed' && !a.is_completed) return false;
+      if (selectedAlertPodu !== 'ALL' && String(a.poduStatus || 'වෙනත්') !== selectedAlertPodu) return false;
+      return true;
+    });
+  }, [enrichedAlerts, activeAlertFilter, selectedAlertPodu]);
+
+  const sectionAlertGroups = useMemo(() => {
+    const orderList: string[] = [...QUARTERLY_PODU_COLUMNS, '38(අ)', 'වෙනත්'];
+    const map = new Map<
+      string,
+      {
+        poduKey: string;
+        labelSi: string;
+        alerts: typeof filteredAlerts;
+        overdueCount: number;
+        upcomingCount: number;
+        completedCount: number;
+      }
+    >();
+
+    const poduSectionLabel = (podu: string): string => {
+      switch (podu) {
+        case '2':
+          return '2 වන වගන්තිය (පොදු 2)';
+        case '4':
+          return '4 වන වගන්තිය (පොදු 4)';
+        case '38':
+        case '38(අ)':
+          return '38 / 38(අ) වගන්තිය (හදිසි පවරා ගැනීම)';
+        case '5':
+          return '5 වන වගන්තිය (පොදු 5)';
+        case '6':
+          return '6 වන වගන්තිය (පොදු 6 - මැනුම්)';
+        case '7':
+          return '7 වන වගන්තිය (පොදු 7)';
+        case '9':
+          return '9 වන වගන්තිය (පොදු 9 - හිමිකම් විමර්ශන)';
+        case '10':
+          return '10 වන වගන්තිය (පොදු 10)';
+        case '10(1)b':
+          return '10(1)(b) වගන්තිය';
+        case '15':
+          return '15 වන වගන්තිය';
+        case '17':
+          return '17 වන වගන්තිය (වන්දි තීරණය)';
+        case '33':
+          return '33 වන වගන්තිය';
+        case '39':
+          return '39 වන වගන්තිය';
+        case '44':
+          return '44 වන වගන්තිය';
+        case '50':
+          return '50 වන වගන්තිය';
+        case 'වන්දි':
+          return 'වන්දි ගෙවීම් අංශය';
+        case 'පොලී':
+          return 'පොලී ගෙවීම් අංශය';
+        case 'රජයේ අයිතිය':
+          return 'රජයේ අයිතිය / භාරදීම';
+        default:
+          return `වගන්තිය / පොදු ${podu}`;
+      }
+    };
+
+    for (const alr of filteredAlerts) {
+      const key = String(alr.poduStatus || 'වෙනත්').trim() || 'වෙනත්';
+      if (!map.has(key)) {
+        map.set(key, {
+          poduKey: key,
+          labelSi: poduSectionLabel(key),
+          alerts: [],
+          overdueCount: 0,
+          upcomingCount: 0,
+          completedCount: 0,
+        });
+      }
+      const grp = map.get(key)!;
+      grp.alerts.push(alr);
+      if (alr.is_completed) grp.completedCount += 1;
+      else if (alr.isOverdue) grp.overdueCount += 1;
+      else grp.upcomingCount += 1;
+    }
+
+    return Array.from(map.values()).sort((a, b) => {
+      const ia = orderList.indexOf(a.poduKey);
+      const ib = orderList.indexOf(b.poduKey);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.poduKey.localeCompare(b.poduKey);
+    });
+  }, [filteredAlerts]);
+
+  // Also compute totals across activeAlertFilter (without podu filter) for the top section summary pills
+  const sectionCountSummary = useMemo(() => {
+    const base = enrichedAlerts.filter((a) => {
       if (activeAlertFilter === 'overdue') return a.isOverdue;
       if (activeAlertFilter === 'upcoming') return !a.is_completed && !a.isOverdue;
       if (activeAlertFilter === 'completed') return a.is_completed;
       return true;
+    });
+    const counts = new Map<string, { poduKey: string; total: number; overdue: number }>();
+    for (const a of base) {
+      const key = String(a.poduStatus || 'වෙනත්').trim() || 'වෙනත්';
+      const curr = counts.get(key) || { poduKey: key, total: 0, overdue: 0 };
+      curr.total += 1;
+      if (a.isOverdue) curr.overdue += 1;
+      counts.set(key, curr);
+    }
+    const orderList: string[] = [...QUARTERLY_PODU_COLUMNS, '38(අ)', 'වෙනත්'];
+    return Array.from(counts.values()).sort((a, b) => {
+      const ia = orderList.indexOf(a.poduKey);
+      const ib = orderList.indexOf(b.poduKey);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.poduKey.localeCompare(b.poduKey);
     });
   }, [enrichedAlerts, activeAlertFilter]);
 
@@ -1143,89 +1260,172 @@ export function QuarterlyReportAndAlertsView({
           </div>
         </div>
 
-        <div className="royal-glass overflow-hidden rounded-2xl">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-violet-200/70 bg-violet-100/50 text-violet-800 dark:border-violet-800 dark:bg-violet-950/60 dark:text-amber-200">
-                  <th className="px-4 py-3 font-semibold">{pickLang(lang, 'බිම් කොටස / ව්‍යාපෘතිය', 'காணி / திட்டம்', 'Parcel / Project')}</th>
-                  <th className="px-4 py-3 font-semibold">{pickLang(lang, 'පොදු / බි-13 උප තත්ත්වය', 'பொது / துணை நிலை', 'Podu & බි-13 Sub-Status')}</th>
-                  <th className="px-4 py-3 font-semibold">{pickLang(lang, 'කාලසීමාව', 'கால அளவு', 'Period')}</th>
-                  <th className="px-4 py-3 font-semibold">{pickLang(lang, 'තත්ත්ව දිනය', 'நிலைத் திகதி', 'Status Date')}</th>
-                  <th className="px-4 py-3 font-semibold">{pickLang(lang, 'Alert දිනය (Due)', 'எச்சரிக்கை திகதி', 'Due Date (Alert)')}</th>
-                  <th className="px-4 py-3 font-semibold">{pickLang(lang, 'කාලසීමා තත්ත්වය', 'நிலை', 'Timeline State')}</th>
-                  <th className="px-4 py-3 text-right font-semibold">{pickLang(lang, 'ක්‍රියාව', 'செயல்', 'Action')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
-                {filteredAlerts.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-violet-500">
-                      {pickLang(lang, 'තෝරාගත් පෙරහනට ගැළපෙන ඇඟවීම් නැත.', 'எச்சரிக்கைகள் எதுவும் இல்லை.', 'No workflow alerts match the selected filter.')}
-                    </td>
-                  </tr>
-                ) : (
-                  filteredAlerts.map((alr) => (
-                    <tr key={alr.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
-                      <td className="px-4 py-3">
-                        <p className="font-mono font-bold text-violet-950 dark:text-white">{alr.parcel?.parcel_number || alr.parcel_id}</p>
-                        <p className="max-w-[210px] truncate text-violet-700 dark:text-violet-300">{alr.project?.project_name}</p>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded bg-violet-700 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white dark:bg-amber-500 dark:text-violet-950">
-                            පොදු {alr.poduStatus}
-                          </span>
-                          {alr.statusNote && (
-                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-200">
-                              {alr.statusNote}
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-1 max-w-[260px] text-violet-900 dark:text-violet-100">
-                          {alr.subStatusText || stageLabel(lang, alr.stage)}
-                        </p>
-                      </td>
-                      <td className="px-4 py-3 font-semibold text-amber-800 dark:text-amber-300">
-                        {alr.periodLabel} ({alr.allowed_days}d)
-                      </td>
-                      <td className="px-4 py-3 font-mono tabular-nums text-violet-700 dark:text-violet-300">{alr.entered_date}</td>
-                      <td className="px-4 py-3 font-mono font-bold tabular-nums text-violet-950 dark:text-amber-200">
-                        {alr.due_date}
-                      </td>
-                      <td className="px-4 py-3">
-                        {alr.is_completed ? (
-                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
-                            <CheckCircle2 className="h-3.5 w-3.5" /> {pickLang(lang, 'සම්පූර්ණයි', 'முடிந்தது', 'Completed')}
-                          </span>
-                        ) : alr.isOverdue ? (
-                          <span className="inline-flex items-center gap-1 font-bold text-rose-700 tabular-nums dark:text-rose-400">
-                            <AlertCircle className="h-3.5 w-3.5" /> +{alr.diffDays} {pickLang(lang, 'දින ප්‍රමාදයි', 'நாள் தாமதம்', 'days overdue')}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 font-semibold text-amber-700 tabular-nums dark:text-amber-300">
-                            <Clock className="h-3.5 w-3.5" /> {Math.abs(alr.diffDays)} {pickLang(lang, 'දින ඉතිරියි', 'நாள் மீதி', 'days left')}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {!alr.is_completed && canEdit && (
-                          <button
-                            type="button"
-                            onClick={() => onCompleteAlert(alr.id)}
-                            className="rounded-lg border border-violet-300 px-2.5 py-1 text-xs font-semibold text-violet-900 hover:bg-violet-100 dark:border-amber-400/30 dark:text-amber-200 dark:hover:bg-violet-900"
-                          >
-                            {pickLang(lang, 'නිම කළා සලකුණු කරන්න', 'முடிந்ததாகக் குறி', 'Mark Cleared')}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))
+        {/* Section Breakdown Summary Bar (showing alert count per statutory section) */}
+        <div className="royal-glass rounded-2xl p-4">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-bold text-violet-950 dark:text-amber-200">
+              {pickLang(
+                lang,
+                'එක් එක් වගන්තිය අනුව ඇඟවීම් ගණන (Section-wise SLA Breakdown)',
+                'சட்டப் பிரிவு வாரியான எச்சரிக்கை எண்ணிக்கை',
+                'Alert Counts by Statutory Section (වගන්ති අනුව)'
+              )}
+            </p>
+            {selectedAlertPodu !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => setSelectedAlertPodu('ALL')}
+                className="text-xs font-bold text-amber-700 hover:underline dark:text-amber-300"
+              >
+                {pickLang(lang, 'සියලු වගන්ති වෙන වෙනම පෙන්වන්න', 'அனைத்து பிரிவுகளையும் காட்டு', 'Show All Sections Separately')}
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedAlertPodu('ALL')}
+              className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition-all ${
+                selectedAlertPodu === 'ALL'
+                  ? 'border-amber-500 bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-xs'
+                  : 'border-violet-200 bg-white/80 text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-950 dark:text-violet-200'
+              }`}
+            >
+              {pickLang(lang, 'සියලු වගන්ති', 'அனைத்தும்', 'All Sections')} ({sectionCountSummary.reduce((s, x) => s + x.total, 0)})
+            </button>
+            {sectionCountSummary.map((sec) => (
+              <button
+                key={sec.poduKey}
+                type="button"
+                onClick={() => setSelectedAlertPodu(sec.poduKey === selectedAlertPodu ? 'ALL' : sec.poduKey)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-all ${
+                  selectedAlertPodu === sec.poduKey
+                    ? 'border-amber-500 bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-xs'
+                    : 'border-violet-200 bg-white/80 text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-950 dark:text-violet-200'
+                }`}
+              >
+                <span>වගන්තිය {sec.poduKey}</span>
+                <span className="rounded-md bg-violet-900/15 px-1.5 py-0.5 font-mono text-[11px] dark:bg-white/15">
+                  {sec.total}
+                </span>
+                {sec.overdue > 0 && (
+                  <span className="rounded-md bg-rose-600 px-1.5 py-0.5 font-mono text-[10px] text-white">
+                    {sec.overdue}!
+                  </span>
                 )}
-              </tbody>
-            </table>
+              </button>
+            ))}
           </div>
         </div>
+
+        {/* Section-by-Section Alert Tables */}
+        {sectionAlertGroups.length === 0 ? (
+          <div className="royal-glass rounded-2xl px-4 py-8 text-center text-xs text-violet-500">
+            {pickLang(lang, 'තෝරාගත් පෙරහනට ගැළපෙන ඇඟවීම් නැත.', 'எச்சரிக்கைகள் எதுவும் இல்லை.', 'No workflow alerts match the selected filter.')}
+          </div>
+        ) : (
+          sectionAlertGroups.map((group) => (
+            <div key={group.poduKey} className="royal-glass overflow-hidden rounded-2xl">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/70 bg-gradient-to-r from-violet-100/80 to-amber-50/70 px-4 py-3 dark:border-violet-800 dark:from-violet-950/90 dark:to-amber-950/30">
+                <div className="flex items-center gap-2.5">
+                  <span className="rounded-lg bg-violet-700 px-2.5 py-1 font-mono text-xs font-extrabold text-white dark:bg-amber-500 dark:text-violet-950">
+                    වගන්තිය {group.poduKey}
+                  </span>
+                  <h4 className="text-xs font-bold text-violet-950 dark:text-white">{group.labelSi}</h4>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                  <span className="rounded-lg bg-white/80 px-2.5 py-1 text-violet-900 dark:bg-violet-900/60 dark:text-violet-100">
+                    {pickLang(lang, 'මුළු ඇඟවීම්:', 'மொத்தம்:', 'Total Alerts:')} {group.alerts.length}
+                  </span>
+                  {group.overdueCount > 0 && (
+                    <span className="rounded-lg bg-rose-100 px-2.5 py-1 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200">
+                      {pickLang(lang, 'ප්‍රමාද:', 'தாமதம்:', 'Overdue:')} {group.overdueCount}
+                    </span>
+                  )}
+                  {group.upcomingCount > 0 && (
+                    <span className="rounded-lg bg-amber-100 px-2.5 py-1 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200">
+                      {pickLang(lang, 'ඉදිරි:', 'வரவிருக்கும்:', 'Upcoming:')} {group.upcomingCount}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-violet-200/70 bg-violet-100/40 text-violet-800 dark:border-violet-800 dark:bg-violet-950/50 dark:text-amber-200">
+                      <th className="px-4 py-2.5 font-semibold">{pickLang(lang, 'බිම් කොටස / ව්‍යාපෘතිය', 'காணி / திட்டம்', 'Parcel / Project')}</th>
+                      <th className="px-4 py-2.5 font-semibold">{pickLang(lang, 'පොදු / බි-13 උප තත්ත්වය', 'பொது / துணை நிலை', 'Podu & බි-13 Sub-Status')}</th>
+                      <th className="px-4 py-2.5 font-semibold">{pickLang(lang, 'කාලසීමාව', 'கால அளவு', 'Period')}</th>
+                      <th className="px-4 py-2.5 font-semibold">{pickLang(lang, 'තත්ත්ව දිනය', 'நிலைத் திகதி', 'Status Date')}</th>
+                      <th className="px-4 py-2.5 font-semibold">{pickLang(lang, 'Alert දිනය (Due)', 'எச்சரிக்கை திகதி', 'Due Date (Alert)')}</th>
+                      <th className="px-4 py-2.5 font-semibold">{pickLang(lang, 'කාලසීමා තත්ත්වය', 'நிலை', 'Timeline State')}</th>
+                      <th className="px-4 py-2.5 text-right font-semibold">{pickLang(lang, 'ක්‍රියාව', 'செயல்', 'Action')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
+                    {group.alerts.map((alr) => (
+                      <tr key={alr.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
+                        <td className="px-4 py-3">
+                          <p className="font-mono font-bold text-violet-950 dark:text-white">{alr.parcel?.parcel_number || alr.parcel_id}</p>
+                          <p className="max-w-[210px] truncate text-violet-700 dark:text-violet-300">{alr.project?.project_name}</p>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-violet-700 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white dark:bg-amber-500 dark:text-violet-950">
+                              පොදු {alr.poduStatus}
+                            </span>
+                            {alr.statusNote && (
+                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-200">
+                                {alr.statusNote}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 max-w-[260px] text-violet-900 dark:text-violet-100">
+                            {alr.subStatusText || stageLabel(lang, alr.stage)}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-amber-800 dark:text-amber-300">
+                          {alr.periodLabel} ({alr.allowed_days}d)
+                        </td>
+                        <td className="px-4 py-3 font-mono tabular-nums text-violet-700 dark:text-violet-300">{alr.entered_date}</td>
+                        <td className="px-4 py-3 font-mono font-bold tabular-nums text-violet-950 dark:text-amber-200">
+                          {alr.due_date}
+                        </td>
+                        <td className="px-4 py-3">
+                          {alr.is_completed ? (
+                            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
+                              <CheckCircle2 className="h-3.5 w-3.5" /> {pickLang(lang, 'සම්පූර්ණයි', 'முடிந்தது', 'Completed')}
+                            </span>
+                          ) : alr.isOverdue ? (
+                            <span className="inline-flex items-center gap-1 font-bold text-rose-700 tabular-nums dark:text-rose-400">
+                              <AlertCircle className="h-3.5 w-3.5" /> +{alr.diffDays} {pickLang(lang, 'දින ප්‍රමාදයි', 'நாள் தாமதம்', 'days overdue')}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 font-semibold text-amber-700 tabular-nums dark:text-amber-300">
+                              <Clock className="h-3.5 w-3.5" /> {Math.abs(alr.diffDays)} {pickLang(lang, 'දින ඉතිරියි', 'நாள் மீதி', 'days left')}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {!alr.is_completed && canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => onCompleteAlert(alr.id)}
+                              className="rounded-lg border border-violet-300 px-2.5 py-1 text-xs font-semibold text-violet-900 hover:bg-violet-100 dark:border-amber-400/30 dark:text-amber-200 dark:hover:bg-violet-900"
+                            >
+                              {pickLang(lang, 'නිම කළා සලකුණු කරන්න', 'முடிந்ததாகக் குறி', 'Mark Cleared')}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))
+        )}
       </div>
     );
   }

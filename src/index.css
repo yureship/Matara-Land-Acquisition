@@ -105,3 +105,22 @@
   }
 }
 
+@page portrait_a4 {
+  size: A4 portrait;
+  margin: 0;
+}
+
+.a4-print-root {
+  page: portrait_a4;
+}
+
+.a4-page {
+  width: 210mm;
+  min-height: 297mm;
+  background: #ffffff;
+  color: #111827;
+  box-sizing: border-box;
+  position: relative;
+}
+
+

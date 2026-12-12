@@ -2727,6 +2727,39 @@ export function AllRegistersWorkbench({
     return { name: '—', nic: '—', rawNames: [] as string[], rawNics: [] as string[] };
   };
 
+  const resolveProjectForParcel = (pcl?: LandParcel, fallbackCode?: string) => {
+    if (pcl?.project_id) {
+      const byId = dataset.Land_projects.find((pr) => pr.id === pcl.project_id);
+      if (byId) return byId;
+    }
+    const codeNorm = (pcl?.project_code || fallbackCode || '').trim().toLowerCase();
+    if (codeNorm) {
+      return dataset.Land_projects.find((pr) => (pr.project_code || '').trim().toLowerCase() === codeNorm);
+    }
+    return undefined;
+  };
+
+  const matchesParcelAndProjectQuery = (
+    q: string,
+    parcelId?: string,
+    explicitProjectCode?: string,
+    explicitProjectName?: string
+  ) => {
+    const pcl = findParcelForRef(parcelId);
+    const proj = resolveProjectForParcel(pcl, explicitProjectCode);
+    const parcelPlanMatch =
+      (pcl?.preliminary_plan_no || '').toLowerCase().includes(q) ||
+      (pcl?.surveyPlan || '').toLowerCase().includes(q) ||
+      (pcl?.parcel_number || '').toLowerCase().includes(q) ||
+      (pcl?.parcel_id || '').toLowerCase().includes(q);
+    const projectMatch =
+      (proj?.project_name || '').toLowerCase().includes(q) ||
+      (proj?.project_code || '').toLowerCase().includes(q) ||
+      (explicitProjectName || '').toLowerCase().includes(q) ||
+      (explicitProjectCode || '').toLowerCase().includes(q);
+    return parcelPlanMatch || projectMatch;
+  };
+
   const normalizedPersonNicQuery = personNicFilter.trim().toLowerCase();
 
   const filteredPersons = useMemo(() => {
@@ -2736,9 +2769,15 @@ export function AllRegistersWorkbench({
         (per.person_name || '').toLowerCase().includes(normalizedPersonNicQuery) ||
         (per.nic_number || '').toLowerCase().includes(normalizedPersonNicQuery) ||
         (per.personal_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
-        (per.person_id || '').toLowerCase().includes(normalizedPersonNicQuery)
+        (per.person_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        matchesParcelAndProjectQuery(
+          normalizedPersonNicQuery,
+          per.parcel_id,
+          per.project_code,
+          per.project_name
+        )
     );
-  }, [dataset.Land_person, normalizedPersonNicQuery]);
+  }, [dataset.Land_person, dataset.land_parcel, dataset.Land_projects, normalizedPersonNicQuery]);
 
   const filteredComps = useMemo(() => {
     if (!normalizedPersonNicQuery) return dataset.land_compensation;
@@ -2748,10 +2787,16 @@ export function AllRegistersWorkbench({
         info.rawNames.some((n) => n.includes(normalizedPersonNicQuery)) ||
         info.rawNics.some((n) => n.includes(normalizedPersonNicQuery)) ||
         (c.personal_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
-        (c.person_id || '').toLowerCase().includes(normalizedPersonNicQuery)
+        (c.person_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        matchesParcelAndProjectQuery(
+          normalizedPersonNicQuery,
+          c.parcel_id,
+          c.project_code,
+          c.project_name
+        )
       );
     });
-  }, [dataset.land_compensation, dataset.Land_person, dataset.land_parcel, normalizedPersonNicQuery]);
+  }, [dataset.land_compensation, dataset.Land_person, dataset.land_parcel, dataset.Land_projects, normalizedPersonNicQuery]);
 
   const filteredInterests = useMemo(() => {
     if (!normalizedPersonNicQuery) return dataset.land_interest;
@@ -2761,10 +2806,16 @@ export function AllRegistersWorkbench({
         info.rawNames.some((n) => n.includes(normalizedPersonNicQuery)) ||
         info.rawNics.some((n) => n.includes(normalizedPersonNicQuery)) ||
         (intr.personal_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
-        (intr.person_id || '').toLowerCase().includes(normalizedPersonNicQuery)
+        (intr.person_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        matchesParcelAndProjectQuery(
+          normalizedPersonNicQuery,
+          intr.parcel_id,
+          intr.project_code,
+          intr.project_name
+        )
       );
     });
-  }, [dataset.land_interest, dataset.Land_person, dataset.land_parcel, normalizedPersonNicQuery]);
+  }, [dataset.land_interest, dataset.Land_person, dataset.land_parcel, dataset.Land_projects, normalizedPersonNicQuery]);
 
   const filteredPayments = useMemo(() => {
     if (!normalizedPersonNicQuery) return dataset.land_payments;
@@ -2774,10 +2825,11 @@ export function AllRegistersWorkbench({
         info.rawNames.some((n) => n.includes(normalizedPersonNicQuery)) ||
         info.rawNics.some((n) => n.includes(normalizedPersonNicQuery)) ||
         (pay.person_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
-        (pay.payment_reference || '').toLowerCase().includes(normalizedPersonNicQuery)
+        (pay.payment_reference || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        matchesParcelAndProjectQuery(normalizedPersonNicQuery, pay.parcel_id)
       );
     });
-  }, [dataset.land_payments, dataset.Land_person, dataset.land_parcel, normalizedPersonNicQuery]);
+  }, [dataset.land_payments, dataset.Land_person, dataset.land_parcel, dataset.Land_projects, normalizedPersonNicQuery]);
 
   const filteredAuditLogs = useMemo(() => {
     const pq = auditProjectFilter.trim().toLowerCase();
@@ -2907,7 +2959,7 @@ export function AllRegistersWorkbench({
 
       {activeSheet !== 'audit' && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-200/80 bg-violet-50/70 px-3 py-2.5 dark:border-violet-800 dark:bg-violet-950/60">
-          <div className="relative flex-1 min-w-[240px] max-w-md">
+          <div className="relative flex-1 min-w-[260px] max-w-xl">
             <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-violet-400" />
             <input
               type="text"
@@ -2915,9 +2967,9 @@ export function AllRegistersWorkbench({
               onChange={(e) => setPersonNicFilter(e.target.value)}
               placeholder={pickLang(
                 lang,
-                'හිමිකරුගේ නම (කොටසක්) හෝ NIC අංකය මගින් සොයන්න...',
-                'உரிமையாளர் பெயர் அல்லது NIC மூலம் தேடுக...',
-                'Search by partial person name or NIC...'
+                'ව්‍යාපෘති නම (කොටසක්), පිඹුරු අංකය (කොටසක්), හිමිකරුගේ නම (කොටසක්) හෝ NIC අංකය මගින් සොයන්න...',
+                'திட்டப் பெயர், வரைபட இல., உரிமையாளர் பெயர் அல்லது NIC மூலம் தேடுக...',
+                'Search partial project name, plan no, person name, or NIC...'
               )}
               className="w-full rounded-lg border border-violet-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
             />

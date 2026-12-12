@@ -697,6 +697,34 @@ export const SUBMISSION_CATEGORY_OPTIONS: Array<{
   { value: 'request', labelSi: 'ඉල්ලීම්', labelTa: 'கோரிக்கைகள்', labelEn: 'Requests' },
 ];
 
+export interface IssuedDocumentRecord {
+  id: string;
+  doc_kind: 'letter' | 'notice';
+  notice_section_code?: string;
+  notice_section_label?: string;
+  project_id: string;
+  project_code: string;
+  project_name: string;
+  parcel_id: string;
+  parcel_number: string;
+  preliminary_plan_no: string;
+  person_id?: string;
+  person_name?: string;
+  person_nic?: string;
+  my_no: string;
+  your_no?: string;
+  letter_date: string;
+  recipient_name: string;
+  recipient_address: string;
+  subject: string;
+  body_content: string;
+  signatory_title?: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  sheet_row?: number;
+}
+
 export interface LandAcquisitionDataset {
   Land_projects: LandProject[];
   land_parcel: LandParcel[];
@@ -715,6 +743,7 @@ export interface LandAcquisitionDataset {
   payment_verifications?: PaymentVerificationRecord[];
   parcel_gis_media: Record<string, ParcelGisMeta>;
   citizen_submissions?: CitizenSubmission[];
+  issued_documents?: IssuedDocumentRecord[];
   custom_gn_divisions?: string[];
   custom_statuses?: BI13StatusOption[];
 }
@@ -1659,6 +1688,7 @@ export function createEmptyDataset(): LandAcquisitionDataset {
     payment_verifications: [],
     parcel_gis_media: {},
     citizen_submissions: [],
+    issued_documents: [],
     custom_gn_divisions: [],
     custom_statuses: [],
   };

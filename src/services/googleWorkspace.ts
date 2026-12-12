@@ -23,6 +23,7 @@ import {
   type CitizenSubmissionAttachment,
   type CitizenSubmissionCategory,
   type CitizenSubmissionStatus,
+  type IssuedDocumentRecord,
   type LandAcquisitionDataset,
   type LandCompensation,
   type LandInterest,
@@ -327,6 +328,7 @@ function mapNormalizedDataset(
         payment_verifications: fallbackBase.payment_verifications || [],
         parcel_gis_media: {},
         citizen_submissions: fallbackBase.citizen_submissions || [],
+        issued_documents: fallbackBase.issued_documents || [],
         custom_gn_divisions: fallbackBase.custom_gn_divisions || [],
         custom_statuses: fallbackBase.custom_statuses || [],
       }
@@ -336,6 +338,7 @@ function mapNormalizedDataset(
     ...baseData,
     parcel_gis_media: { ...baseData.parcel_gis_media },
     citizen_submissions: [...(baseData.citizen_submissions || [])],
+    issued_documents: [...(baseData.issued_documents || [])],
     custom_gn_divisions: [...(baseData.custom_gn_divisions || [])],
     custom_statuses: [...(baseData.custom_statuses || [])],
   };
@@ -867,6 +870,44 @@ function mapNormalizedDataset(
     next.citizen_submissions = mergedSubs;
   }
 
+  const docRows = getTabRows(byTabNormalized, ['issued_documents', 'issued-documents']);
+  if (docRows.length) {
+    const parsedDocs: IssuedDocumentRecord[] = docRows.map((r, idx): IssuedDocumentRecord => ({
+      id: getStr(r, ['id'], `DOC-SH-${idx + 1}`),
+      doc_kind: getStr(r, ['doc_kind'], 'letter') === 'notice' ? 'notice' : 'letter',
+      notice_section_code: getStr(r, ['notice_section_code']),
+      notice_section_label: getStr(r, ['notice_section_label']),
+      project_id: getStr(r, ['project_id']),
+      project_code: getStr(r, ['project_code']),
+      project_name: getStr(r, ['project_name']),
+      parcel_id: getStr(r, ['parcel_id']),
+      parcel_number: getStr(r, ['parcel_number']),
+      preliminary_plan_no: getStr(r, ['preliminary_plan_no']),
+      person_id: getStr(r, ['person_id']),
+      person_name: getStr(r, ['person_name']),
+      person_nic: getStr(r, ['person_nic']),
+      my_no: getStr(r, ['my_no']),
+      your_no: getStr(r, ['your_no']),
+      letter_date: getStr(r, ['letter_date']),
+      recipient_name: getStr(r, ['recipient_name']),
+      recipient_address: getStr(r, ['recipient_address']),
+      subject: getStr(r, ['subject']),
+      body_content: getStr(r, ['body_content']),
+      signatory_title: getStr(r, ['signatory_title']),
+      created_by: getStr(r, ['created_by']),
+      created_at: getStr(r, ['created_at']) || new Date().toISOString(),
+      updated_at: getStr(r, ['updated_at']) || new Date().toISOString(),
+      sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2,
+    }));
+    const seenDoc = new Set(parsedDocs.map((d) => d.id));
+    const mergedDocs = [...parsedDocs];
+    for (const ld of fallbackBase.issued_documents || []) {
+      if (!seenDoc.has(ld.id)) mergedDocs.push(ld);
+    }
+    mergedDocs.sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')));
+    next.issued_documents = mergedDocs;
+  }
+
   // Ensure GIS coordinates resolve from real KML, GPS `location` column, or fallback Matara grid
   next.land_parcel.forEach((pcl, idx) => {
     const existing = next.parcel_gis_media[pcl.id];
@@ -1102,6 +1143,53 @@ export async function mutateRecordInGoogleSheet(
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ values: [subHeaders] }),
+        }
+      );
+      if (!headerRes.ok) {
+        throw new Error(`Failed writing headers for "${tabName}" (${headerRes.status})`);
+      }
+    } else if (
+      normalizedTargets.includes('issued_documents') &&
+      (action === 'appendRecord' || action === 'updateRecord')
+    ) {
+      const addRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            requests: [{ addSheet: { properties: { title: 'issued_documents' } } }],
+          }),
+        }
+      );
+      if (!addRes.ok) {
+        throw new Error(`Failed creating "issued_documents" tab (${addRes.status}): ${await addRes.text()}`);
+      }
+      const addJson = (await addRes.json()) as {
+        replies?: Array<{ addSheet?: { properties?: { sheetId?: number; title?: string } } }>;
+      };
+      tabName = addJson.replies?.[0]?.addSheet?.properties?.title || 'issued_documents';
+      sheetId = addJson.replies?.[0]?.addSheet?.properties?.sheetId ?? 0;
+
+      const docHeaders = [
+        'id','doc_kind','notice_section_code','notice_section_label','project_id','project_code','project_name',
+        'parcel_id','parcel_number','preliminary_plan_no','person_id','person_name','person_nic','my_no','your_no',
+        'letter_date','recipient_name','recipient_address','subject','body_content','signatory_title','created_by',
+        'created_at','updated_at'
+      ];
+      const endCol = colLetter(docHeaders.length - 1);
+      const headerRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tabName}'!A1:${endCol}1`)}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ values: [docHeaders] }),
         }
       );
       if (!headerRes.ok) {
@@ -1543,6 +1631,35 @@ export function serializeCitizenSubmissionForSheet(sub: CitizenSubmission): Reco
     letter_printed_at: sub.letter_printed_at || '',
     created_at: sub.created_at,
     updated_at: sub.updated_at,
+  };
+}
+
+export function serializeIssuedDocumentForSheet(doc: IssuedDocumentRecord): Record<string, unknown> {
+  return {
+    id: doc.id,
+    doc_kind: doc.doc_kind,
+    notice_section_code: doc.notice_section_code || '',
+    notice_section_label: doc.notice_section_label || '',
+    project_id: doc.project_id,
+    project_code: doc.project_code,
+    project_name: doc.project_name,
+    parcel_id: doc.parcel_id,
+    parcel_number: doc.parcel_number,
+    preliminary_plan_no: doc.preliminary_plan_no,
+    person_id: doc.person_id || '',
+    person_name: doc.person_name || '',
+    person_nic: doc.person_nic || '',
+    my_no: doc.my_no,
+    your_no: doc.your_no || '',
+    letter_date: doc.letter_date,
+    recipient_name: doc.recipient_name,
+    recipient_address: doc.recipient_address,
+    subject: doc.subject,
+    body_content: doc.body_content,
+    signatory_title: doc.signatory_title || '',
+    created_by: doc.created_by,
+    created_at: doc.created_at,
+    updated_at: doc.updated_at,
   };
 }
 

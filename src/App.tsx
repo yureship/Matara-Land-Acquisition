@@ -55,6 +55,7 @@ import { AppsScriptDeploymentView } from './components/AppsScriptDeploymentView'
 import { PaymentVerificationView } from './components/PaymentVerificationView';
 import { PublicPortalView } from './components/PublicPortalView';
 import { CitizenSubmissionsView } from './components/CitizenSubmissionsView';
+import { LettersAndNoticesView, type LetterComposerSeed } from './components/LettersAndNoticesView';
 import { createMataraSeedDataset } from './data/mataraSeedData';
 import { pickLang, stageLabel, stageResponsible, t } from './i18n/labels';
 import {
@@ -70,6 +71,7 @@ import {
   serializeCitizenSubmissionForSheet,
   serializeCompensationForSheet,
   serializeInterestForSheet,
+  serializeIssuedDocumentForSheet,
   serializeParcelForSheet,
   serializeParcelGisForSheet,
   serializePaymentVerificationForSheet,
@@ -105,6 +107,7 @@ import {
   type BI13StatusOption,
   type CitizenSubmission,
   type DriveMediaItem,
+  type IssuedDocumentRecord,
   type LandAcquisitionDataset,
   type LandCompensation,
   type LandInterest,
@@ -130,6 +133,7 @@ type NavTab =
   | 'map'
   | 'alerts'
   | 'reports'
+  | 'notices_letters'
   | 'media'
   | 'submissions'
   | 'users'
@@ -191,6 +195,8 @@ export default function App() {
   const [crudModal, setCrudModal] = useState<CrudModalTarget | null>(null);
   const [noticePrintTarget, setNoticePrintTarget] = useState<{ parcel: LandParcel; person?: LandPerson | null } | null>(null);
   const [gazettePreviewTarget, setGazettePreviewTarget] = useState<{ file: ProjectGazetteFile; project: LandProject } | null>(null);
+  const [editingIssuedDoc, setEditingIssuedDoc] = useState<IssuedDocumentRecord | null>(null);
+  const [letterSeed, setLetterSeed] = useState<LetterComposerSeed | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -357,7 +363,29 @@ export default function App() {
       .catch(() => {
         // Ignore when running purely on static Cloudflare + GAS without Node backend
       });
-  }, [authToken, currentUser?.id]);
+
+    if (currentUser.role !== 'landowner') {
+      fetch('/api/issued-documents', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      })
+        .then((r) => (r.ok && r.headers.get('content-type')?.includes('application/json') ? r.json() : null))
+        .then((data: { documents?: IssuedDocumentRecord[] } | null) => {
+          if (!data?.documents?.length) return;
+          setDataset((prev) => {
+            const docMap = new Map<string, IssuedDocumentRecord>();
+            for (const d of prev.issued_documents || []) docMap.set(d.id, d);
+            for (const srv of data.documents || []) docMap.set(srv.id, srv);
+            const merged = Array.from(docMap.values()).sort((a, b) =>
+              String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || ''))
+            );
+            return { ...prev, issued_documents: merged };
+          });
+        })
+        .catch(() => {
+          // Ignore when running purely on static Cloudflare + GAS without Node backend
+        });
+    }
+  }, [authToken, currentUser?.id, currentUser?.role]);
 
   const makeAuditEntry = (
     action: string,
@@ -550,9 +578,21 @@ export default function App() {
     const q = searchQuery.trim().toLowerCase();
     return visibleProjects.filter((proj) => {
       if (statusFilter !== 'All' && proj.status !== statusFilter) return false;
-      if (gnFilter !== 'All' && proj.gn_division !== gnFilter) return false;
+      const projCodeNorm = (proj.project_code || '').trim().toLowerCase();
+      const projParcels = visibleParcels.filter(
+        (pcl) =>
+          pcl.project_id === proj.id ||
+          (Boolean(projCodeNorm) && (pcl.project_code || '').trim().toLowerCase() === projCodeNorm)
+      );
 
-      const projParcels = visibleParcels.filter((pcl) => pcl.project_id === proj.id);
+      if (
+        gnFilter !== 'All' &&
+        proj.gn_division !== gnFilter &&
+        !projParcels.some((pcl) => pcl.GnDivision === gnFilter)
+      ) {
+        return false;
+      }
+
       if (stageFilter !== 'All' && !projParcels.some((pcl) => pcl.current_status === stageFilter)) {
         return false;
       }
@@ -566,16 +606,37 @@ export default function App() {
       }
 
       if (!q) return true;
-      const projOwners = dataset.Land_person.filter((per) => projParcels.some((pcl) => pcl.id === per.parcel_id));
+      const projOwners = dataset.Land_person.filter((per) =>
+        projParcels.some(
+          (pcl) =>
+            per.parcel_id === pcl.id ||
+            per.parcel_id === pcl.parcel_id ||
+            per.parcel_id === pcl.parcel_number
+        )
+      );
       return (
-        proj.project_code.toLowerCase().includes(q) ||
-        proj.project_name.toLowerCase().includes(q) ||
-        proj.gn_division.toLowerCase().includes(q) ||
-        proj.gazette_number.toLowerCase().includes(q) ||
-        proj.acquisition_ref.toLowerCase().includes(q) ||
-        projParcels.some((pcl) => pcl.parcel_number.toLowerCase().includes(q)) ||
+        (proj.project_code || '').toLowerCase().includes(q) ||
+        (proj.project_name || '').toLowerCase().includes(q) ||
+        (proj.requesting_institution || '').toLowerCase().includes(q) ||
+        (proj.gn_division || '').toLowerCase().includes(q) ||
+        (proj.gazette_number || '').toLowerCase().includes(q) ||
+        (proj.acquisition_ref || '').toLowerCase().includes(q) ||
+        projParcels.some(
+          (pcl) =>
+            (pcl.id || '').toLowerCase().includes(q) ||
+            (pcl.parcel_id || '').toLowerCase().includes(q) ||
+            (pcl.parcel_number || '').toLowerCase().includes(q) ||
+            (pcl.preliminary_plan_no || '').toLowerCase().includes(q) ||
+            (pcl.surveyPlan || '').toLowerCase().includes(q) ||
+            (pcl.GnDivision || '').toLowerCase().includes(q)
+        ) ||
         projOwners.some(
-          (per) => per.person_name.toLowerCase().includes(q) || per.nic_number.toLowerCase().includes(q)
+          (per) =>
+            (per.id || '').toLowerCase().includes(q) ||
+            (per.person_id || '').toLowerCase().includes(q) ||
+            (per.personal_id || '').toLowerCase().includes(q) ||
+            (per.person_name || '').toLowerCase().includes(q) ||
+            (per.nic_number || '').toLowerCase().includes(q)
         )
       );
     });
@@ -2079,6 +2140,116 @@ export default function App() {
     );
   };
 
+  const handleSaveIssuedDocument = async (doc: IssuedDocumentRecord): Promise<void> => {
+    if (isLandowner) return;
+    const exists = (dataset.issued_documents || []).some((d) => d.id === doc.id);
+    let savedDoc: IssuedDocumentRecord = {
+      ...doc,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (authToken) {
+      try {
+        const endpoint = exists ? `/api/issued-documents/${encodeURIComponent(doc.id)}` : '/api/issued-documents';
+        const res = await fetch(endpoint, {
+          method: exists ? 'PATCH' : 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify(doc),
+        }).catch(() => null);
+        if (res && res.ok && res.headers.get('content-type')?.includes('application/json')) {
+          const data = (await res.json()) as { document?: IssuedDocumentRecord };
+          if (data.document) savedDoc = { ...doc, ...data.document };
+        }
+      } catch {
+        // Continue with GAS / local save
+      }
+    }
+
+    setDataset((prev) => {
+      const nextList = exists
+        ? (prev.issued_documents || []).map((d) => (d.id === savedDoc.id ? savedDoc : d))
+        : [savedDoc, ...(prev.issued_documents || [])];
+      return {
+        ...prev,
+        issued_documents: nextList,
+        audit_log: [
+          makeAuditEntry(
+            exists ? 'UPDATE_DOCUMENT' : 'CREATE_DOCUMENT',
+            'issued_documents',
+            savedDoc.id,
+            `${savedDoc.doc_kind.toUpperCase()} · ${savedDoc.my_no} · ${savedDoc.subject || savedDoc.notice_section_label || ''}`,
+            {
+              project_code: savedDoc.project_code,
+              parcel_id: savedDoc.parcel_id,
+              person_id: savedDoc.person_id,
+            }
+          ),
+          ...prev.audit_log,
+        ],
+      };
+    });
+
+    syncSheetAndGas(
+      exists ? 'updateRecord' : 'appendRecord',
+      'issued_documents',
+      ['issued_documents', 'issued-documents'],
+      serializeIssuedDocumentForSheet(savedDoc),
+      `${savedDoc.doc_kind === 'notice' ? 'Notice' : 'Letter'} ${savedDoc.my_no}`,
+      savedDoc.id,
+      {
+        sheetRow: savedDoc.sheet_row,
+        matchFields: [{ key: 'id', value: savedDoc.id }],
+      }
+    );
+  };
+
+  const handleDeleteIssuedDocument = async (docId: string): Promise<void> => {
+    if (isLandowner) return;
+    const existing = (dataset.issued_documents || []).find((d) => d.id === docId);
+    if (!existing) return;
+
+    if (authToken) {
+      await fetch(`/api/issued-documents/${encodeURIComponent(docId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => null);
+    }
+
+    setDataset((prev) => ({
+      ...prev,
+      issued_documents: (prev.issued_documents || []).filter((d) => d.id !== docId),
+      audit_log: [
+        makeAuditEntry(
+          'DELETE_DOCUMENT',
+          'issued_documents',
+          docId,
+          `Removed ${existing.doc_kind} ${existing.my_no}`,
+          {
+            project_code: existing.project_code,
+            parcel_id: existing.parcel_id,
+          }
+        ),
+        ...prev.audit_log,
+      ],
+    }));
+
+    syncSheetAndGas(
+      'deleteRecord',
+      'issued_documents',
+      ['issued_documents', 'issued-documents'],
+      { id: docId },
+      `Document ${existing.my_no}`,
+      docId,
+      {
+        sheetRow: existing.sheet_row,
+        matchFields: [{ key: 'id', value: docId }],
+      }
+    );
+  };
+
   const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; chipClass: string }> = [
     {
       id: 'overview',
@@ -2120,6 +2291,16 @@ export default function App() {
       icon: <FileSpreadsheet className="h-4 w-4" />,
       chipClass: 'from-sky-500 to-indigo-600 text-white',
     },
+    ...(!isLandowner
+      ? [
+          {
+            id: 'notices_letters' as NavTab,
+            label: t(lang, 'navNoticesLetters'),
+            icon: <FileText className="h-4 w-4" />,
+            chipClass: 'from-amber-500 to-yellow-600 text-violet-950',
+          },
+        ]
+      : []),
     {
       id: 'media',
       label: t(lang, 'navMedia'),
@@ -2167,11 +2348,12 @@ export default function App() {
       return;
     }
     const projMatchesDirectly =
-      proj.project_code.toLowerCase().includes(q) ||
-      proj.project_name.toLowerCase().includes(q) ||
-      proj.gn_division.toLowerCase().includes(q) ||
-      proj.gazette_number.toLowerCase().includes(q) ||
-      proj.acquisition_ref.toLowerCase().includes(q);
+      (proj.project_code || '').toLowerCase().includes(q) ||
+      (proj.project_name || '').toLowerCase().includes(q) ||
+      (proj.requesting_institution || '').toLowerCase().includes(q) ||
+      (proj.gn_division || '').toLowerCase().includes(q) ||
+      (proj.gazette_number || '').toLowerCase().includes(q) ||
+      (proj.acquisition_ref || '').toLowerCase().includes(q);
     if (projMatchesDirectly) {
       setDossierSearch('');
       return;
@@ -2900,9 +3082,9 @@ export default function App() {
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder={pickLang(
                           lang,
-                          'ව්‍යාපෘති අංකය, ඉඩම් හිමියා, NIC, ගැසට් අංකය සොයන්න...',
-                          'திட்டம், உரிமையாளர், NIC, வர்த்தமானி தேடுக...',
-                          'Search project code, parcel, owner name, NIC, or gazette...'
+                          'Project Code, Person ID, Land ID, ව්‍යාපෘති නම, පිඹුරු අංකය, ඉල්ලුම්කාර ආයතනය, GN වසම, හිමිකරු නම, NIC සොයන්න...',
+                          'திட்டக் குறியீடு, நபர் ID, காணி ID, திட்டப் பெயர், வரைபட இல., நிறுவனம், GN, பெயர், NIC தேடுக...',
+                          'Search project code, person ID, land ID, project name, plan no, agency, GN, person name, NIC...'
                         )}
                         className="w-full rounded-xl border border-violet-200 bg-white/90 py-2 pl-9 pr-3 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
                       />
@@ -3230,19 +3412,32 @@ export default function App() {
                           matchesParcelRef(pcl, per.parcel_id)
                         );
                         return (
+                          (pcl.id || '').toLowerCase().includes(dq) ||
                           (pcl.parcel_id || '').toLowerCase().includes(dq) ||
                           (pcl.parcel_number || '').toLowerCase().includes(dq) ||
+                          (pcl.preliminary_plan_no || '').toLowerCase().includes(dq) ||
+                          (pcl.surveyPlan || '').toLowerCase().includes(dq) ||
                           (pcl.lotNo || '').toLowerCase().includes(dq) ||
                           (pcl.GnDivision || '').toLowerCase().includes(dq) ||
                           pOwners.some(
                             (o) =>
+                              (o.id || '').toLowerCase().includes(dq) ||
+                              (o.person_id || '').toLowerCase().includes(dq) ||
+                              (o.personal_id || '').toLowerCase().includes(dq) ||
                               o.person_name.toLowerCase().includes(dq) ||
-                              o.nic_number.toLowerCase().includes(dq) ||
-                              (o.personal_id || '').toLowerCase().includes(dq)
+                              o.nic_number.toLowerCase().includes(dq)
                           )
                         );
                       })
                     : allProjectParcels;
+
+                  const projectIssuedDocs = (dataset.issued_documents || []).filter(
+                    (d) =>
+                      d.project_id === inspectedProject.id ||
+                      (Boolean(inspectedProject.project_code) &&
+                        (d.project_code || '').trim().toLowerCase() ===
+                          inspectedProject.project_code.trim().toLowerCase())
+                  );
 
                   return (
                     <div
@@ -3380,6 +3575,60 @@ export default function App() {
                         </div>
 
                         <div className="flex-1 space-y-4 overflow-y-auto p-5">
+                          {!isLandowner && (
+                            <div className="rounded-2xl border border-amber-300/70 bg-amber-50/70 p-3.5 text-xs dark:border-amber-500/30 dark:bg-amber-950/30">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 font-bold text-amber-950 dark:text-amber-200">
+                                  <FileText className="h-4 w-4" />
+                                  <span>
+                                    {pickLang(
+                                      lang,
+                                      `මෙම ව්‍යාපෘතියට නිකුත් කළ ලිපි හා දැන්වීම් (${projectIssuedDocs.length})`,
+                                      `திட்டக் கடிதங்கள் & அறிவிப்புகள் (${projectIssuedDocs.length})`,
+                                      `Issued Letters & Notices for Project (${projectIssuedDocs.length})`
+                                    )}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingIssuedDoc(null);
+                                    setLetterSeed({ projectId: inspectedProject.id, docKind: 'letter' });
+                                    setInspectedProjectId(null);
+                                    setActiveTab('notices_letters');
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-violet-700 to-amber-600 px-2.5 py-1 text-[11px] font-bold text-white"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  {pickLang(lang, 'ලිපියක් / දැන්වීමක් සකසන්න', 'புதிய கடிதம்/அறிவிப்பு', 'Compose Letter / Notice')}
+                                </button>
+                              </div>
+                              {projectIssuedDocs.length > 0 && (
+                                <div className="mt-2.5 flex flex-wrap gap-2">
+                                  {projectIssuedDocs.map((doc) => (
+                                    <button
+                                      key={doc.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setLetterSeed(null);
+                                        setEditingIssuedDoc(doc);
+                                        setInspectedProjectId(null);
+                                        setActiveTab('notices_letters');
+                                      }}
+                                      className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-violet-950 hover:border-amber-500 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-950 dark:text-amber-200"
+                                    >
+                                      <span className="font-mono font-bold">
+                                        [{doc.doc_kind === 'notice' ? doc.notice_section_code || 'දැන්වීම' : 'ලිපිය'}] {doc.my_no}
+                                      </span>
+                                      <span className="max-w-[180px] truncate opacity-80">· {doc.subject || doc.recipient_name}</span>
+                                      <Edit3 className="h-3 w-3 shrink-0 opacity-75" />
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                           {shownProjectParcels.length === 0 ? (
                             <div className="rounded-2xl border border-dashed border-violet-300 p-8 text-center text-xs text-violet-700 dark:border-violet-700 dark:text-violet-300">
                               {allProjectParcels.length === 0
@@ -3702,6 +3951,85 @@ export default function App() {
                                       )}
                                     </div>
                                   </div>
+
+                                  {!isLandowner && (() => {
+                                    const parcelDocs = projectIssuedDocs.filter(
+                                      (d) =>
+                                        d.parcel_id === pcl.id ||
+                                        (pcl.parcel_id && d.parcel_id === pcl.parcel_id) ||
+                                        (pcl.parcel_number && d.parcel_number === pcl.parcel_number)
+                                    );
+                                    return (
+                                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-violet-200/60 pt-2.5 dark:border-violet-800/70">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="font-bold text-violet-900 dark:text-amber-200">
+                                            {pickLang(
+                                              lang,
+                                              `නිකුත් කළ ලිපි / දැන්වීම් (${parcelDocs.length}):`,
+                                              `கடிதங்கள் / அறிவிப்புகள் (${parcelDocs.length}):`,
+                                              `Issued Letters & Notices (${parcelDocs.length}):`
+                                            )}
+                                          </span>
+                                          {parcelDocs.length === 0 ? (
+                                            <span className="text-[11px] text-violet-500 dark:text-violet-400">
+                                              {pickLang(lang, 'තවම නැත', 'இல்லை', 'None')}
+                                            </span>
+                                          ) : (
+                                            parcelDocs.map((doc) => (
+                                              <button
+                                                key={doc.id}
+                                                type="button"
+                                                onClick={() => {
+                                                  setLetterSeed(null);
+                                                  setEditingIssuedDoc(doc);
+                                                  setInspectedProjectId(null);
+                                                  setActiveTab('notices_letters');
+                                                }}
+                                                className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-950 hover:bg-violet-100 dark:border-violet-700 dark:bg-violet-900/70 dark:text-amber-200"
+                                              >
+                                                <FileText className="h-3 w-3" />
+                                                {doc.my_no} · {doc.doc_kind === 'notice' ? doc.notice_section_code || 'Notice' : 'Letter'}
+                                              </button>
+                                            ))
+                                          )}
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setEditingIssuedDoc(null);
+                                              setLetterSeed({
+                                                projectId: inspectedProject.id,
+                                                parcelId: pcl.id,
+                                                docKind: 'letter',
+                                              });
+                                              setInspectedProjectId(null);
+                                              setActiveTab('notices_letters');
+                                            }}
+                                            className="rounded-lg border border-violet-300 px-2 py-0.5 text-[11px] font-bold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
+                                          >
+                                            + {pickLang(lang, 'ලිපියක්', 'கடிதம்', 'Letter')}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setEditingIssuedDoc(null);
+                                              setLetterSeed({
+                                                projectId: inspectedProject.id,
+                                                parcelId: pcl.id,
+                                                docKind: 'notice',
+                                              });
+                                              setInspectedProjectId(null);
+                                              setActiveTab('notices_letters');
+                                            }}
+                                            className="rounded-lg border border-amber-400 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-950 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200"
+                                          >
+                                            + {pickLang(lang, 'දැන්වීමක්', 'அறிவிப்பு', 'Notice')}
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
                                 </div>
                               );
                             })
@@ -3935,6 +4263,22 @@ export default function App() {
                 onCompleteAlert={handleCompleteAlert}
                 canEdit={canMutateData}
                 canPrint={canPrintData}
+              />
+            )}
+
+            {activeTab === 'notices_letters' && !isLandowner && (
+              <LettersAndNoticesView
+                lang={lang}
+                dataset={dataset}
+                currentUser={currentUser}
+                initialDocToEdit={editingIssuedDoc}
+                initialSeed={letterSeed}
+                onClearInitialSeed={() => {
+                  setEditingIssuedDoc(null);
+                  setLetterSeed(null);
+                }}
+                onSaveDocument={handleSaveIssuedDocument}
+                onDeleteDocument={handleDeleteIssuedDocument}
               />
             )}
 

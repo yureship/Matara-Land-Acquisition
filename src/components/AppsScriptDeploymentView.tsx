@@ -29,7 +29,7 @@ const SCHEMA_HEADERS = {
   land_compensation: ['project_code','project_name','parcel_id','personal_id','person_id','compensation_amount','current_status','status_date','voucher_number','payment_date','notes','created_at','valuation_date','land_value','building_value','crop_value','other_approved'],
   'land-interest': ['project_code','project_name','parcel_id','personal_id','person_id','compensation_amount','current_status','status_date','voucher_number','payment_date','notes','created_at','valuation_date','land_value','building_value','crop_value','other_approved'],
   land_payments: ['id','payment_reference','parcel_id','person_id','payment_type','payment_date','amount','payment_method','bank_reference','receipt_number','voucher_number','entered_by','status','notes','created_at'],
-  Users: ['id','username','password_hash','full_name','role','nic_number','is_active','ds_approved','approval_ref','linked_parcel_ids','created_at','updated_at'],
+  Users: ['id','username','password_hash','full_name','role','nic_number','phone_number','is_active','ds_approved','approval_ref','linked_parcel_ids','created_at','updated_at'],
   notifications: ['id','notification_type','record_id','status_id','status_occurrence_id','is_dismissed','dismissed_by','dismissed_at','created_at','updated_at'],
   status_workflow_alerts: ['id','workflow_code','project_id','parcel_id','person_id','compensation_id','interest_id','latest_status','next_status','allowed_days','entered_date','due_date','is_completed','completed_by','completed_at','created_at','updated_at','sub_status','podu_status','period_label','status_note'],
   land_status_history: ['id','parcel_id','previous_status','new_status','status_date','action_note','created_at'],
@@ -41,6 +41,7 @@ const SCHEMA_HEADERS = {
   payment_verifications: ['id','nic_number','person_id','person_name','project_code','parcel_id','total_compensation','total_interest','total_paid','balance_due','verification_status','verification_note','verified_by','verified_at'],
   parcel_gis_media: ['id','parcel_id','json_payload','updated_at'],
   citizen_submissions: ['id','category','source','submitter_name','submitter_nic','submitter_phone','submitter_email','submitter_address','project_code','project_name','parcel_id','parcel_number','subject','description','attachments_json','status','officer_action_note','officer_name','officer_acted_at','forwarded_to_ds_at','ds_decision_note','ds_action_steps','ds_officer_name','ds_acted_at','email_sent_at','email_sent_to','letter_printed_at','created_at','updated_at'],
+  issued_documents: ['id','doc_kind','notice_section_code','notice_section_label','project_id','project_code','project_name','parcel_id','parcel_number','preliminary_plan_no','person_id','person_name','person_nic','my_no','your_no','letter_date','recipient_name','recipient_address','subject','body_content','signatory_title','created_by','created_at','updated_at'],
   Access_Requests: ['id','registration_type','nic_number','passport_number','full_name','parcel_number','contact_number','email','residential_address','request_note','otp_verified','otp_channel','otp_verified_at','nic_front_name','nic_front_url','nic_back_name','nic_back_url','passport_doc_name','passport_doc_url','embassy_doc_name','embassy_doc_url','deed_doc_name','deed_doc_url','survey_plan_doc_name','survey_plan_doc_url','verification_method','verification_ref','lawyer_name','verification_doc_name','verification_doc_url','identity_verified','verified_by','verified_at','verification_note','video_check_status','video_check_date','video_check_platform','video_check_note','video_verified_by','workflow_stage','initial_verified','initial_verified_by','initial_verified_role','initial_verified_at','initial_verification_report','land_officer_recommended','land_officer_name','land_officer_role','land_officer_at','land_officer_recommendation','ds_final_approved','ds_final_by','ds_final_role','ds_final_at','ds_final_note','activated_user_id','activated_by','activated_at','notification_sent_at','notification_channel','audit_log_json','status','reviewed_by','reviewed_at','created_at']
 };
 
@@ -95,9 +96,9 @@ function doPost(e) {
     if (action === 'createUser') return jsonResponse(handleCreateUser_(body));
     if (action === 'listUsers') return jsonResponse(handleListUsers_(body.requesterRole));
     if (action === 'toggleUser') return jsonResponse(handleToggleUser_(body.userId, body.is_active));
+    if (action === 'updateUserPhone') return jsonResponse(handleUpdateUserPhone_(body.userId, body.phone_number));
+    if (action === 'updateUserPassword') return jsonResponse(handleUpdateUserPassword_(body.userId, body.new_password, body.requesterRole));
     if (action === 'submitAccessRequest') return jsonResponse(handleSubmitAccessRequest_(body));
-    if (action === 'sendOtp') return jsonResponse(handleSendOtp_(body));
-    if (action === 'verifyOtp') return jsonResponse(handleVerifyOtp_(body));
     if (action === 'listAccessRequests') return jsonResponse(handleListAccessRequests_());
     if (action === 'verifyAccessRequest') return jsonResponse(handleVerifyAccessRequest_(body));
     if (action === 'workflowAccessRequest') return jsonResponse(handleWorkflowAccessRequest_(body));
@@ -119,7 +120,7 @@ function readAllSheetsNonDestructive_() {
     'land-projects', 'land_parcel', 'land_person', 'land_compensation',
     'land-interest', 'land_payments', 'notifications', 'status_workflow_alerts',
     'land_status_history', 'land_parcel_person_stages',
-    'land_interest_status_history', 'Parcels_persons_deadlines', 'audit_logs', 'payment_verifications', 'parcel_gis_media', 'citizen_submissions'
+    'land_interest_status_history', 'Parcels_persons_deadlines', 'audit_logs', 'payment_verifications', 'parcel_gis_media', 'citizen_submissions', 'issued_documents'
   ];
   const result = {};
   tabNames.forEach(function(name) {
@@ -172,6 +173,8 @@ function appendNonDestructive_(sheetName, rowObject) {
     sheet = ss.insertSheet(sheetName);
     sheet.getRange(1, 1, 1, fallbackHeaders.length).setValues([fallbackHeaders]);
     sheet.setFrozenRows(1);
+  } else if (SCHEMA_HEADERS[sheetName]) {
+    ensureSheetColumns_(sheet, SCHEMA_HEADERS[sheetName]);
   }
   const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
   const row = headers.map(function(h) {
@@ -295,9 +298,10 @@ function handleRoleLogin_(identifier, password) {
   const props = PropertiesService.getScriptProperties();
   const saUser = props.getProperty('SUPER_ADMIN_USERNAME');
   const saHash = props.getProperty('SUPER_ADMIN_HASH');
+  const saPhone = props.getProperty('SUPER_ADMIN_PHONE') || '';
   const inputHash = sha256Hex_(String(password || ''));
   if (saUser && String(identifier || '').trim().toLowerCase() === String(saUser).trim().toLowerCase() && inputHash === String(saHash || '').trim()) {
-    return { ok: true, role: 'super_admin', full_name: 'Super Administrator', id: 'SUPER-ADMIN' };
+    return { ok: true, role: 'super_admin', full_name: 'Super Administrator', id: 'SUPER-ADMIN', phone_number: saPhone };
   }
   const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
   const usersSheet = ss.getSheetByName('Users');
@@ -312,6 +316,10 @@ function handleRoleLogin_(identifier, password) {
     var isActive = row.is_active === true || String(row.is_active).toLowerCase() === 'true' || row.is_active === '';
     var unameMatch = String(row.username || '').trim().toLowerCase() === cleanId || String(row.nic_number || '').trim().toLowerCase() === cleanId;
     if (unameMatch && String(row.password_hash || '').trim() === inputHash && isActive) {
+      if (row.role === 'landowner' && String(row.ds_approved).toLowerCase() === 'false') {
+        return { ok: false, error: 'Landowner access awaits Divisional Secretary approval.' };
+      }
+      var phone = String(row.phone_number || '').trim();
       var linked = [];
       try { if (row.linked_parcel_ids) linked = JSON.parse(String(row.linked_parcel_ids)); } catch (e) {}
       return {
@@ -320,6 +328,7 @@ function handleRoleLogin_(identifier, password) {
         full_name: row.full_name,
         id: row.id,
         nic_number: row.nic_number || row.username,
+        phone_number: phone,
         linked_parcel_ids: linked
       };
     }
@@ -335,6 +344,7 @@ function handleCreateUser_(payload) {
     id: 'USR-' + Date.now(),
     username: payload.nic_number || payload.username,
     nic_number: payload.nic_number || payload.username,
+    phone_number: payload.phone_number || '',
     password_hash: sha256Hex_(String(payload.password || '')),
     full_name: payload.full_name,
     role: payload.role,
@@ -363,6 +373,7 @@ function handleListUsers_(requesterRole) {
       id: row.id,
       username: row.username,
       nic_number: row.nic_number || row.username,
+      phone_number: row.phone_number || '',
       full_name: row.full_name,
       role: row.role,
       is_active: String(row.is_active).toLowerCase() !== 'false',
@@ -377,32 +388,33 @@ function handleToggleUser_(userId, isActive) {
   return updateRowById_('Users', userId, { is_active: Boolean(isActive), updated_at: new Date().toISOString() });
 }
 
-function handleSendOtp_(payload) {
-  const target = String(payload.target || '').trim();
-  const channel = payload.channel === 'Email' ? 'Email' : 'SMS';
-  if (!target) return { ok: false, error: 'Target mobile or email required' };
-  const code = String(Math.floor(100000 + Math.random() * 900000));
-  const challengeId = 'OTP-' + Date.now();
-  CacheService.getScriptCache().put('OTP_' + challengeId, JSON.stringify({ code: code, target: target, channel: channel }), 600);
-  if (channel === 'Email' && target.indexOf('@') > 0) {
-    MailApp.sendEmail({
-      to: target,
-      subject: 'Matara DS Land Acquisition Portal - Registration OTP',
-      body: 'Your verification code is: ' + code + '\\n\\nNote: OTP verification only confirms contact reachability and does NOT establish land ownership or legal entitlement under the Land Acquisition Act No. 9 of 1950.'
-    });
-    return { ok: true, challenge_id: challengeId, channel: channel, delivered_externally: true };
-  }
-  return { ok: true, challenge_id: challengeId, channel: channel, delivered_externally: false, preview_otp: code };
+function handleUpdateUserPhone_(userId, phoneNumber) {
+  return updateRowById_('Users', userId, { phone_number: String(phoneNumber || '').trim(), updated_at: new Date().toISOString() });
 }
 
-function handleVerifyOtp_(payload) {
-  const cachedRaw = CacheService.getScriptCache().get('OTP_' + String(payload.challenge_id || ''));
-  if (!cachedRaw) return { ok: false, error: 'OTP expired or not found' };
-  const parsed = JSON.parse(cachedRaw);
-  if (String(payload.code || '').trim() !== String(parsed.code)) {
-    return { ok: false, error: 'Invalid OTP code' };
+function handleUpdateUserPassword_(userId, newPassword, requesterRole) {
+  var cleanPass = String(newPassword || '');
+  if (cleanPass.length < 6) return { ok: false, error: 'Password must be at least 6 characters.' };
+  const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  const sheet = ss.getSheetByName('Users');
+  if (!sheet) return { ok: false, error: 'Users sheet not initialized' };
+  const data = sheet.getDataRange().getValues();
+  if (data.length < 2) return { ok: false, error: 'User not found' };
+  const headers = data[0];
+  for (var i = 1; i < data.length; i++) {
+    var row = {};
+    headers.forEach(function(h, idx) { row[h] = data[i][idx]; });
+    if (String(row.id) === String(userId)) {
+      if (row.role === 'super_admin' && requesterRole !== 'super_admin') {
+        return { ok: false, error: 'User not found' };
+      }
+      return updateRowById_('Users', userId, {
+        password_hash: sha256Hex_(cleanPass),
+        updated_at: new Date().toISOString()
+      });
+    }
   }
-  return { ok: true, verified: true, target: parsed.target, channel: parsed.channel, otp_proof: 'GAS_OTP_VERIFIED' };
+  return { ok: false, error: 'User not found' };
 }
 
 function readAccessRequestRowById_(requestId) {
@@ -430,7 +442,6 @@ function handleSubmitAccessRequest_(payload) {
   const reqId = 'REQ-' + Date.now();
   const now = new Date().toISOString();
   const regType = payload.registration_type === 'foreign' ? 'foreign' : 'local';
-  const otpVerified = Boolean(payload.otp_verified || payload.otp_proof === 'GAS_OTP_VERIFIED');
   const audit = [{
     id: 'AUD-' + Date.now(),
     stage: 'submitted',
@@ -438,7 +449,7 @@ function handleSubmitAccessRequest_(payload) {
     actor_name: payload.full_name || '',
     actor_role: 'Applicant',
     timestamp: now,
-    note: 'Parcel: ' + (payload.parcel_number || '') + (otpVerified ? ' · Contact OTP verified' : '')
+    note: 'Parcel: ' + (payload.parcel_number || '')
   }];
   appendNonDestructive_('Access_Requests', {
     id: reqId,
@@ -451,9 +462,9 @@ function handleSubmitAccessRequest_(payload) {
     email: payload.email || '',
     residential_address: payload.residential_address || '',
     request_note: payload.request_note || '',
-    otp_verified: otpVerified,
-    otp_channel: otpVerified ? (payload.otp_channel || 'Email / SMS') : '',
-    otp_verified_at: otpVerified ? now : '',
+    otp_verified: false,
+    otp_channel: '',
+    otp_verified_at: '',
     nic_front_name: payload.nic_front_name || '',
     nic_front_url: payload.nic_front_url || '',
     nic_back_name: payload.nic_back_name || '',
@@ -582,6 +593,7 @@ function handleWorkflowAccessRequest_(payload) {
     const userRes = handleCreateUser_({
       username: existing.nic_number || existing.passport_number || existing.email || payload.requestId,
       nic_number: existing.nic_number || existing.passport_number || '',
+      phone_number: payload.phone_number || existing.contact_number || '',
       full_name: existing.full_name || '',
       role: 'landowner',
       password: payload.password || '',

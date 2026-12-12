@@ -1,0 +1,1961 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  Edit3,
+  Eye,
+  FilePlus2,
+  FileText,
+  FolderOpen,
+  Printer,
+  RotateCcw,
+  Save,
+  Scissors,
+  ScrollText,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { pickLang } from '../i18n/labels';
+import {
+  OWNERSHIP_TYPE_OPTIONS,
+  formatOptionByLang,
+  type IssuedDocumentRecord,
+  type LandAcquisitionDataset,
+  type LandParcel,
+  type LandPerson,
+  type LandProject,
+  type Language,
+} from '../types/landAcquisition';
+import { downloadBlob } from '../utils/excelExport';
+
+export interface LetterComposerSeed {
+  projectId?: string;
+  parcelId?: string;
+  personId?: string;
+  docKind?: 'letter' | 'notice';
+  noticeSectionCode?: string;
+}
+
+interface LettersAndNoticesViewProps {
+  lang: Language;
+  dataset: LandAcquisitionDataset;
+  currentUser: { full_name: string; role: string } | null;
+  initialDocToEdit?: IssuedDocumentRecord | null;
+  initialSeed?: LetterComposerSeed | null;
+  onClearInitialSeed?: () => void;
+  onSaveDocument: (doc: IssuedDocumentRecord) => Promise<void> | void;
+  onDeleteDocument?: (docId: string) => Promise<void> | void;
+}
+
+interface NoticeSectionOption {
+  code: string;
+  labelSi: string;
+  labelEn: string;
+  legalTitleSi: string;
+  legalTitleEn: string;
+}
+
+export const STATUTORY_NOTICE_SECTIONS: NoticeSectionOption[] = [
+  {
+    code: 'SEC_2',
+    labelSi: '2 වන වගන්තිය – මූලික පරීක්ෂණ දැන්වීම',
+    labelEn: 'Section 2 – Preliminary Investigation Notice',
+    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 2 වන වගන්තිය යටතේ දැන්වීම',
+    legalTitleEn: 'Notice under Section 2 of the Land Acquisition Act No. 9 of 1950',
+  },
+  {
+    code: 'SEC_4',
+    labelSi: '4 වන වගන්තිය – විරෝධතා කැඳවීමේ දැන්වීම',
+    labelEn: 'Section 4 – Notice Calling for Objections',
+    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 4 වන වගන්තිය යටතේ දැන්වීම',
+    legalTitleEn: 'Notice under Section 4 of the Land Acquisition Act No. 9 of 1950',
+  },
+  {
+    code: 'SEC_5',
+    labelSi: '5 වන වගන්තිය – අත්පත් කර ගැනීමේ ප්‍රකාශය',
+    labelEn: 'Section 5 – Declaration of Acquisition',
+    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 5 වන වගන්තිය යටතේ ප්‍රකාශය',
+    legalTitleEn: 'Declaration under Section 5 of the Land Acquisition Act No. 9 of 1950',
+  },
+  {
+    code: 'SEC_6',
+    labelSi: '6 වන වගන්තිය – මැනුම් හා පිඹුරු දැන්වීම',
+    labelEn: 'Section 6 – Survey & Preliminary Plan Notice',
+    legalTitleSi: 'ඉඩම් අත්පත් කර ගැනීමේ පනතේ 6 වන වගන්තිය යටතේ මැනුම් කටයුතු පිළිබඳ දැන්වීම',
+    legalTitleEn: 'Notice under Section 6 (Preliminary & Final Survey Plan)',
+  },
+  {
+    code: 'SEC_7',
+    labelSi: '7 වන වගන්තිය – හිමිකම්කරුවන් කැඳවීමේ දැන්වීම',
+    labelEn: 'Section 7 – Notice Calling for Claims',
+    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 7 වන වගන්තිය යටතේ හිමිකම් කැඳවීමේ දැන්වීම',
+    legalTitleEn: 'Notice under Section 7 calling for Claims & Particulars',
+  },
+  {
+    code: 'SEC_8',
+    labelSi: '8 වන වගන්තිය – හිමිකම් තොරතුරු ලබාගැනීම',
+    labelEn: 'Section 8 – Statement of Ownership Notice',
+    legalTitleSi: 'ඉඩම් අත්පත් කර ගැනීමේ පනතේ 8 වන වගන්තිය යටතේ ප්‍රකාශ කැඳවීමේ දැන්වීම',
+    legalTitleEn: 'Notice under Section 8 for Statements of Interest',
+  },
+  {
+    code: 'SEC_9',
+    labelSi: '9 වන වගන්තිය – හිමිකම් විමර්ශන කැඳවීම',
+    labelEn: 'Section 9 – Title Inquiry Summons',
+    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 9 වන වගන්තිය යටතේ හිමිකම් විභාග කැඳවීමේ දැන්වීම',
+    legalTitleEn: 'Notice of Inquiry under Section 9 of the Land Acquisition Act',
+  },
+  {
+    code: 'SEC_10_1A',
+    labelSi: '10(1)(අ) වගන්තිය – හිමිකම් තීරණ දැන්වීම',
+    labelEn: 'Section 10(1)(a) – Title Decision Notice',
+    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 10(1)(අ) වගන්තිය යටතේ හිමිකම් තීරණය',
+    legalTitleEn: 'Notice of Title Determination under Section 10(1)(a)',
+  },
+  {
+    code: 'SEC_17',
+    labelSi: '17 වන වගන්තිය – වන්දි තීරණය (Award) දැන්වීම',
+    labelEn: 'Section 17 – Compensation Award Notice',
+    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 17 වන වගන්තිය යටතේ වන්දි තීරණ දැන්වීම',
+    legalTitleEn: 'Compensation Award Notice under Section 17',
+  },
+  {
+    code: 'SEC_38',
+    labelSi: '38 වන වගන්තිය – රජයට පවරා ගැනීමේ දැන්වීම',
+    labelEn: 'Section 38 – Vesting Order Possession Notice',
+    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 38 වන වගන්තිය යටතේ භුක්තිය පවරා ගැනීමේ දැන්වීම',
+    legalTitleEn: 'Vesting & Possession Notice under Section 38',
+  },
+  {
+    code: 'SEC_38A',
+    labelSi: '38(අ) අතුරු විධාන – හදිසි භුක්තිය ගැනීමේ දැන්වීම',
+    labelEn: 'Section 38(a) Proviso – Urgent Possession Notice',
+    legalTitleSi: 'ඉඩම් අත්පත් කර ගැනීමේ පනතේ 38 "අ" අතුරු විධාන යටතේ හදිසි භුක්තිය භාර ගැනීමේ දැන්වීම',
+    legalTitleEn: 'Urgent Possession Notice under Proviso (a) to Section 38',
+  },
+  {
+    code: 'SEC_HANDOVER',
+    labelSi: 'ආයතනයට භාරදීමේ හා ලියාපදිංචි කිරීමේ දැන්වීම',
+    labelEn: 'Formal Handover Notice to Requesting Institution',
+    legalTitleSi: 'අත්පත් කරගත් ඉඩම ඉල්ලුම්කාර ආයතනය වෙත භාරදීමේ නිල දැන්වීම',
+    legalTitleEn: 'Official Handover Notice of Acquired Land Parcel',
+  },
+];
+
+function mapStageToNoticeSection(stageCode?: string): string {
+  switch (stageCode) {
+    case '03_SECTION_2':
+    case '04_ADVANCE_TRACING':
+      return 'SEC_2';
+    case '05_SECTION_4':
+    case '06_OBJECTION_INQUIRY':
+      return 'SEC_4';
+    case '07_SECTION_5':
+      return 'SEC_5';
+    case '08_SECTION_6_SURVEY':
+      return 'SEC_6';
+    case '09_SECTION_7':
+      return 'SEC_7';
+    case '10_SECTION_8':
+      return 'SEC_8';
+    case '11_SECTION_9':
+      return 'SEC_9';
+    case '12_SECTION_10':
+      return 'SEC_10_1A';
+    case '13_VALUATION':
+    case '14_SECTION_17_AWARD':
+    case '15_COMPENSATION':
+      return 'SEC_17';
+    case '16_SECTION_38':
+      return 'SEC_38';
+    case '16A_SECTION_38A_PROVISO':
+      return 'SEC_38A';
+    case '17_HANDOVER':
+      return 'SEC_HANDOVER';
+    default:
+      return 'SEC_2';
+  }
+}
+
+function escapeHtml(value: string | number | undefined): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function splitLetterBodyIntoPages(
+  rawBody: string,
+  hasRecipientBlock: boolean,
+  hasSubjectBlock: boolean
+): string[] {
+  const normalized = (rawBody || '').replace(/\r\n/g, '\n');
+  const explicitChunks = normalized.split(/\[\[PAGE_BREAK\]\]/i);
+
+  const pages: string[] = [];
+  // Estimate visual lines consumed on Page 1 by letterhead + metadata + recipient + subject + signatory + footer
+  const firstPageLineBudget = 27 - (hasRecipientBlock ? 4 : 0) - (hasSubjectBlock ? 2 : 0);
+  const continuationPageLineBudget = 42;
+  const approxCharsPerLine = 82;
+
+  const estimateWrappedLines = (line: string): number => {
+    if (!line.trim()) return 1;
+    return Math.max(1, Math.ceil(line.length / approxCharsPerLine));
+  };
+
+  let currentPageLines: string[] = [];
+  let usedLines = 0;
+  let isPageOne = true;
+
+  const flushPage = () => {
+    pages.push(currentPageLines.join('\n').trimEnd());
+    currentPageLines = [];
+    usedLines = 0;
+    isPageOne = false;
+  };
+
+  explicitChunks.forEach((chunk, chunkIdx) => {
+    if (chunkIdx > 0) {
+      flushPage();
+    }
+    const rawLines = chunk.trim() ? chunk.split('\n') : [''];
+    for (const line of rawLines) {
+      const budget = isPageOne ? firstPageLineBudget : continuationPageLineBudget;
+      const lineWeight = estimateWrappedLines(line);
+      if (currentPageLines.length > 0 && usedLines + lineWeight > budget) {
+        flushPage();
+      }
+      currentPageLines.push(line);
+      usedLines += lineWeight;
+    }
+  });
+
+  if (currentPageLines.length > 0 || pages.length === 0) {
+    pages.push(currentPageLines.join('\n').trimEnd());
+  }
+
+  return pages.filter((p, idx) => idx === 0 || p.trim().length > 0);
+}
+
+function buildStatutoryNoticeTemplate(params: {
+  sectionCode: string;
+  project?: LandProject;
+  parcel?: LandParcel;
+  owners: LandPerson[];
+  selectedPerson?: LandPerson;
+  totalComp: number;
+  letterDate: string;
+}): { subject: string; body: string; recipientName: string; recipientAddress: string } {
+  const { sectionCode, project, parcel, owners, selectedPerson, totalComp, letterDate } = params;
+  const sectionDef = STATUTORY_NOTICE_SECTIONS.find((s) => s.code === sectionCode) || STATUTORY_NOTICE_SECTIONS[0];
+
+  const projTitle = project?.project_name || 'අදාළ ඉඩම් අත්පත් කර ගැනීමේ ව්‍යාපෘතිය';
+  const projCode = project?.project_code || parcel?.project_code || '—';
+  const agency = project?.requesting_institution || 'අදාළ රාජ්‍ය ආයතනය';
+  const gazetteNo = parcel?.gazette_reference_no || project?.gazette_number || '—';
+  const acqRef = parcel?.acquisition_reference || project?.acquisition_ref || '—';
+  const gnDiv = parcel?.GnDivision || project?.gn_division || '—';
+  const village = parcel?.village || gnDiv;
+  const parcelNo = parcel?.parcel_number || parcel?.parcel_id || '—';
+  const lotNo = parcel?.lotNo || '—';
+  const planNo = parcel?.preliminary_plan_no || parcel?.surveyPlan || '—';
+  const extent = parcel?.land_extent || project?.total_land_extent || '—';
+
+  const boundariesText =
+    parcel && (parcel.boundary_north || parcel.boundary_east || parcel.boundary_south || parcel.boundary_west)
+      ? `\nහතර මායිම්:\n  • උතුර     : ${parcel.boundary_north || '—'}\n  • නැගෙනහිර : ${parcel.boundary_east || '—'}\n  • දකුණ     : ${parcel.boundary_south || '—'}\n  • බටහිර    : ${parcel.boundary_west || '—'}`
+      : '';
+
+  const targetOwners = selectedPerson ? [selectedPerson] : owners;
+  const recipientName = selectedPerson?.person_name || owners[0]?.person_name || `${gnDiv} ග්‍රාම නිලධාරී වසමේ අදාළ හිමිකම්කරුවන් වෙත`;
+  const recipientAddress =
+    selectedPerson?.address ||
+    owners[0]?.address ||
+    `${village}, ${gnDiv},\nමාතර කඩවත්සතර ප්‍රාදේශීය ලේකම් කොට්ඨාසය.`;
+
+  const ownersListText =
+    targetOwners.length > 0
+      ? targetOwners
+          .map(
+            (o, idx) =>
+              `  ${idx + 1}. ${o.person_name} (NIC: ${o.nic_number || '—'}) — ${formatOptionByLang(
+                o.ownership_type,
+                OWNERSHIP_TYPE_OPTIONS,
+                'si'
+              )}${o.ownership_share ? ` (${o.ownership_share})` : ''}`
+          )
+          .join('\n')
+      : '  • ලියාපදිංචි හිමිකම්කරුවන් පරීක්ෂණයේදී තහවුරු කෙරේ.';
+
+  const commonSchedule = [
+    `ව්‍යාපෘතිය            : ${projTitle} (${projCode})`,
+    `ඉල්ලුම්කාර ආයතනය    : ${agency}`,
+    `අත්පත් යොමු අංකය     : ${acqRef}`,
+    gazetteNo && gazetteNo !== '—' ? `ගැසට් අංකය           : ${gazetteNo}` : '',
+    `ග්‍රාම නිලධාරී වසම     : ${gnDiv}`,
+    parcel ? `බිම් කොටස් අංකය     : ${parcelNo} (කැබලි/ලොට් අංකය: ${lotNo})` : '',
+    parcel ? `මූලික පිඹුරු අංකය    : ${planNo}` : '',
+    `භූමි ප්‍රමාණය           : ${extent}`,
+  ]
+    .filter(Boolean)
+    .join('\n') + boundariesText;
+
+  let bodyIntro = '';
+  let legalDirective = '';
+
+  switch (sectionCode) {
+    case 'SEC_2':
+      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 2 වන වගන්තිය යටතේ පොදු කාර්යයක් සඳහා පහත උපලේඛනයේ සඳහන් ඉඩම අත්පත් කර ගැනීමට අවශ්‍ය බැවින් මූලික පරීක්ෂණ, මැනුම් සහ සීමා සලකුණු කිරීම සඳහා බලයලත් නිලධාරීන් හට එම ඉඩමට ඇතුළු වීමට බලය පවරා ඇති බව මෙයින් ප්‍රසිද්ධියේ දන්වා සිටිමි.`;
+      legalDirective = `එබැවින්, මෙම දැන්වීම ප්‍රසිද්ධ කළ දින (${letterDate}) සිට මැනුම් හා පරීක්ෂණ කටයුතු සඳහා බාධා නොකරන ලෙසත්, ඉඩමේ හිමිකම් සම්බන්ධ මූලික තොරතුරු ප්‍රාදේශීය ලේකම් කාර්යාලයේ ඉඩම් අංශය වෙත ඉදිරිපත් කරන ලෙසත් දන්වා සිටිමි.`;
+      break;
+    case 'SEC_4':
+      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 4 වන වගන්තිය ප්‍රකාරව පහත සඳහන් ඉඩම අත්පත් කර ගැනීමට යෝජනා වී ඇති අතර, ඊට විරුද්ධව යම් විරෝධතාවයක් වේ නම් මෙම දැන්වීම පළ වූ දින සිට දින 14 කට නොඅඩු කාලසීමාවක් තුළ ලිඛිතව ඉදිරිපත් කරන ලෙස මෙයින් දන්වා සිටිමි.`;
+      legalDirective = `විරෝධතා පිළිබඳ විමර්ශනයට අදාළ අමාත්‍යාංශ ලේකම් / ප්‍රාදේශීය ලේකම් විසින් පසුව දින නියම කරනු ලැබේ.`;
+      break;
+    case 'SEC_5':
+      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 5 වන වගන්තිය යටතේ ඉඩම් අමාත්‍යතුමා විසින් පහත සඳහන් ඉඩම පොදු කාර්යයක් සඳහා අත්පත් කර ගැනීමට නිශ්චිතවම අවශ්‍ය බව ගැසට් නිවේදනයක් මඟින් ප්‍රකාශයට පත් කර ඇති බව මෙයින් දන්වමි.`;
+      legalDirective = `අදාළ මූලික පිඹුර සකස් කිරීම සඳහා මැනුම් දෙපාර්තමේන්තුවට මැනුම් නියෝගය නිකුත් කර ඇති අතර ඉදිරි කටයුතු සඳහා සහාය වන ලෙස කාරුණිකව දන්වමි.`;
+      break;
+    case 'SEC_6':
+      bodyIntro = `ඉඩම් අත්පත් කර ගැනීමේ පනතේ 6 වන වගන්තිය ප්‍රකාරව මිනින්දෝරු දෙපාර්තමේන්තුව විසින් මූලික පිඹුර / අවසන් පිඹුර (${planNo}) සකස් කිරීම හා ඉඩමේ මායිම් ගල් සිටුවීම සිදු කරනු ලබන බව දන්වා සිටිමි.`;
+      legalDirective = `මැනුම් කටයුතු සිදු කෙරෙන අවස්ථාවේදී ඉඩමේ සැබෑ මායිම් පෙන්වා දීමට හිමිකම්කරුවන් පැමිණ සිටින ලෙස ඉල්ලා සිටිමි.`;
+      break;
+    case 'SEC_7':
+      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 7 වන වගන්තිය යටතේ නිකුත් කරන ලද ගැසට් නිවේදනය අනුව, පහත උපලේඛනයේ දැක්වෙන ඉඩම සම්බන්ධයෙන් හිමිකම් පාන සියලුම අයිතිකරුවන්, උකස්කරුවන්, බදුකරුවන් හා භුක්තිකරුවන් තම හිමිකම් හා වන්දි ඉල්ලීම් ලිඛිතව ඉදිරිපත් කරන ලෙස මෙයින් කැඳවනු ලැබේ.`;
+      legalDirective = `කරුණාකර මුල් ඔප්පු, පිඹුරුපත්, ජාතික හැඳුනුම්පත හා වන්දි ඉල්ලීම් සඳහන් ප්‍රකාශ සමඟ නියමිත දිනයේදී මාතර ප්‍රාදේශීය ලේකම් කාර්යාලයට ඉදිරිපත් වන්න.`;
+      break;
+    case 'SEC_8':
+      bodyIntro = `ඉඩම් අත්පත් කර ගැනීමේ පනතේ 8 වන වගන්තිය ප්‍රකාරව පහත සඳහන් ඉඩමේ හිමිකාරිත්වය, සහ-හිමිකාරිත්වය, උකස් හෝ වෙනත් බැඳීම් පිළිබඳ නිවැරදි ප්‍රකාශ ලබා ගැනීම සඳහා මෙම දැන්වීම නිකුත් කරනු ලැබේ.`;
+      legalDirective = `මෙම දැන්වීම ලැබී දින 14 ක් ඇතුළත සම්පූර්ණ හිමිකම් ප්‍රකාශය ලිඛිතව භාර දෙන ලෙස නියම කරමි.`;
+      break;
+    case 'SEC_9':
+      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 9 වන වගන්තිය ප්‍රකාරව පහත සඳහන් ඉඩමේ හිමිකම් විමර්ශනය (Title Inquiry) පැවැත්වීම සඳහා නියම කර ඇති බව මෙයින් දන්වමි.`;
+      legalDirective = `විමර්ශනය සඳහා ඔබ සතු මුල් ඔප්පු, උරුම හෝ පරිත්‍යාග ලේඛන, පත්තිරු, පිඹුරුපත්, වටිනාකම් ඇස්තමේන්තු හා ජාතික හැඳුනුම්පත රැගෙන මාතර ප්‍රාදේශීය ලේකම් කාර්යාලයේ ඉඩම් අංශය වෙත පැමිණෙන ලෙස මෙයින් කැඳවනු ලැබේ.`;
+      break;
+    case 'SEC_10_1A':
+      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 9 වන වගන්තිය යටතේ පැවති හිමිකම් විමර්ශනයෙන් අනතුරුව, පනතේ 10(1)(අ) වගන්තිය ප්‍රකාරව පහත උපලේඛනයේ සඳහන් ඉඩම සම්බන්ධ හිමිකම් තීරණය පහත පරිදි ප්‍රකාශයට පත් කරන ලද බව මෙයින් දන්වා සිටිමි.`;
+      legalDirective = `මෙම හිමිකම් තීරණය පිළිබඳ යම් අතෘප්තියක් හෝ හිමිකම් ආරවුලක් වේ නම්, 10(1)(අ) වගන්තිය යටතේ මෙම දැන්වීම ලැබී දින 14 ක් ඇතුළත දිසා අධිකරණය වෙත යොමු කරන ලෙස ලිඛිතව ඉල්ලා සිටීමට ඔබට නීතිමය අයිතිය ඇති බව ද වැඩිදුරටත් දන්වමි.`;
+      break;
+    case 'SEC_17':
+      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 17 වන වගන්තිය යටතේ පහත සඳහන් ඉඩම වෙනුවෙන් තක්සේරු දෙපාර්තමේන්තුවේ නිර්දේශ මත තීරණය කරන ලද වන්දි තීරණය (Award) මෙයින් දැනුම් දෙනු ලැබේ.\n\nතීරණය කළ මුළු වන්දි මුදල: රු. ${totalComp.toLocaleString()}`;
+      legalDirective = `වන්දි මුදල ලබා ගැනීම සඳහා බැංකු ගිණුම් තොරතුරු, ජාතික හැඳුනුම්පත හා අත්සන් තහවුරු කිරීමේ ලේඛන ගිණුම්/ඉඩම් අංශය වෙත ඉදිරිපත් කරන ලෙසත්, වන්දි ප්‍රමාණය පිළිබඳ සෑහීමකට පත් නොවන්නේ නම් නියමිත කාලසීමාව තුළ සමාලෝචන මණ්ඩලය වෙත අභියාචනා කළ හැකි බවත් දන්වමි.`;
+      break;
+    case 'SEC_38':
+      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 38 වන වගන්තිය යටතේ නිකුත් කරන ලද පැවරුම් ආඥාව (Vesting Order) අනුව පහත සඳහන් ඉඩමේ සම්පූර්ණ අයිතිය හා භුක්තිය රජයට පවරා ගෙන ඇති බව මෙයින් දන්වා සිටිමි.`;
+      legalDirective = `නියමිත දිනයේදී ඉඩමේ භුක්තිය විධිමත්ව භාරදීමට කටයුතු කරන ලෙස දන්වමි.`;
+      break;
+    case 'SEC_38A':
+      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 38 වන වගන්තියේ (අ) අතුරු විධානය යටතේ හදිසි පොදු කාර්ය අවශ්‍යතාවක් මත පහත සඳහන් ඉඩමේ භුක්තිය වහාම රජයට භාර ගැනීම සඳහා ගැසට් නිවේදනය නිකුත් කර ඇති බව මෙයින් දන්වා සිටිමි.`;
+      legalDirective = `හදිසි භුක්තිය භාර ගැනීමට නියමිත දිනයේදී අදාළ ආයතනය වෙත ඉඩම භාර දීමට කටයුතු කෙරෙන අතර, වන්දි හා ව්‍යවස්ථාපිත පොලී ගෙවීම ඉදිරි ක්‍රියාපටිපාටිය අනුව සිදු කරනු ලැබේ.`;
+      break;
+    default:
+      bodyIntro = `ඉහත අත්පත් කර ගැනීමේ ක්‍රියාවලිය අවසන් කර රජයේ ඉඩමක් ලෙස ලියාපදිංචි කරන ලද පහත සඳහන් ඉඩම් කොටස ${agency} වෙත විධිමත්ව භාරදීම සඳහා මෙම නිල දැන්වීම නිකුත් කරනු ලැබේ.`;
+      legalDirective = `ඉඩමේ භුක්තිය, මිනින්දෝරු සැලැස්මේ පිටපත හා අදාළ නෛතික ලේඛන භාරගෙන කුවිතාන්සියක් මඟින් තහවුරු කරන ලෙස කාරුණිකව ඉල්ලා සිටිමි.`;
+  }
+
+  const body = [
+    bodyIntro,
+    '',
+    'උපලේඛනය / විස්තර:',
+    commonSchedule,
+    '',
+    'හිමිකම්කරුවන් / අදාළ පාර්ශ්ව:',
+    ownersListText,
+    '',
+    legalDirective,
+  ].join('\n');
+
+  return {
+    subject: sectionDef.legalTitleSi,
+    body,
+    recipientName,
+    recipientAddress,
+  };
+}
+
+function getLetterheadAssetsAsBase64(): Promise<{ top: string; dsmfg: string; footer: string }> {
+  const fetchToDataUrl = async (url: string): Promise<string> => {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return url;
+      const blob = await res.blob();
+      return await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(String(reader.result || url));
+        reader.onerror = () => resolve(url);
+        reader.readAsDataURL(blob);
+      });
+    } catch {
+      return url;
+    }
+  };
+
+  return Promise.all([
+    fetchToDataUrl('/assets/letterhead_top.png'),
+    fetchToDataUrl('/assets/letterhead_dsmfg.png'),
+    fetchToDataUrl('/assets/letterhead_footer.png'),
+  ]).then(([top, dsmfg, footer]) => ({ top, dsmfg, footer }));
+}
+
+function buildPrintableHtmlDocument(
+  doc: IssuedDocumentRecord,
+  assets: { top: string; dsmfg: string; footer: string },
+  options?: { forWord?: boolean }
+): string {
+  const forWord = Boolean(options?.forWord);
+  const pages = splitLetterBodyIntoPages(
+    doc.body_content,
+    Boolean(doc.recipient_name || doc.recipient_address),
+    Boolean(doc.subject)
+  );
+
+  const signatoryLabel = doc.signatory_title?.trim() || 'ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි,\nමාතර කඩවත්සතර.';
+
+  const renderPageHtml = (pageText: string, pageIdx: number, totalPages: number) => {
+    const isFirstPage = pageIdx === 0;
+    const isLastPage = pageIdx === totalPages - 1;
+    const paragraphsHtml = pageText
+      .split('\n')
+      .map((line) => {
+        if (!line.trim()) return '<p style="margin:0 0 8pt 0;">&nbsp;</p>';
+        return `<p style="margin:0 0 5pt 0;line-height:1.58;white-space:pre-wrap;">${escapeHtml(line)}</p>`;
+      })
+      .join('');
+
+    const signatoryHtml = isLastPage
+      ? `<div style="margin-top:26pt;text-align:left;width:230pt;">
+           <p style="margin:0 0 22pt 0;font-size:10.5pt;">මෙයට විශ්වාසී,</p>
+           <div style="border-top:1px dotted #444;padding-top:4pt;font-size:10.5pt;font-weight:bold;white-space:pre-line;">${escapeHtml(
+             signatoryLabel
+           )}</div>
+         </div>`
+      : `<p style="margin-top:14pt;text-align:right;font-size:9pt;color:#475569;font-style:italic;">(ඊළඟ පිටුවට / Continued on next blank page...)</p>`;
+
+    if (isFirstPage) {
+      const recipientBlock =
+        doc.recipient_name || doc.recipient_address
+          ? `<div style="margin:12pt 0 12pt 0;font-size:11pt;line-height:1.5;">
+               ${doc.recipient_name ? `<div style="font-weight:bold;">${escapeHtml(doc.recipient_name)},</div>` : ''}
+               ${
+                 doc.recipient_address
+                   ? `<div style="white-space:pre-line;">${escapeHtml(doc.recipient_address)}</div>`
+                   : ''
+               }
+             </div>`
+          : '';
+
+      const subjectBlock = doc.subject
+        ? `<div style="margin:10pt 0 12pt 0;font-size:11pt;font-weight:bold;text-decoration:underline;line-height:1.45;">
+             ${escapeHtml(doc.subject)}
+           </div>`
+        : '';
+
+      const noticeBadge =
+        doc.doc_kind === 'notice' && doc.notice_section_label
+          ? `<div style="margin:4pt 0 6pt 0;font-size:9.5pt;font-weight:bold;color:#1e293b;text-transform:uppercase;">
+               ${escapeHtml(doc.notice_section_label)}
+             </div>`
+          : '';
+
+      if (forWord) {
+        return `
+          <div style="width:100%;">
+            <img src="${assets.top}" style="width:100%;height:auto;display:block;" alt="Matara Divisional Secretariat Letterhead" />
+            <table style="width:100%;border-collapse:collapse;border-bottom:1.5px solid #000000;margin-top:2pt;margin-bottom:6pt;">
+              <tr>
+                <td style="width:52pt;vertical-align:middle;padding:2pt 6pt 4pt 0;">
+                  <img src="${assets.dsmfg}" style="width:46pt;height:auto;display:block;" alt="DSMFG" />
+                </td>
+                <td style="vertical-align:middle;font-size:8.5pt;line-height:1.35;padding:2pt 4pt 4pt 0;">
+                  <div>මගේ අංකය &nbsp;&nbsp;: <b>${escapeHtml(doc.my_no || '—')}</b></div>
+                  <div>එනතු ඉල. / My No :</div>
+                </td>
+                <td style="vertical-align:middle;font-size:8.5pt;line-height:1.35;padding:2pt 4pt 4pt 0;">
+                  <div>ඔබේ අංකය &nbsp;&nbsp;: <b>${escapeHtml(doc.your_no || '—')}</b></div>
+                  <div>உமது இல. / Your No :</div>
+                </td>
+                <td style="vertical-align:middle;font-size:8.5pt;line-height:1.35;padding:2pt 0 4pt 0;">
+                  <div>දිනය / திகதி / Date : <b>${escapeHtml(doc.letter_date || '—')}</b></div>
+                </td>
+              </tr>
+            </table>
+            ${noticeBadge}
+            ${recipientBlock}
+            ${subjectBlock}
+            <div style="font-size:10.8pt;min-height:420pt;">
+              ${paragraphsHtml}
+              ${signatoryHtml}
+            </div>
+            <div style="margin-top:16pt;border-top:0.5px solid #cbd5e1;padding-top:4pt;">
+              <img src="${assets.footer}" style="width:100%;height:auto;display:block;" alt="Divisional Secretariat Footer Contacts" />
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="a4-sheet a4-first">
+          <div>
+            <img src="${assets.top}" style="width:100%;height:auto;display:block;" alt="Matara Divisional Secretariat Header" />
+            <div style="display:flex;align-items:center;gap:10px;border-bottom:1.5px solid #000;padding:4px 0 6px 0;margin-top:2px;">
+              <img src="${assets.dsmfg}" style="width:48px;height:auto;flex-shrink:0;" alt="DSMFG" />
+              <div style="display:grid;grid-template-columns:1.2fr 1.1fr 0.9fr;gap:8px;flex:1;font-size:10.5px;line-height:1.35;color:#111827;">
+                <div>
+                  <div>මගේ අංකය : <strong style="font-size:11px;">${escapeHtml(doc.my_no || '—')}</strong></div>
+                  <div>எனது இல. / My No</div>
+                </div>
+                <div>
+                  <div>ඔබේ අංකය : <strong style="font-size:11px;">${escapeHtml(doc.your_no || '—')}</strong></div>
+                  <div>உமது இல. / Your No</div>
+                </div>
+                <div>
+                  <div>දිනය / திகதி : <strong style="font-size:11px;">${escapeHtml(doc.letter_date || '—')}</strong></div>
+                  <div>Date</div>
+                </div>
+              </div>
+            </div>
+
+            <div style="padding:12px 4px 8px 4px;font-size:13px;color:#111827;">
+              ${noticeBadge}
+              ${recipientBlock}
+              ${subjectBlock}
+              <div>${paragraphsHtml}</div>
+              ${signatoryHtml}
+            </div>
+          </div>
+
+          <div style="margin-top:auto;padding-top:6px;">
+            <img src="${assets.footer}" style="width:100%;height:auto;display:block;" alt="Divisional Secretariat Footer" />
+          </div>
+        </div>
+      `;
+    }
+
+    // Page 2+ — PLAIN BLANK A4 PAGE WITHOUT LETTERHEAD
+    if (forWord) {
+      return `
+        <br clear="all" style="page-break-before:always" />
+        <div style="width:100%;padding-top:10pt;">
+          <div style="text-align:right;font-size:8.5pt;color:#64748b;margin-bottom:14pt;">
+            ${escapeHtml(doc.my_no ? `යොමු අංකය: ${doc.my_no} · ` : '')}පිටුව ${pageIdx + 1} / ${totalPages}
+          </div>
+          <div style="font-size:10.8pt;">
+            ${paragraphsHtml}
+            ${signatoryHtml}
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="a4-sheet a4-blank">
+        <div style="display:flex;justify-content:space-between;font-size:10.5px;color:#64748b;margin-bottom:18px;border-bottom:1px dashed #e2e8f0;padding-bottom:6px;">
+          <span>${escapeHtml(doc.my_no ? `මගේ අංකය: ${doc.my_no}` : '')}</span>
+          <span>පිටුව ${pageIdx + 1} / ${totalPages}</span>
+        </div>
+        <div style="font-size:13px;color:#111827;">
+          ${paragraphsHtml}
+          ${signatoryHtml}
+        </div>
+      </div>
+    `;
+  };
+
+  const renderedPages = pages.map((p, idx) => renderPageHtml(p, idx, pages.length)).join('\n');
+
+  if (forWord) {
+    return `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
+      <head>
+        <meta charset="utf-8" />
+        <title>${escapeHtml(doc.subject || doc.my_no || 'Document')}</title>
+        <style>
+          @page WordSection1 {
+            size: 210mm 297mm;
+            margin: 10mm 14mm 10mm 16mm;
+          }
+          div.WordSection1 { page: WordSection1; }
+          body { font-family: 'Noto Sans Sinhala', 'Iskoola Pota', 'Latha', 'Calibri', Arial, sans-serif; color: #111827; }
+        </style>
+      </head>
+      <body>
+        <div class="WordSection1">${renderedPages}</div>
+      </body>
+    </html>`;
+  }
+
+  return `<!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8" />
+        <title>${escapeHtml(doc.subject || doc.my_no || 'Official Document')}</title>
+        <style>
+          @page {
+            size: A4 portrait;
+            margin: 0;
+          }
+          * { box-sizing: border-box; }
+          html, body {
+            margin: 0;
+            padding: 0;
+            background: #ffffff;
+            color: #111827;
+            font-family: 'Noto Sans Sinhala', 'Iskoola Pota', 'Segoe UI', Arial, sans-serif;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          .a4-sheet {
+            width: 210mm;
+            min-height: 296mm;
+            padding: 10mm 14mm 10mm 16mm;
+            background: #ffffff;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            page-break-after: always;
+            break-after: page;
+          }
+          .a4-sheet:last-child {
+            page-break-after: auto;
+            break-after: auto;
+          }
+          .a4-blank {
+            justify-content: flex-start;
+            padding-top: 16mm;
+          }
+        </style>
+      </head>
+      <body>${renderedPages}</body>
+    </html>`;
+}
+
+export function LettersAndNoticesView({
+  lang,
+  dataset,
+  currentUser,
+  initialDocToEdit,
+  initialSeed,
+  onClearInitialSeed,
+  onSaveDocument,
+  onDeleteDocument,
+}: LettersAndNoticesViewProps) {
+  const [subTab, setSubTab] = useState<'compose' | 'view'>('compose');
+  const [docKind, setDocKind] = useState<'letter' | 'notice'>('letter');
+  const [editingDocId, setEditingDocId] = useState<string | null>(null);
+
+  // Linked Project / Parcel / Person
+  const [selectedProjectId, setSelectedProjectId] = useState<string>('');
+  const [selectedParcelId, setSelectedParcelId] = useState<string>('');
+  const [selectedPersonId, setSelectedPersonId] = useState<string>('');
+  const [noticeSectionCode, setNoticeSectionCode] = useState<string>('SEC_2');
+
+  // Form fields
+  const [myNo, setMyNo] = useState<string>('');
+  const [yourNo, setYourNo] = useState<string>('');
+  const [letterDate, setLetterDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [recipientName, setRecipientName] = useState<string>('');
+  const [recipientAddress, setRecipientAddress] = useState<string>('');
+  const [subject, setSubject] = useState<string>('');
+  const [bodyContent, setBodyContent] = useState<string>('');
+  const [signatoryTitle, setSignatoryTitle] = useState<string>('ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි,\nමාතර කඩවත්සතර.');
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [busySaving, setBusySaving] = useState(false);
+
+  // View tab filters & preview modal
+  const [viewSearch, setViewSearch] = useState<string>('');
+  const [viewKindFilter, setViewKindFilter] = useState<'all' | 'letter' | 'notice'>('all');
+  const [previewDoc, setPreviewDoc] = useState<IssuedDocumentRecord | null>(null);
+
+  // Hidden Blob iframe for portrait A4 PDF print without window.open
+  const printIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const printBlobUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (printBlobUrlRef.current) {
+        URL.revokeObjectURL(printBlobUrlRef.current);
+      }
+    };
+  }, []);
+
+  const selectedProject = useMemo(
+    () => dataset.Land_projects.find((p) => p.id === selectedProjectId) || undefined,
+    [dataset.Land_projects, selectedProjectId]
+  );
+
+  const projectParcels = useMemo(() => {
+    if (!selectedProject) return dataset.land_parcel;
+    const codeNorm = (selectedProject.project_code || '').trim().toLowerCase();
+    return dataset.land_parcel.filter(
+      (pcl) =>
+        pcl.project_id === selectedProject.id ||
+        (Boolean(codeNorm) && (pcl.project_code || '').trim().toLowerCase() === codeNorm)
+    );
+  }, [dataset.land_parcel, selectedProject]);
+
+  const selectedParcel = useMemo(
+    () =>
+      dataset.land_parcel.find(
+        (pcl) =>
+          pcl.id === selectedParcelId ||
+          pcl.parcel_id === selectedParcelId ||
+          pcl.parcel_number === selectedParcelId
+      ) || undefined,
+    [dataset.land_parcel, selectedParcelId]
+  );
+
+  const parcelOwners = useMemo(() => {
+    if (!selectedParcel) {
+      if (!selectedProject) return dataset.Land_person;
+      const projParcelIds = new Set(projectParcels.map((p) => p.id));
+      const projParcelNums = new Set(projectParcels.map((p) => p.parcel_number));
+      return dataset.Land_person.filter(
+        (per) => projParcelIds.has(per.parcel_id) || projParcelNums.has(per.parcel_id)
+      );
+    }
+    return dataset.Land_person.filter(
+      (per) =>
+        per.parcel_id === selectedParcel.id ||
+        per.parcel_id === selectedParcel.parcel_id ||
+        per.parcel_id === selectedParcel.parcel_number
+    );
+  }, [dataset.Land_person, selectedParcel, selectedProject, projectParcels]);
+
+  const selectedPerson = useMemo(
+    () =>
+      dataset.Land_person.find(
+        (per) =>
+          per.id === selectedPersonId ||
+          per.personal_id === selectedPersonId ||
+          per.person_id === selectedPersonId
+      ) || undefined,
+    [dataset.Land_person, selectedPersonId]
+  );
+
+  const parcelCompTotal = useMemo(() => {
+    if (!selectedParcel) return 0;
+    return dataset.land_compensation
+      .filter(
+        (c) =>
+          c.parcel_id === selectedParcel.id ||
+          c.parcel_id === selectedParcel.parcel_id ||
+          c.parcel_id === selectedParcel.parcel_number
+      )
+      .reduce((sum, c) => sum + (c.compensation_amount || 0), 0);
+  }, [dataset.land_compensation, selectedParcel]);
+
+  const loadDocIntoComposer = (doc: IssuedDocumentRecord) => {
+    setSubTab('compose');
+    setEditingDocId(doc.id);
+    setDocKind(doc.doc_kind);
+    setNoticeSectionCode(doc.notice_section_code || 'SEC_2');
+    setSelectedProjectId(doc.project_id || '');
+    setSelectedParcelId(doc.parcel_id || '');
+    setSelectedPersonId(doc.person_id || '');
+    setMyNo(doc.my_no || '');
+    setYourNo(doc.your_no || '');
+    setLetterDate(doc.letter_date || new Date().toISOString().slice(0, 10));
+    setRecipientName(doc.recipient_name || '');
+    setRecipientAddress(doc.recipient_address || '');
+    setSubject(doc.subject || '');
+    setBodyContent(doc.body_content || '');
+    setSignatoryTitle(doc.signatory_title || 'ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි,\nමාතර කඩවත්සතර.');
+    setFormError(null);
+    setSaveFeedback(null);
+  };
+
+  useEffect(() => {
+    if (initialDocToEdit) {
+      loadDocIntoComposer(initialDocToEdit);
+      onClearInitialSeed?.();
+    }
+  }, [initialDocToEdit]);
+
+  useEffect(() => {
+    if (!initialSeed) return;
+    setSubTab('compose');
+    setEditingDocId(null);
+    setDocKind(initialSeed.docKind || 'letter');
+    if (initialSeed.projectId) setSelectedProjectId(initialSeed.projectId);
+    if (initialSeed.parcelId) setSelectedParcelId(initialSeed.parcelId);
+    if (initialSeed.personId) setSelectedPersonId(initialSeed.personId);
+    const parcelObj = dataset.land_parcel.find((p) => p.id === initialSeed.parcelId);
+    if (parcelObj && initialSeed.docKind === 'notice') {
+      const sec = initialSeed.noticeSectionCode || mapStageToNoticeSection(parcelObj.current_status);
+      setNoticeSectionCode(sec);
+      const projObj = dataset.Land_projects.find((pr) => pr.id === (initialSeed.projectId || parcelObj.project_id));
+      const owners = dataset.Land_person.filter(
+        (per) =>
+          per.parcel_id === parcelObj.id ||
+          per.parcel_id === parcelObj.parcel_id ||
+          per.parcel_id === parcelObj.parcel_number
+      );
+      const compSum = dataset.land_compensation
+        .filter((c) => c.parcel_id === parcelObj.id || c.parcel_id === parcelObj.parcel_number)
+        .reduce((s, c) => s + (c.compensation_amount || 0), 0);
+      const tpl = buildStatutoryNoticeTemplate({
+        sectionCode: sec,
+        project: projObj,
+        parcel: parcelObj,
+        owners,
+        totalComp: compSum,
+        letterDate,
+      });
+      setSubject(tpl.subject);
+      setBodyContent(tpl.body);
+      if (!recipientName) setRecipientName(tpl.recipientName);
+      if (!recipientAddress) setRecipientAddress(tpl.recipientAddress);
+    }
+    onClearInitialSeed?.();
+  }, [initialSeed]);
+
+  const handleResetComposer = () => {
+    setEditingDocId(null);
+    setSelectedProjectId('');
+    setSelectedParcelId('');
+    setSelectedPersonId('');
+    setMyNo('');
+    setYourNo('');
+    setLetterDate(new Date().toISOString().slice(0, 10));
+    setRecipientName('');
+    setRecipientAddress('');
+    setSubject('');
+    setBodyContent('');
+    setFormError(null);
+    setSaveFeedback(null);
+  };
+
+  const handleSelectProject = (projectId: string) => {
+    setSelectedProjectId(projectId);
+    setSelectedParcelId('');
+    setSelectedPersonId('');
+    if (!myNo.trim()) {
+      const proj = dataset.Land_projects.find((p) => p.id === projectId);
+      if (proj?.acquisition_ref) setMyNo(proj.acquisition_ref);
+    }
+  };
+
+  const handleSelectParcel = (parcelId: string) => {
+    setSelectedParcelId(parcelId);
+    setSelectedPersonId('');
+    const pcl = dataset.land_parcel.find((p) => p.id === parcelId);
+    if (pcl) {
+      if (!selectedProjectId && pcl.project_id) {
+        setSelectedProjectId(pcl.project_id);
+      }
+      if (!myNo.trim() && pcl.acquisition_reference) {
+        setMyNo(pcl.acquisition_reference);
+      }
+      if (docKind === 'notice') {
+        const mappedSec = mapStageToNoticeSection(pcl.current_status);
+        setNoticeSectionCode(mappedSec);
+        const proj = dataset.Land_projects.find((p) => p.id === (selectedProjectId || pcl.project_id));
+        const owners = dataset.Land_person.filter(
+          (per) => per.parcel_id === pcl.id || per.parcel_id === pcl.parcel_id || per.parcel_id === pcl.parcel_number
+        );
+        const compSum = dataset.land_compensation
+          .filter((c) => c.parcel_id === pcl.id || c.parcel_id === pcl.parcel_number)
+          .reduce((s, c) => s + (c.compensation_amount || 0), 0);
+        const tpl = buildStatutoryNoticeTemplate({
+          sectionCode: mappedSec,
+          project: proj,
+          parcel: pcl,
+          owners,
+          totalComp: compSum,
+          letterDate,
+        });
+        setSubject(tpl.subject);
+        setBodyContent(tpl.body);
+        setRecipientName(tpl.recipientName);
+        setRecipientAddress(tpl.recipientAddress);
+      }
+    }
+  };
+
+  const handleSelectPerson = (personId: string) => {
+    setSelectedPersonId(personId);
+    const per = dataset.Land_person.find((p) => p.id === personId);
+    if (per) {
+      setRecipientName(per.person_name);
+      if (per.address) setRecipientAddress(per.address);
+    }
+  };
+
+  const handleApplyNoticeTemplate = (sectionOverride?: string) => {
+    const code = sectionOverride || noticeSectionCode;
+    const tpl = buildStatutoryNoticeTemplate({
+      sectionCode: code,
+      project: selectedProject,
+      parcel: selectedParcel,
+      owners: parcelOwners,
+      selectedPerson,
+      totalComp: parcelCompTotal,
+      letterDate,
+    });
+    setSubject(tpl.subject);
+    setBodyContent(tpl.body);
+    if (!recipientName.trim() || docKind === 'notice') setRecipientName(tpl.recipientName);
+    if (!recipientAddress.trim() || docKind === 'notice') setRecipientAddress(tpl.recipientAddress);
+  };
+
+  const handleInsertParcelDetailsSnippet = () => {
+    const lines: string[] = [];
+    if (selectedProject) {
+      lines.push(`ව්‍යාපෘතිය: ${selectedProject.project_name} (${selectedProject.project_code})`);
+      if (selectedProject.gazette_number) lines.push(`ගැසට් අංකය: ${selectedProject.gazette_number}`);
+    }
+    if (selectedParcel) {
+      lines.push(
+        `බිම් කොටස: ${selectedParcel.parcel_number} (ලොට් ${selectedParcel.lotNo || '—'}) | පිඹුරු අංකය: ${
+          selectedParcel.preliminary_plan_no || selectedParcel.surveyPlan || '—'
+        } | ප්‍රමාණය: ${selectedParcel.land_extent || '—'} | GN වසම: ${selectedParcel.GnDivision || '—'}`
+      );
+    }
+    if (selectedPerson) {
+      lines.push(`හිමිකරු: ${selectedPerson.person_name} (NIC: ${selectedPerson.nic_number || '—'})`);
+    }
+    if (lines.length === 0) return;
+    setBodyContent((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${lines.join('\n')}` : lines.join('\n')));
+  };
+
+  const buildCurrentDraftRecord = (): IssuedDocumentRecord => {
+    const existing = editingDocId
+      ? (dataset.issued_documents || []).find((d) => d.id === editingDocId)
+      : undefined;
+    const sectionDef = STATUTORY_NOTICE_SECTIONS.find((s) => s.code === noticeSectionCode);
+    const nowIso = new Date().toISOString();
+    return {
+      id: existing?.id || `DOC-${Date.now()}`,
+      doc_kind: docKind,
+      notice_section_code: docKind === 'notice' ? noticeSectionCode : '',
+      notice_section_label: docKind === 'notice' ? sectionDef?.labelSi || noticeSectionCode : '',
+      project_id: selectedProject?.id || '',
+      project_code: selectedProject?.project_code || selectedParcel?.project_code || '',
+      project_name: selectedProject?.project_name || '',
+      parcel_id: selectedParcel?.id || '',
+      parcel_number: selectedParcel?.parcel_number || '',
+      preliminary_plan_no: selectedParcel?.preliminary_plan_no || selectedParcel?.surveyPlan || '',
+      person_id: selectedPerson?.id || '',
+      person_name: selectedPerson?.person_name || '',
+      person_nic: selectedPerson?.nic_number || '',
+      my_no: myNo.trim(),
+      your_no: yourNo.trim(),
+      letter_date: letterDate,
+      recipient_name: recipientName.trim(),
+      recipient_address: recipientAddress.trim(),
+      subject: subject.trim(),
+      body_content: bodyContent,
+      signatory_title: signatoryTitle.trim(),
+      created_by: existing?.created_by || currentUser?.full_name || 'Officer',
+      created_at: existing?.created_at || nowIso,
+      updated_at: nowIso,
+      sheet_row: existing?.sheet_row,
+    };
+  };
+
+  const validateDraft = (): string | null => {
+    if (!myNo.trim()) {
+      return pickLang(
+        lang,
+        'කරුණාකර "මගේ අංකය" ඇතුළත් කරන්න (අනිවාර්යයි).',
+        '"எனது இல." (My No) கட்டாயமாக உள்ளிடப்பட வேண்டும்.',
+        '"My No" (මගේ අංකය) is mandatory.'
+      );
+    }
+    if (!bodyContent.trim()) {
+      return pickLang(
+        lang,
+        'කරුණාකර ලිපියේ හෝ දැන්වීමේ අඩංගු කරුණු ඇතුළත් කරන්න.',
+        'கடிதம் அல்லது அறிவிப்பு உள்ளடக்கத்தை உள்ளிடவும்.',
+        'Please enter the body content of the letter or notice.'
+      );
+    }
+    return null;
+  };
+
+  const handleSaveCurrentDocument = async () => {
+    const err = validateDraft();
+    if (err) {
+      setFormError(err);
+      return;
+    }
+    setFormError(null);
+    setBusySaving(true);
+    try {
+      const record = buildCurrentDraftRecord();
+      await onSaveDocument(record);
+      setEditingDocId(record.id);
+      setSaveFeedback(
+        pickLang(
+          lang,
+          `ලේඛනය සාර්ථකව සුරැකිණි (${record.id}). අවශ්‍ය නම් පසුවද මෙම ස්ථානයේම සංශෝධනය කළ හැක.`,
+          `ஆவணம் சேமிக்கப்பட்டது (${record.id}).`,
+          `Document saved (${record.id}). You can continue editing it anytime.`
+        )
+      );
+    } finally {
+      setBusySaving(false);
+    }
+  };
+
+  const handlePrintPdfDocument = async (targetDoc?: IssuedDocumentRecord) => {
+    const doc = targetDoc || buildCurrentDraftRecord();
+    if (!targetDoc) {
+      const err = validateDraft();
+      if (err) {
+        setFormError(err);
+        return;
+      }
+      setFormError(null);
+    }
+    const assets = await getLetterheadAssetsAsBase64();
+    const html = buildPrintableHtmlDocument(doc, assets, { forWord: false });
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    if (printBlobUrlRef.current) {
+      URL.revokeObjectURL(printBlobUrlRef.current);
+    }
+    printBlobUrlRef.current = url;
+    const iframe = printIframeRef.current;
+    if (iframe) {
+      iframe.onload = () => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        } catch {
+          // ignore browser print cancellation
+        }
+      };
+      iframe.src = url;
+    }
+  };
+
+  const handleDownloadWordDocument = async (targetDoc?: IssuedDocumentRecord) => {
+    const doc = targetDoc || buildCurrentDraftRecord();
+    if (!targetDoc) {
+      const err = validateDraft();
+      if (err) {
+        setFormError(err);
+        return;
+      }
+      setFormError(null);
+    }
+    const assets = await getLetterheadAssetsAsBase64();
+    const wordHtml = buildPrintableHtmlDocument(doc, assets, { forWord: true });
+    const blob = new Blob(['\ufeff', wordHtml], { type: 'application/msword;charset=utf-8' });
+    const safePrefix = (doc.my_no || doc.project_code || doc.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const kindLabel = doc.doc_kind === 'notice' ? `Notice_${doc.notice_section_code || ''}` : 'Letter';
+    downloadBlob(blob, `Matara_DS_${kindLabel}_${safePrefix}_${doc.letter_date || 'doc'}.doc`);
+  };
+
+  const previewPages = useMemo(
+    () =>
+      splitLetterBodyIntoPages(
+        bodyContent,
+        Boolean(recipientName.trim() || recipientAddress.trim()),
+        Boolean(subject.trim())
+      ),
+    [bodyContent, recipientName, recipientAddress, subject]
+  );
+
+  // Saved / Issued Documents filtering for Sub-tab 2 ("ලිපි හා දැන්වීම් බැලීම")
+  const filteredIssuedDocs = useMemo(() => {
+    const docs = dataset.issued_documents || [];
+    const q = viewSearch.trim().toLowerCase();
+    return docs.filter((doc) => {
+      if (viewKindFilter !== 'all' && doc.doc_kind !== viewKindFilter) return false;
+      if (!q) return true;
+
+      const linkedProject = dataset.Land_projects.find(
+        (p) => p.id === doc.project_id || (doc.project_code && p.project_code === doc.project_code)
+      );
+      const linkedParcel = dataset.land_parcel.find(
+        (pcl) =>
+          pcl.id === doc.parcel_id ||
+          pcl.parcel_id === doc.parcel_id ||
+          (doc.parcel_number && pcl.parcel_number === doc.parcel_number)
+      );
+      const linkedPerson = doc.person_id
+        ? dataset.Land_person.find((per) => per.id === doc.person_id || per.personal_id === doc.person_id)
+        : undefined;
+      const parcelOwners = linkedParcel
+        ? dataset.Land_person.filter(
+            (per) =>
+              per.parcel_id === linkedParcel.id ||
+              per.parcel_id === linkedParcel.parcel_id ||
+              per.parcel_id === linkedParcel.parcel_number
+          )
+        : [];
+
+      return (
+        (doc.project_name || '').toLowerCase().includes(q) ||
+        (linkedProject?.project_name || '').toLowerCase().includes(q) ||
+        (doc.project_code || '').toLowerCase().includes(q) ||
+        (doc.parcel_id || '').toLowerCase().includes(q) ||
+        (doc.parcel_number || '').toLowerCase().includes(q) ||
+        (linkedParcel?.parcel_id || '').toLowerCase().includes(q) ||
+        (linkedParcel?.parcel_number || '').toLowerCase().includes(q) ||
+        (doc.preliminary_plan_no || '').toLowerCase().includes(q) ||
+        (linkedParcel?.preliminary_plan_no || '').toLowerCase().includes(q) ||
+        (linkedParcel?.surveyPlan || '').toLowerCase().includes(q) ||
+        (doc.person_name || '').toLowerCase().includes(q) ||
+        (doc.recipient_name || '').toLowerCase().includes(q) ||
+        (linkedPerson?.person_name || '').toLowerCase().includes(q) ||
+        (doc.person_nic || '').toLowerCase().includes(q) ||
+        (linkedPerson?.nic_number || '').toLowerCase().includes(q) ||
+        parcelOwners.some(
+          (o) => (o.person_name || '').toLowerCase().includes(q) || (o.nic_number || '').toLowerCase().includes(q)
+        ) ||
+        (doc.my_no || '').toLowerCase().includes(q) ||
+        (doc.subject || '').toLowerCase().includes(q) ||
+        (doc.id || '').toLowerCase().includes(q)
+      );
+    });
+  }, [dataset.issued_documents, dataset.Land_projects, dataset.land_parcel, dataset.Land_person, viewSearch, viewKindFilter]);
+
+  return (
+    <div className="space-y-5">
+      {/* Hidden A4 Portrait Print Iframe (avoids window.open) */}
+      <iframe
+        ref={printIframeRef}
+        title="A4 Portrait Print Frame"
+        className="pointer-events-none fixed -left-[9999px] top-0 h-0 w-0 border-0 opacity-0"
+      />
+
+      {/* Top Navigation Switcher between Print/Compose and View All */}
+      <div className="no-print royal-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
+        <div>
+          <h2 className="text-base font-bold text-violet-950 dark:text-white">
+            {pickLang(
+              lang,
+              'දැන්වීම් හා ලිපි මුද්‍රණය හා බැලීම',
+              'அறிவிப்புகள் மற்றும் கடிதங்கள் அச்சிடல் & பார்வை',
+              'Notices & Official Letters Print and Archive'
+            )}
+          </h2>
+          <p className="text-xs text-violet-700/80 dark:text-violet-300">
+            {pickLang(
+              lang,
+              'මාතර කඩවත්සතර ප්‍රාදේශීය ලේකම් කාර්යාලයේ නිල ලිපි ශීර්ෂය (Page 1 පමණක්) සහ වගන්ති අනුව දැන්වීම් Word / PDF ලෙස සකස් කරන්න.',
+              'முதல் பக்கத்தில் மட்டும் அதிகாரபூர்வ தலைப்புடன் கடிதங்கள் மற்றும் பிரிவு வாரியான அறிவிப்புகள்.',
+              'Generate letterhead letters (Page 1 header/footer + blank continuation pages) & section notices in PDF / Word.'
+            )}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1 rounded-xl border border-violet-200/80 bg-violet-100/70 p-1 dark:border-violet-800 dark:bg-violet-950/70">
+          <button
+            type="button"
+            onClick={() => setSubTab('compose')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition-all ${
+              subTab === 'compose'
+                ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-sm'
+                : 'text-violet-900 hover:bg-white/60 dark:text-violet-200 dark:hover:bg-violet-900/50'
+            }`}
+          >
+            <FilePlus2 className="h-3.5 w-3.5" />
+            {pickLang(lang, 'ලිපි හා දැන්වීම් මුද්‍රණය', 'கடிதங்கள் & அறிவிப்புகள் அச்சு', 'Print / Compose Letters & Notices')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('view')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition-all ${
+              subTab === 'view'
+                ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-sm'
+                : 'text-violet-900 hover:bg-white/60 dark:text-violet-200 dark:hover:bg-violet-900/50'
+            }`}
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            {pickLang(lang, 'ලිපි හා දැන්වීම් බැලීම', 'கடிதங்கள் & அறிவிப்புகள் பார்வை', 'View Issued Letters & Notices')} (
+            {(dataset.issued_documents || []).length})
+          </button>
+        </div>
+      </div>
+
+      {/* ===================================================================== */}
+      {/* SUB-TAB 1: COMPOSE & PRINT LETTERS OR STATUTORY NOTICES              */}
+      {/* ===================================================================== */}
+      {subTab === 'compose' && (
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+          {/* Left Composer Column */}
+          <div className="royal-glass space-y-4 rounded-2xl p-5 xl:col-span-5">
+            {/* Mode Switch: Letter vs Statutory Notice */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/70 pb-3 dark:border-violet-800">
+              <div className="flex items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 p-1 dark:border-violet-700 dark:bg-violet-950/70">
+                <button
+                  type="button"
+                  onClick={() => setDocKind('letter')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold ${
+                    docKind === 'letter'
+                      ? 'bg-violet-700 text-white shadow-xs dark:bg-amber-500 dark:text-violet-950'
+                      : 'text-violet-800 dark:text-violet-200'
+                  }`}
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  {pickLang(lang, 'නිල ලිපිය (Letterhead)', 'அதிகாரபூர்வ கடிதம்', 'Official Letter')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDocKind('notice');
+                    if (selectedParcel && !bodyContent.trim()) {
+                      handleApplyNoticeTemplate(mapStageToNoticeSection(selectedParcel.current_status));
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold ${
+                    docKind === 'notice'
+                      ? 'bg-violet-700 text-white shadow-xs dark:bg-amber-500 dark:text-violet-950'
+                      : 'text-violet-800 dark:text-violet-200'
+                  }`}
+                >
+                  <ScrollText className="h-3.5 w-3.5" />
+                  {pickLang(lang, 'වගන්ති අනුව දැන්වීම', 'சட்டப்பிரிவு அறிவிப்பு', 'Statutory Notice')}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleResetComposer}
+                className="inline-flex items-center gap-1 rounded-lg border border-violet-300 px-2.5 py-1 text-[11px] font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
+              >
+                <RotateCcw className="h-3 w-3" />
+                {pickLang(lang, 'නව ලේඛනයක්', 'புதியது', 'New Draft')}
+              </button>
+            </div>
+
+            {editingDocId && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50/90 px-3 py-2 text-xs text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200">
+                <span>
+                  {pickLang(lang, 'සංශෝධනය කරමින් පවතී:', 'திருத்தப்படுகிறது:', 'Editing Saved Document:')}{' '}
+                  <strong className="font-mono">{editingDocId}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleResetComposer}
+                  className="font-bold underline"
+                >
+                  {pickLang(lang, 'සංශෝධනය අවලංගු කරන්න', 'ரத்து', 'Cancel Edit')}
+                </button>
+              </div>
+            )}
+
+            {/* Distinct Selectors for Project, Land Parcel, and Person */}
+            <div className="space-y-2.5 rounded-xl border border-violet-200/80 bg-white/70 p-3.5 dark:border-violet-800 dark:bg-violet-950/50">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-violet-800 dark:text-amber-300">
+                {pickLang(
+                  lang,
+                  'ව්‍යාපෘතිය / බිම් කොටස / පුද්ගලයා තේරීම (වෙන වෙනම)',
+                  'திட்டம் / காணித் துண்டு / நபர் தெரிவு',
+                  'Link to Project, Land Parcel & Person'
+                )}
+              </p>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                  {pickLang(lang, '1. ව්‍යාපෘතිය (Project)', '1. திட்டம் (Project)', '1. Project')}
+                </label>
+                <select
+                  value={selectedProjectId}
+                  onChange={(e) => handleSelectProject(e.target.value)}
+                  className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                >
+                  <option value="">— {pickLang(lang, 'ව්‍යාපෘතියක් තෝරන්න (විකල්ප)', 'திட்டத்தைத் தேர்ந்தெடுக்கவும்', 'Select Project (Optional)')} —</option>
+                  {dataset.Land_projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.project_code} · {p.project_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                  {pickLang(lang, '2. බිම් කොටස (Land Parcel)', '2. காணித் துண்டு (Parcel)', '2. Land Parcel')}
+                </label>
+                <select
+                  value={selectedParcelId}
+                  onChange={(e) => handleSelectParcel(e.target.value)}
+                  className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                >
+                  <option value="">— {pickLang(lang, 'බිම් කොටසක් තෝරන්න (විකල්ප)', 'காணியைத் தேர்ந்தெடுக்கவும்', 'Select Land Parcel (Optional)')} —</option>
+                  {projectParcels.map((pcl) => (
+                    <option key={pcl.id} value={pcl.id}>
+                      {pcl.parcel_number || pcl.id} · ලොට් {pcl.lotNo || '—'} · පිඹුරු {pcl.preliminary_plan_no || pcl.surveyPlan || '—'} ({pcl.GnDivision})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                  {pickLang(lang, '3. පුද්ගලයා / හිමිකරු (Person)', '3. நபர் / உரிமையாளர் (Person)', '3. Person / Claimant')}
+                </label>
+                <select
+                  value={selectedPersonId}
+                  onChange={(e) => handleSelectPerson(e.target.value)}
+                  className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                >
+                  <option value="">— {pickLang(lang, 'පුද්ගලයෙකු තෝරන්න (විකල්ප)', 'நபரைத் தேர்ந்தெடுக்கவும்', 'Select Person (Optional)')} —</option>
+                  {parcelOwners.map((per) => (
+                    <option key={per.id} value={per.id}>
+                      {per.person_name} · NIC {per.nic_number || '—'} ({per.personal_id || per.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Statutory Notice Section Picker & Auto-Generate */}
+            {docKind === 'notice' && (
+              <div className="space-y-2 rounded-xl border border-amber-300/80 bg-amber-50/70 p-3.5 dark:border-amber-500/30 dark:bg-amber-950/30">
+                <label className="block text-xs font-bold text-amber-950 dark:text-amber-200">
+                  {pickLang(lang, 'පවතින වගන්තිය / දැන්වීම් වර්ගය තෝරන්න', 'சட்டப் பிரிவு / அறிவிப்பு வகை', 'Select Statutory Section / Notice Format')}
+                </label>
+                <select
+                  value={noticeSectionCode}
+                  onChange={(e) => {
+                    const nextCode = e.target.value;
+                    setNoticeSectionCode(nextCode);
+                    handleApplyNoticeTemplate(nextCode);
+                  }}
+                  className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 dark:border-amber-600/50 dark:bg-violet-950 dark:text-white"
+                >
+                  {STATUTORY_NOTICE_SECTIONS.map((sec) => (
+                    <option key={sec.code} value={sec.code}>
+                      {lang === 'en' ? sec.labelEn : sec.labelSi}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleApplyNoticeTemplate()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-3 py-1.5 text-xs font-bold text-violet-950 shadow-xs hover:opacity-95"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {pickLang(
+                    lang,
+                    'වගන්තිය අනුව දැන්වීම් ආකෘතිය ස්වයංක්‍රීයව සකසන්න',
+                    'அறிவிப்பு வடிவத்தை உருவாக்கு',
+                    'Auto-Generate Formatted Notice'
+                  )}
+                </button>
+              </div>
+            )}
+
+            {/* Official Header Metadata Fields: මගේ අංකය (mandatory), ඔබේ අංකය (optional), දිනය */}
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-violet-950 dark:text-amber-200">
+                  මගේ අංකය (My No) <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={myNo}
+                  onChange={(e) => setMyNo(e.target.value)}
+                  placeholder="මැ/ඉ/අත්පත්/..."
+                  className="w-full rounded-xl border border-violet-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                  ඔබේ අංකය (ඇත්නම්)
+                </label>
+                <input
+                  type="text"
+                  value={yourNo}
+                  onChange={(e) => setYourNo(e.target.value)}
+                  placeholder="විකල්පයි"
+                  className="w-full rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                  දිනය (Date)
+                </label>
+                <input
+                  type="date"
+                  value={letterDate}
+                  onChange={(e) => setLetterDate(e.target.value)}
+                  className="w-full rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+              </div>
+            </div>
+
+            {/* Recipient Name & Address */}
+            <div className="space-y-2.5">
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                  ලිපිය ලබන්නාගේ නම (Recipient Name)
+                </label>
+                <input
+                  type="text"
+                  value={recipientName}
+                  onChange={(e) => setRecipientName(e.target.value)}
+                  placeholder="උදා: කේ. සුනිල් පෙරේරා / ඉඩම් අමාත්‍යාංශයේ ලේකම්"
+                  className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                  ලිපිනය (Recipient Address)
+                </label>
+                <textarea
+                  rows={2}
+                  value={recipientAddress}
+                  onChange={(e) => setRecipientAddress(e.target.value)}
+                  placeholder="අංකය, වීදිය, ග්‍රාමය / කොට්ඨාසය..."
+                  className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                  විෂය / සිරස්තලය (Subject)
+                </label>
+                <input
+                  type="text"
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  placeholder="ලිපියේ හෝ දැන්වීමේ ප්‍රධාන සිරස්තලය..."
+                  className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+              </div>
+            </div>
+
+            {/* Body Content + Page Break & Detail Helpers */}
+            <div>
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <label className="text-[11px] font-bold text-violet-950 dark:text-amber-200">
+                  ලිපියේ අඩංගු වියයුතු කරුණු (Body Content)
+                </label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(selectedProject || selectedParcel || selectedPerson) && (
+                    <button
+                      type="button"
+                      onClick={handleInsertParcelDetailsSnippet}
+                      className="rounded-lg border border-violet-300 bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-900 hover:bg-violet-100 dark:border-violet-700 dark:bg-violet-900 dark:text-amber-200"
+                    >
+                      + තෝරාගත් විස්තර එක් කරන්න
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setBodyContent((prev) => `${prev.trimEnd()}\n[[PAGE_BREAK]]\n`)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-950 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200"
+                    title="මුල් පිටුවෙන් පසු හිස් පිටුවකට යන්න"
+                  >
+                    <Scissors className="h-3 w-3" />
+                    + හිස් පිටු බෙදුම (Blank Page)
+                  </button>
+                </div>
+              </div>
+              <textarea
+                rows={9}
+                value={bodyContent}
+                onChange={(e) => setBodyContent(e.target.value)}
+                placeholder="මෙහි ලිපියේ අන්තර්ගතය ටයිප් කරන්න... මුල් පිටුවේ ඉඩ මදි වූ විට ඉතිරි කොටස ස්වයංක්‍රීයව ලෙටර් හෙඩ් නොමැති හිස් පිටුවකට යොමු කෙරේ."
+                className="w-full rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs leading-relaxed text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                අත්සන් කරන නිලධාරියා / තනතුර (Signatory)
+              </label>
+              <textarea
+                rows={2}
+                value={signatoryTitle}
+                onChange={(e) => setSignatoryTitle(e.target.value)}
+                className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              />
+            </div>
+
+            {formError && (
+              <div className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 dark:border-rose-700 dark:bg-rose-950/60 dark:text-rose-200">
+                {formError}
+              </div>
+            )}
+            {saveFeedback && (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{saveFeedback}</span>
+              </div>
+            )}
+
+            {/* Action Buttons: Save/Update, Download Word (.doc), Print PDF */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={busySaving}
+                onClick={() => void handleSaveCurrentDocument()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-700 to-purple-700 px-4 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95 disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {editingDocId
+                  ? pickLang(lang, 'සංශෝධනය සුරකින්න', 'மாற்றங்களைச் சேமி', 'Save Changes')
+                  : pickLang(lang, 'පද්ධතියට සුරකින්න', 'ஆவணத்தை சேமி', 'Save Document')}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleDownloadWordDocument()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {pickLang(lang, 'Word (.doc) බාගන්න', 'Word (.doc) பதிவிறக்கு', 'Download Word (.doc)')}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handlePrintPdfDocument()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-2 text-xs font-bold text-violet-950 shadow-sm hover:opacity-95"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                {pickLang(lang, 'PDF / මුද්‍රණය', 'PDF / அச்சிடு', 'Print / Save PDF')}
+              </button>
+            </div>
+          </div>
+
+          {/* Right Live Multi-Page A4 Preview Column */}
+          <div className="space-y-4 xl:col-span-7">
+            <div className="royal-glass flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3 text-xs">
+              <div className="font-bold text-violet-950 dark:text-amber-200">
+                {pickLang(
+                  lang,
+                  `සජීවී A4 පෙරදසුන — මුළු පිටු: ${previewPages.length} (පිටුව 1 ලෙටර් හෙඩ් සහිත · ඉතිරි පිටු හිස් A4)`,
+                  `நேரடி A4 முன்னோட்டம் — மொத்த பக்கங்கள்: ${previewPages.length}`,
+                  `Live A4 Preview — ${previewPages.length} Page(s) (Page 1 Letterhead · Continuation Blank A4)`
+                )}
+              </div>
+              <span className="rounded-lg bg-emerald-100 px-2.5 py-0.5 font-semibold text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200">
+                {docKind === 'notice'
+                  ? STATUTORY_NOTICE_SECTIONS.find((s) => s.code === noticeSectionCode)?.labelSi
+                  : 'නිල ලිපි ශීර්ෂ ආකෘතිය'}
+              </span>
+            </div>
+
+            <div className="max-h-[78vh] space-y-6 overflow-y-auto rounded-2xl border border-violet-200/70 bg-slate-200/70 p-4 dark:border-violet-800 dark:bg-slate-900/80">
+              {previewPages.map((pageText, pageIdx) => {
+                const isFirst = pageIdx === 0;
+                const isLast = pageIdx === previewPages.length - 1;
+                return (
+                  <div key={pageIdx} className="space-y-1.5">
+                    <div className="flex items-center justify-between px-1 text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      <span>
+                        {isFirst
+                          ? `පිටුව 1 (මාතර ප්‍රා.ලේ. නිල ලෙටර් හෙඩ් සහිත)`
+                          : `පිටුව ${pageIdx + 1} (ලෙටර් හෙඩ් රහිත හිස් පිටුව)`}
+                      </span>
+                      <span>A4 Portrait (210mm × 297mm)</span>
+                    </div>
+
+                    <div
+                      className="mx-auto flex flex-col justify-between bg-white text-slate-900 shadow-lg"
+                      style={{
+                        width: '100%',
+                        maxWidth: '720px',
+                        minHeight: '940px',
+                        padding: '28px 36px',
+                      }}
+                    >
+                      <div>
+                        {isFirst ? (
+                          <>
+                            <img
+                              src="/assets/letterhead_top.png"
+                              alt="Divisional Secretariat - Matara Four Gravets"
+                              className="block w-full"
+                            />
+                            <div className="mt-1 flex items-center gap-3 border-b-2 border-black pb-1.5 pt-1">
+                              <img
+                                src="/assets/letterhead_dsmfg.png"
+                                alt="DSMFG"
+                                className="w-11 shrink-0"
+                              />
+                              <div className="grid flex-1 grid-cols-3 gap-2 text-[10px] leading-snug text-slate-900">
+                                <div>
+                                  <div>
+                                    මගේ අංකය : <strong className="font-mono">{myNo || '—'}</strong>
+                                  </div>
+                                  <div className="text-slate-600">எனது இல. / My No</div>
+                                </div>
+                                <div>
+                                  <div>
+                                    ඔබේ අංකය : <strong className="font-mono">{yourNo || '—'}</strong>
+                                  </div>
+                                  <div className="text-slate-600">உமது இல. / Your No</div>
+                                </div>
+                                <div>
+                                  <div>
+                                    දිනය / திகதி : <strong className="font-mono">{letterDate || '—'}</strong>
+                                  </div>
+                                  <div className="text-slate-600">Date</div>
+                                </div>
+                              </div>
+                            </div>
+
+                            {docKind === 'notice' && (
+                              <p className="mt-2 text-[10px] font-bold uppercase tracking-wide text-violet-900">
+                                {STATUTORY_NOTICE_SECTIONS.find((s) => s.code === noticeSectionCode)?.labelSi}
+                              </p>
+                            )}
+
+                            {(recipientName.trim() || recipientAddress.trim()) && (
+                              <div className="mt-4 text-xs leading-relaxed text-slate-900">
+                                {recipientName.trim() && <p className="font-bold">{recipientName.trim()},</p>}
+                                {recipientAddress.trim() && (
+                                  <p className="whitespace-pre-line">{recipientAddress.trim()}</p>
+                                )}
+                              </div>
+                            )}
+
+                            {subject.trim() && (
+                              <p className="mt-3 text-xs font-bold underline decoration-slate-800 underline-offset-4">
+                                {subject.trim()}
+                              </p>
+                            )}
+                          </>
+                        ) : (
+                          <div className="mb-4 flex items-center justify-between border-b border-dashed border-slate-200 pb-2 text-[10px] text-slate-500">
+                            <span>{myNo ? `මගේ අංකය: ${myNo}` : ''}</span>
+                            <span>පිටුව {pageIdx + 1} / {previewPages.length} (හිස් පිටුව)</span>
+                          </div>
+                        )}
+
+                        <div className="mt-3 whitespace-pre-wrap text-xs leading-relaxed text-slate-900">
+                          {pageText || (isFirst ? 'ලිපියේ අන්තර්ගතය මෙහි දිස්වේ...' : '')}
+                        </div>
+
+                        {isLast ? (
+                          <div className="mt-8 w-60 text-xs text-slate-900">
+                            <p className="mb-6">මෙයට විශ්වාසී,</p>
+                            <div className="whitespace-pre-line border-t border-dotted border-slate-500 pt-1.5 font-bold">
+                              {signatoryTitle || 'ප්‍රාදේශීය ලේකම්, මාතර කඩවත්සතර.'}
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="mt-4 text-right text-[10px] italic text-slate-500">
+                            (ඉතිරිය ඊළඟ හිස් පිටුවේ...)
+                          </p>
+                        )}
+                      </div>
+
+                      {isFirst && (
+                        <div className="mt-6 pt-2">
+                          <img
+                            src="/assets/letterhead_footer.png"
+                            alt="Divisional Secretariat Contact Footer"
+                            className="block w-full"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SUB-TAB 2: VIEW, SEARCH, RE-EDIT, PRINT & DOWNLOAD ALL ISSUED DOCS   */}
+      {/* ===================================================================== */}
+      {subTab === 'view' && (
+        <div className="royal-glass space-y-4 rounded-2xl p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-violet-200/70 pb-3 dark:border-violet-800">
+            <div className="relative min-w-[260px] flex-1 max-w-xl">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-violet-400" />
+              <input
+                type="text"
+                value={viewSearch}
+                onChange={(e) => setViewSearch(e.target.value)}
+                placeholder={pickLang(
+                  lang,
+                  'ව්‍යාපෘති නම (කොටසක්), Land ID, හිමිකරු නම (කොටසක්), NIC, පිඹුරු අංකය (කොටසක්) මගින් සොයන්න...',
+                  'திட்டப் பெயர், Land ID, நபர் பெயர், NIC, வரைபட இல. மூலம் தேடுக...',
+                  'Search partial project name, land ID, person name, NIC, or partial plan no...'
+                )}
+                className="w-full rounded-xl border border-violet-200 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {(['all', 'letter', 'notice'] as const).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  onClick={() => setViewKindFilter(kind)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-bold ${
+                    viewKindFilter === kind
+                      ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white'
+                      : 'border border-violet-200 bg-white/80 text-violet-900 dark:border-violet-700 dark:bg-violet-950 dark:text-violet-200'
+                  }`}
+                >
+                  {kind === 'all'
+                    ? pickLang(lang, 'සියල්ල', 'அனைத்தும்', 'All')
+                    : kind === 'letter'
+                      ? pickLang(lang, 'ලිපි පමණක්', 'கடிதங்கள்', 'Letters')
+                      : pickLang(lang, 'දැන්වීම් පමණක්', 'அறிவிப்புகள்', 'Notices')}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-violet-200/70 bg-violet-100/50 text-violet-800 dark:border-violet-800 dark:bg-violet-950/60 dark:text-amber-200">
+                  <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'වර්ගය / වගන්තිය', 'வகை / பிரிவு', 'Kind / Section')}</th>
+                  <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'මගේ අංකය හා දිනය', 'எனது இல. & திகதி', 'My No & Date')}</th>
+                  <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'ව්‍යාපෘතිය', 'திட்டம்', 'Project')}</th>
+                  <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'බිම් කොටස / පිඹුරු අංකය', 'காணி / வரைபட இல.', 'Parcel & Plan No')}</th>
+                  <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'පුද්ගලයා / NIC', 'நபர் / NIC', 'Person / NIC')}</th>
+                  <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'විෂය', 'பொருள்', 'Subject')}</th>
+                  <th className="px-3 py-2.5 text-right font-semibold">{pickLang(lang, 'ක්‍රියා', 'செயல்கள்', 'Actions')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
+                {filteredIssuedDocs.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-violet-500">
+                      {pickLang(
+                        lang,
+                        'සෙවුමට ගැළපෙන ලිපි හෝ දැන්වීම් හමු නොවීය.',
+                        'பொருந்தும் ஆவணங்கள் இல்லை.',
+                        'No issued letters or notices match the search criteria.'
+                      )}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredIssuedDocs.map((doc) => (
+                    <tr key={doc.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
+                      <td className="px-3 py-2.5">
+                        <span
+                          className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                            doc.doc_kind === 'notice'
+                              ? 'bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-200'
+                              : 'bg-violet-100 text-violet-900 dark:bg-violet-800 dark:text-violet-100'
+                          }`}
+                        >
+                          {doc.doc_kind === 'notice'
+                            ? doc.notice_section_label || doc.notice_section_code || 'දැන්වීම'
+                            : 'නිල ලිපිය'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 font-mono">
+                        <p className="font-bold text-violet-950 dark:text-amber-200">{doc.my_no}</p>
+                        <p className="text-[11px] text-violet-600 dark:text-violet-300">{doc.letter_date}</p>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <p className="font-semibold text-violet-950 dark:text-white">{doc.project_name || '—'}</p>
+                        {doc.project_code && <p className="font-mono text-[10px] text-violet-600 dark:text-violet-300">{doc.project_code}</p>}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono">
+                        <p className="font-semibold text-violet-950 dark:text-white">{doc.parcel_number || doc.parcel_id || '—'}</p>
+                        {doc.preliminary_plan_no && (
+                          <p className="text-[10px] text-emerald-700 dark:text-emerald-300">{doc.preliminary_plan_no}</p>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <p className="font-semibold text-violet-950 dark:text-white">
+                          {doc.person_name || doc.recipient_name || '—'}
+                        </p>
+                        {doc.person_nic && (
+                          <p className="font-mono text-[10px] text-amber-700 dark:text-amber-300">NIC: {doc.person_nic}</p>
+                        )}
+                      </td>
+                      <td className="max-w-[220px] px-3 py-2.5">
+                        <p className="line-clamp-2 font-medium text-violet-900 dark:text-violet-100">{doc.subject || '—'}</p>
+                        <p className="text-[10px] text-violet-500 dark:text-violet-400">
+                          {doc.created_by}
+                        </p>
+                      </td>
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDoc(doc)}
+                            className="rounded-lg border border-violet-300 p-1.5 text-violet-800 hover:bg-violet-100 dark:border-violet-700 dark:text-violet-200"
+                            title={pickLang(lang, 'පෙරදසුන', 'பார்க்க', 'Preview')}
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => loadDocIntoComposer(doc)}
+                            className="rounded-lg border border-amber-300 p-1.5 text-amber-800 hover:bg-amber-50 dark:border-amber-600/40 dark:text-amber-300"
+                            title={pickLang(lang, 'සංශෝධනය', 'திருத்து', 'Edit Document')}
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDownloadWordDocument(doc)}
+                            className="rounded-lg border border-sky-300 p-1.5 text-sky-800 hover:bg-sky-50 dark:border-sky-600/40 dark:text-sky-300"
+                            title="Word (.doc)"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handlePrintPdfDocument(doc)}
+                            className="rounded-lg border border-emerald-300 p-1.5 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-600/40 dark:text-emerald-300"
+                            title="PDF Print"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                          </button>
+                          {onDeleteDocument && (
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteDocument(doc.id)}
+                              className="rounded-lg border border-rose-300 p-1.5 text-rose-700 hover:bg-rose-50 dark:border-rose-600/40 dark:text-rose-400"
+                              title={pickLang(lang, 'මකන්න', 'நீக்கு', 'Delete')}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Preview Modal from View Tab */}
+      {previewDoc && (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-violet-950/75 p-4 backdrop-blur-sm"
+          onClick={() => setPreviewDoc(null)}
+        >
+          <div
+            className="royal-glass flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+              <div>
+                <h3 className="text-sm font-bold text-violet-950 dark:text-white">
+                  {previewDoc.my_no} · {previewDoc.subject || previewDoc.notice_section_label}
+                </h3>
+                <p className="text-[11px] text-violet-700 dark:text-violet-300">
+                  {previewDoc.project_name} {previewDoc.parcel_number ? `· ${previewDoc.parcel_number}` : ''}{' '}
+                  {previewDoc.preliminary_plan_no ? `· ${previewDoc.preliminary_plan_no}` : ''}{' '}
+                  {previewDoc.person_name ? `· ${previewDoc.person_name}` : ''}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = previewDoc;
+                    setPreviewDoc(null);
+                    loadDocIntoComposer(target);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-950 dark:bg-amber-500/20 dark:text-amber-200"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                  {pickLang(lang, 'සංශෝධනය කරන්න', 'திருத்து', 'Edit in Composer')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadWordDocument(previewDoc)}
+                  className="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-bold text-white"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Word (.doc)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handlePrintPdfDocument(previewDoc)}
+                  className="inline-flex items-center gap-1 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-bold text-violet-950"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  Print PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewDoc(null)}
+                  className="rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 dark:border-violet-700 dark:text-violet-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto rounded-xl bg-slate-200/80 p-4 dark:bg-slate-900">
+              {splitLetterBodyIntoPages(
+                previewDoc.body_content,
+                Boolean(previewDoc.recipient_name || previewDoc.recipient_address),
+                Boolean(previewDoc.subject)
+              ).map((pgText, idx, arr) => {
+                const isFirst = idx === 0;
+                const isLast = idx === arr.length - 1;
+                return (
+                  <div
+                    key={idx}
+                    className="mx-auto flex flex-col justify-between bg-white p-7 text-slate-900 shadow"
+                    style={{ maxWidth: '680px', minHeight: '880px' }}
+                  >
+                    <div>
+                      {isFirst && (
+                        <>
+                          <img src="/assets/letterhead_top.png" alt="Letterhead" className="block w-full" />
+                          <div className="mt-1 flex items-center gap-3 border-b-2 border-black pb-1.5 pt-1">
+                            <img src="/assets/letterhead_dsmfg.png" alt="DSMFG" className="w-11 shrink-0" />
+                            <div className="grid flex-1 grid-cols-3 gap-2 text-[10px]">
+                              <div>මගේ අංකය : <strong>{previewDoc.my_no || '—'}</strong></div>
+                              <div>ඔබේ අංකය : <strong>{previewDoc.your_no || '—'}</strong></div>
+                              <div>දිනය : <strong>{previewDoc.letter_date || '—'}</strong></div>
+                            </div>
+                          </div>
+                          {(previewDoc.recipient_name || previewDoc.recipient_address) && (
+                            <div className="mt-4 text-xs">
+                              {previewDoc.recipient_name && <p className="font-bold">{previewDoc.recipient_name},</p>}
+                              {previewDoc.recipient_address && (
+                                <p className="whitespace-pre-line">{previewDoc.recipient_address}</p>
+                              )}
+                            </div>
+                          )}
+                          {previewDoc.subject && (
+                            <p className="mt-3 text-xs font-bold underline">{previewDoc.subject}</p>
+                          )}
+                        </>
+                      )}
+                      {!isFirst && (
+                        <div className="mb-3 flex justify-between border-b border-dashed border-slate-200 pb-1 text-[10px] text-slate-500">
+                          <span>{previewDoc.my_no}</span>
+                          <span>පිටුව {idx + 1} / {arr.length} (හිස් පිටුව)</span>
+                        </div>
+                      )}
+                      <div className="mt-3 whitespace-pre-wrap text-xs leading-relaxed">{pgText}</div>
+                      {isLast && (
+                        <div className="mt-8 w-56 text-xs">
+                          <p className="mb-6">මෙයට විශ්වාසී,</p>
+                          <div className="whitespace-pre-line border-t border-dotted border-slate-500 pt-1.5 font-bold">
+                            {previewDoc.signatory_title || 'ප්‍රාදේශීය ලේකම්, මාතර කඩවත්සතර.'}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                    {isFirst && (
+                      <img src="/assets/letterhead_footer.png" alt="Footer" className="mt-6 block w-full" />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -71,6 +71,7 @@ export interface AuthSessionUser {
   nic_number: string;
   full_name: string;
   role: AuthUserRole;
+  phone_number?: string;
   is_active: boolean;
   ds_approved: boolean;
   approval_ref?: string;
@@ -318,9 +319,11 @@ function LoginFormPanel({
   // First-run bootstrap fields
   const [superUsername, setSuperUsername] = useState('');
   const [superFullName, setSuperFullName] = useState('Matara DS Super Admin');
+  const [superPhone, setSuperPhone] = useState('');
   const [superPassword, setSuperPassword] = useState('');
   const [sysNic, setSysNic] = useState('');
   const [sysName, setSysName] = useState('Matara DS System Admin');
+  const [sysPhone, setSysPhone] = useState('');
   const [sysPassword, setSysPassword] = useState('');
 
   // Landowner public access request fields (Local vs Foreign Registration)
@@ -335,15 +338,6 @@ function LoginFormPanel({
   const [reqNote, setReqNote] = useState('');
   const [reqVideoDate, setReqVideoDate] = useState('');
   const [reqVideoPlatform, setReqVideoPlatform] = useState('Google Meet');
-
-  // OTP Verification states
-  const [otpChallengeId, setOtpChallengeId] = useState('');
-  const [otpCodeInput, setOtpCodeInput] = useState('');
-  const [otpPreviewHint, setOtpPreviewHint] = useState<string | null>(null);
-  const [otpProof, setOtpProof] = useState('');
-  const [otpVerifiedTarget, setOtpVerifiedTarget] = useState('');
-  const [otpVerifiedChannel, setOtpVerifiedChannel] = useState('');
-  const [otpBusy, setOtpBusy] = useState(false);
 
   // Required & Optional Scanned Document uploads
   const [nicFrontDoc, setNicFrontDoc] = useState<UploadedDocPayload>({ name: '', url: '', dataUrl: '' });
@@ -391,8 +385,10 @@ function LoginFormPanel({
           superUsername,
           superPassword,
           superFullName,
+          superPhone,
           systemAdminNic: sysNic,
           systemAdminName: sysName,
+          systemAdminPhone: sysPhone,
           systemAdminPassword: sysPassword,
         }),
       });
@@ -422,7 +418,11 @@ function LoginFormPanel({
       }).catch(() => null);
 
       if (res && res.headers.get('content-type')?.includes('application/json')) {
-        const data = (await res.json()) as { token?: string; user?: AuthSessionUser; error?: string };
+        const data = (await res.json()) as {
+          token?: string;
+          user?: AuthSessionUser;
+          error?: string;
+        };
         if (!res.ok || !data.token || !data.user) {
           throw new Error(data.error || 'Sign in failed');
         }
@@ -446,6 +446,7 @@ function LoginFormPanel({
           full_name?: string;
           id?: string;
           nic_number?: string;
+          phone_number?: string;
           linked_parcel_ids?: string[];
           error?: string;
         };
@@ -456,6 +457,7 @@ function LoginFormPanel({
           id: gasData.id || `GAS-${identifier}`,
           username: identifier,
           nic_number: (gasData.nic_number || identifier).toUpperCase(),
+          phone_number: gasData.phone_number || '',
           full_name: gasData.full_name || identifier,
           role: gasData.role,
           is_active: true,
@@ -518,108 +520,6 @@ function LoginFormPanel({
     }
   };
 
-  const handleSendOtp = async () => {
-    setError(null);
-    setOtpPreviewHint(null);
-    const channel: 'SMS' | 'Email' = regType === 'foreign' && reqEmail.trim() ? 'Email' : (reqPhone.trim() ? 'SMS' : 'Email');
-    const target = channel === 'Email' ? reqEmail.trim() : reqPhone.trim();
-    if (!target) {
-      setError(
-        pickLang(
-          lang,
-          'OTP යැවීමට ජංගම දුරකථන අංකය හෝ Email ලිපිනය ඇතුළත් කරන්න.',
-          'OTP அனுப்ப கைபேசி எண் அல்லது மின்னஞ்சலை உள்ளிடவும்.',
-          'Enter a valid mobile number or email address to send OTP.'
-        )
-      );
-      return;
-    }
-
-    setOtpBusy(true);
-    try {
-      const res = await fetch('/api/access-requests/otp/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target, channel }),
-      }).catch(() => null);
-
-      if (res && res.headers.get('content-type')?.includes('application/json')) {
-        const data = (await res.json()) as {
-          challenge_id?: string;
-          channel?: string;
-          delivered_externally?: boolean;
-          preview_otp?: string;
-          error?: string;
-        };
-        if (!res.ok || !data.challenge_id) throw new Error(data.error || 'OTP dispatch failed');
-        setOtpChallengeId(data.challenge_id);
-        setOtpVerifiedChannel(data.channel || channel);
-        setOtpPreviewHint(data.preview_otp || null);
-      } else if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
-        const gRes = await fetch(gasUrlInput.trim(), {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ action: 'sendOtp', target, channel }),
-        });
-        const gData = (await gRes.json()) as {
-          ok?: boolean;
-          challenge_id?: string;
-          channel?: string;
-          preview_otp?: string;
-          error?: string;
-        };
-        if (!gRes.ok || !gData.ok || !gData.challenge_id) throw new Error(gData.error || 'Apps Script OTP failed');
-        setOtpChallengeId(gData.challenge_id);
-        setOtpVerifiedChannel(gData.channel || channel);
-        setOtpPreviewHint(gData.preview_otp || null);
-      } else {
-        throw new Error('Server connection not configured.');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to send OTP');
-    } finally {
-      setOtpBusy(false);
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    if (!otpChallengeId || !otpCodeInput.trim()) return;
-    setError(null);
-    setOtpBusy(true);
-    try {
-      const res = await fetch('/api/access-requests/otp/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ challenge_id: otpChallengeId, code: otpCodeInput.trim() }),
-      }).catch(() => null);
-
-      if (res && res.headers.get('content-type')?.includes('application/json')) {
-        const data = (await res.json()) as { verified?: boolean; otp_proof?: string; target?: string; channel?: string; error?: string };
-        if (!res.ok || !data.verified || !data.otp_proof) throw new Error(data.error || 'Invalid OTP code');
-        setOtpProof(data.otp_proof);
-        setOtpVerifiedTarget(data.target || reqPhone || reqEmail);
-        setOtpVerifiedChannel(data.channel || 'SMS');
-        setOtpPreviewHint(null);
-      } else if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
-        const gRes = await fetch(gasUrlInput.trim(), {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ action: 'verifyOtp', challenge_id: otpChallengeId, code: otpCodeInput.trim() }),
-        });
-        const gData = (await gRes.json()) as { ok?: boolean; verified?: boolean; otp_proof?: string; target?: string; channel?: string; error?: string };
-        if (!gRes.ok || !gData.ok || !gData.verified) throw new Error(gData.error || 'Invalid OTP code');
-        setOtpProof(gData.otp_proof || 'GAS_OTP_VERIFIED');
-        setOtpVerifiedTarget(gData.target || reqPhone || reqEmail);
-        setOtpVerifiedChannel(gData.channel || 'Email');
-        setOtpPreviewHint(null);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'OTP verification failed');
-    } finally {
-      setOtpBusy(false);
-    }
-  };
-
   const handleLandownerRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -675,10 +575,7 @@ function LoginFormPanel({
         email: reqEmail,
         residential_address: reqAddress,
         request_note: reqNote,
-        otp_proof: otpProof,
-        otp_target: otpVerifiedTarget,
-        otp_channel: otpVerifiedChannel,
-        otp_verified: Boolean(otpProof),
+        otp_verified: false,
         nic_front_name: nicFrontDoc.name,
         nic_front_url: nicFrontDoc.url,
         nic_front_data_url: nicFrontDoc.dataUrl,
@@ -747,11 +644,6 @@ function LoginFormPanel({
       setReqAddress('');
       setReqNote('');
       setReqVideoDate('');
-      setOtpChallengeId('');
-      setOtpCodeInput('');
-      setOtpPreviewHint(null);
-      setOtpProof('');
-      setOtpVerifiedTarget('');
       setNicFrontDoc({ name: '', url: '', dataUrl: '' });
       setNicBackDoc({ name: '', url: '', dataUrl: '' });
       setPassportDoc({ name: '', url: '', dataUrl: '' });
@@ -810,25 +702,39 @@ function LoginFormPanel({
           </div>
         </div>
 
-        <div>
-          <label className="mb-1 block text-xs font-semibold text-violet-950 dark:text-violet-100">
-            {pickLang(lang, 'Super Admin මුරපදය (අවම අකුරු 8)', 'Super Admin கடவுச்சொல் (குறைந்தது 8 எழுத்து)', 'Super Admin Password (min 8 chars)')}
-          </label>
-          <input
-            type="password"
-            required
-            minLength={8}
-            value={superPassword}
-            onChange={(e) => setSuperPassword(e.target.value)}
-            className="w-full rounded-xl border border-violet-200 bg-white/85 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
-          />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-violet-950 dark:text-violet-100">
+              {pickLang(lang, 'Super Admin මුරපදය (අවම අකුරු 8)', 'Super Admin கடவுச்சொல் (குறைந்தது 8 எழுத்து)', 'Super Admin Password (min 8 chars)')}
+            </label>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={superPassword}
+              onChange={(e) => setSuperPassword(e.target.value)}
+              className="w-full rounded-xl border border-violet-200 bg-white/85 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-violet-950 dark:text-violet-100">
+              {pickLang(lang, 'Super Admin ජංගම දුරකථන (විකල්ප)', 'Super Admin கைபேசி', 'Super Admin Mobile (Optional)')}
+            </label>
+            <input
+              type="text"
+              value={superPhone}
+              onChange={(e) => setSuperPhone(e.target.value)}
+              placeholder="07XXXXXXXX"
+              className="w-full rounded-xl border border-violet-200 bg-white/85 px-3 py-2 font-mono text-sm text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
+            />
+          </div>
         </div>
 
         <div className="border-t border-violet-200/70 pt-3 dark:border-violet-700/60">
           <p className="mb-2 text-xs font-semibold text-violet-900 dark:text-amber-300">
             {pickLang(lang, 'ආරම්භක System Admin (විකල්ප)', 'ஆரம்ப முறைமை நிர்வாகி (விருப்பம்)', 'Initial System Admin (Optional)')}
           </p>
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <input
               type="text"
               value={sysNic}
@@ -842,6 +748,13 @@ function LoginFormPanel({
               onChange={(e) => setSysName(e.target.value)}
               placeholder="Full Name"
               className="rounded-xl border border-violet-200 bg-white/85 px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
+            />
+            <input
+              type="text"
+              value={sysPhone}
+              onChange={(e) => setSysPhone(e.target.value)}
+              placeholder="Mobile 07XXXXXXXX (Optional)"
+              className="rounded-xl border border-violet-200 bg-white/85 px-3 py-2 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
             />
             <input
               type="password"
@@ -952,7 +865,7 @@ function LoginFormPanel({
             <Lock className="h-4 w-4" />
             {loading
               ? pickLang(lang, 'පරීක්ෂා කරමින්...', 'சரிபார்க்கிறது...', 'Authenticating...')
-              : pickLang(lang, 'ආරක්ෂිතව පිවිසෙන්න', 'பாதுகாப்பாக உள்நுழைக', 'Sign In to Workspace')}
+              : pickLang(lang, 'පද්ධතියට පිවිසෙන්න', 'பயனர் உள்நுழைவு', 'Sign In to System')}
           </button>
 
           {onEnterPreview && (
@@ -1095,13 +1008,12 @@ function LoginFormPanel({
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <input
               type="text"
-              required
               value={reqPhone}
               onChange={(e) => setReqPhone(e.target.value)}
               placeholder={
                 regType === 'local'
-                  ? pickLang(lang, 'ජංගම දුරකථන අංකය * (SMS OTP)', 'கைபேசி எண் *', 'Mobile Number * (SMS OTP)')
-                  : pickLang(lang, 'විදේශ / සම්බන්ධීකරණ දුරකථන *', 'தொலைபேசி எண் *', 'Overseas Contact Number *')
+                  ? pickLang(lang, 'දුරකථන අංකය (විකල්ප)', 'தொலைபேசி எண்', 'Contact Number (Optional)')
+                  : pickLang(lang, 'විදේශ / සම්බන්ධීකරණ දුරකථන', 'தொலைபேசி எண்', 'Overseas Contact Number')
               }
               className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
             />
@@ -1112,7 +1024,7 @@ function LoginFormPanel({
               onChange={(e) => setReqEmail(e.target.value)}
               placeholder={
                 regType === 'foreign'
-                  ? pickLang(lang, 'විද්‍යුත් තැපෑල * (Email OTP & දැනුම්දීම්)', 'மின்னஞ்சல் *', 'Email Address * (OTP & Notice)')
+                  ? pickLang(lang, 'විද්‍යුත් තැපෑල * (දැනුම්දීම්)', 'மின்னஞ்சல் *', 'Email Address * (Notices)')
                   : pickLang(lang, 'විද්‍යුත් තැපෑල (විකල්ප)', 'மின்னஞ்சல் (விருப்பம்)', 'Email Address (Optional)')
               }
               className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
@@ -1131,71 +1043,6 @@ function LoginFormPanel({
             }
             className="w-full rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
           />
-
-          {/* OTP Verification Box */}
-          <div className="space-y-2 rounded-xl border border-violet-200/80 bg-white/75 p-2.5 dark:border-violet-700/70 dark:bg-violet-950/50">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-violet-950 dark:text-amber-200">
-                {regType === 'foreign'
-                  ? pickLang(lang, 'Email / SMS OTP සන්නිවේදන තහවුරුව', 'Email / SMS OTP சரிபார்ப்பு', 'Email / SMS OTP Contact Verification')
-                  : pickLang(lang, 'SMS OTP ජංගම දුරකථන තහවුරුව', 'SMS OTP கைபேசி சரிபார்ப்பு', 'SMS OTP Mobile Verification')}
-              </span>
-              {otpProof ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  {pickLang(lang, 'OTP තහවුරු විය', 'OTP உறுதி', 'OTP Verified')}
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  disabled={otpBusy}
-                  onClick={() => void handleSendOtp()}
-                  className="rounded-lg bg-violet-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
-                >
-                  {otpBusy
-                    ? pickLang(lang, 'යවමින්...', 'அனுப்புகிறது...', 'Sending...')
-                    : pickLang(lang, 'OTP කේතය යවන්න', 'OTP அனுப்பு', 'Send OTP')}
-                </button>
-              )}
-            </div>
-            {otpChallengeId && !otpProof && (
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  value={otpCodeInput}
-                  onChange={(e) => setOtpCodeInput(e.target.value)}
-                  placeholder={pickLang(lang, 'ඉලක්කම් 6 OTP කේතය', '6 இலக்க OTP', 'Enter 6-digit OTP')}
-                  className="flex-1 rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                />
-                <button
-                  type="button"
-                  disabled={otpBusy || !otpCodeInput.trim()}
-                  onClick={() => void handleVerifyOtp()}
-                  className="rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-                >
-                  {pickLang(lang, 'තහවුරු කරන්න', 'சரிபார்', 'Verify OTP')}
-                </button>
-              </div>
-            )}
-            {otpPreviewHint && (
-              <p className="font-mono text-[10px] text-violet-800 dark:text-amber-300">
-                {pickLang(
-                  lang,
-                  `පෙරදසුන් / SMS ද්වාරය රහිත පරීක්ෂණ කේතය: ${otpPreviewHint}`,
-                  `முன்னோட்ட OTP குறியீடு: ${otpPreviewHint}`,
-                  `Preview Test OTP (no external SMS gateway set): ${otpPreviewHint}`
-                )}
-              </p>
-            )}
-            <p className="text-[10px] text-violet-700/90 dark:text-violet-300">
-              {pickLang(
-                lang,
-                'OTP කේතය සන්නිවේදන අංකය පරීක්ෂා කිරීමට පමණි; එය පුද්ගල අනන්‍යතාව හෝ ඉඩම් හිමිකම තහවුරු කිරීමක් නොවේ.',
-                'OTP என்பது தொடர்பு சரிபார்ப்பு மட்டுமே; இது அடையாளம் அல்லது காணி உரிமையை உறுதிப்படுத்தாது.',
-                'Note: Receiving an OTP verifies contact reachability only — never identity or land title.'
-              )}
-            </p>
-          </div>
 
           {/* Required Identity & Land Documents Grid */}
           <div className="space-y-2 rounded-xl border border-violet-200/80 bg-white/75 p-2.5 dark:border-violet-700/70 dark:bg-violet-950/50">
@@ -1716,10 +1563,16 @@ export function UserManagementView({
   const [fullName, setFullName] = useState('');
   const [nicNumber, setNicNumber] = useState('');
   const [username, setUsername] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
   const [password, setPassword] = useState('');
   const [dsApproved, setDsApproved] = useState(true);
   const [approvalRef, setApprovalRef] = useState('');
   const [selectedParcelIds, setSelectedParcelIds] = useState<string[]>([]);
+  const [editingPhoneUserId, setEditingPhoneUserId] = useState<string | null>(null);
+  const [editingPhoneVal, setEditingPhoneVal] = useState('');
+  const [editingPasswordUserId, setEditingPasswordUserId] = useState<string | null>(null);
+  const [editingPasswordVal, setEditingPasswordVal] = useState('');
+  const [passwordSaving, setPasswordSaving] = useState(false);
 
   // Legal Identity Verification states for Landowner Requests
   const [verifyingReqId, setVerifyingReqId] = useState<string | null>(null);
@@ -1746,6 +1599,7 @@ export function UserManagementView({
   const [wfDsNote, setWfDsNote] = useState('');
   const [wfRejectNote, setWfRejectNote] = useState('');
   const [actPassword, setActPassword] = useState('');
+  const [actPhoneNumber, setActPhoneNumber] = useState('');
   const [actApprovalRef, setActApprovalRef] = useState('');
   const [actParcelIds, setActParcelIds] = useState<string[]>([]);
   const [wfBusy, setWfBusy] = useState(false);
@@ -1874,6 +1728,7 @@ export function UserManagementView({
         role,
         full_name: fullName,
         nic_number: nicNumber,
+        phone_number: phoneNumber.trim(),
         username: role === 'super_admin' ? username : nicNumber || username,
         password,
         ds_approved: role === 'landowner' ? dsApproved : true,
@@ -1930,6 +1785,7 @@ export function UserManagementView({
       setFullName('');
       setNicNumber('');
       setUsername('');
+      setPhoneNumber('');
       setPassword('');
       setApprovalRef('');
       setSelectedParcelIds([]);
@@ -1958,6 +1814,104 @@ export function UserManagementView({
       });
     }
     await fetchAll();
+  };
+
+  const handleSaveUserPhone = async (u: AuthSessionUser) => {
+    if (!token) return;
+    const cleanPhone = editingPhoneVal.trim();
+    setError(null);
+    const res = await fetch(`/api/users/${u.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ phone_number: cleanPhone }),
+    }).catch(() => null);
+
+    if (res && res.headers.get('content-type')?.includes('application/json')) {
+      if (!res.ok) {
+        const d = (await res.json()) as { error?: string };
+        setError(d.error || 'Failed to update mobile number');
+        return;
+      }
+    } else if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
+      await fetch(gasUrlInput.trim(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'updateUserPhone', userId: u.id, phone_number: cleanPhone }),
+      });
+    }
+    setEditingPhoneUserId(null);
+    setEditingPhoneVal('');
+    await fetchAll();
+  };
+
+  const handleSaveUserPassword = async (u: AuthSessionUser) => {
+    if (!token) return;
+    if (editingPasswordVal.length < 6) {
+      setError(
+        pickLang(
+          lang,
+          'නව මුරපදය අවම වශයෙන් අකුරු 6ක් විය යුතුය.',
+          'புதிய கடவுச்சொல் குறைந்தது 6 எழுத்துகள் இருக்க வேண்டும்.',
+          'New password must be at least 6 characters.'
+        )
+      );
+      return;
+    }
+    setError(null);
+    setStatusMsg(null);
+    setPasswordSaving(true);
+    try {
+      const res = await fetch(`/api/users/${u.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ new_password: editingPasswordVal }),
+      }).catch(() => null);
+
+      if (res && res.headers.get('content-type')?.includes('application/json')) {
+        if (!res.ok) {
+          const d = (await res.json()) as { error?: string };
+          throw new Error(d.error || 'Failed to update password');
+        }
+      } else if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
+        const gRes = await fetch(gasUrlInput.trim(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'updateUserPassword',
+            userId: u.id,
+            new_password: editingPasswordVal,
+            requesterRole: currentUser?.role,
+          }),
+        });
+        const gData = (await gRes.json()) as { ok?: boolean; error?: string };
+        if (!gRes.ok || gData.ok === false) {
+          throw new Error(gData.error || 'Apps Script password update failed');
+        }
+      } else {
+        throw new Error('Server unreachable and no Apps Script URL configured.');
+      }
+
+      setStatusMsg(
+        pickLang(
+          lang,
+          `${u.full_name} ගේ මුරපදය සාර්ථකව වෙනස් කරන ලදී.`,
+          `${u.full_name} கடவுச்சொல் வெற்றிகரமாக மாற்றப்பட்டது.`,
+          `Password updated successfully for ${u.full_name}.`
+        )
+      );
+      setEditingPasswordUserId(null);
+      setEditingPasswordVal('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update password');
+    } finally {
+      setPasswordSaving(false);
+    }
   };
 
   const openVerifyForm = (reqItem: AccessRequestItem) => {
@@ -2119,6 +2073,7 @@ export function UserManagementView({
     setWfDsNote(r.ds_final_note || '');
     setWfRejectNote('');
     setActPassword('');
+    setActPhoneNumber(r.contact_number || '');
     setActApprovalRef(
       r.verification_ref ? `DS-ADMIN-${r.id} (${r.verification_ref})` : `DS-ADMIN-${r.id}`
     );
@@ -2150,6 +2105,7 @@ export function UserManagementView({
         payload.ds_final_note = wfDsNote;
       } else if (stepAction === 'activate') {
         payload.password = actPassword;
+        payload.phone_number = actPhoneNumber.trim() || reqItem.contact_number || '';
         payload.approval_ref = actApprovalRef;
         payload.linked_parcel_ids = actParcelIds;
       } else if (stepAction === 'reject') {
@@ -2324,6 +2280,24 @@ export function UserManagementView({
 
             <div>
               <label className="mb-1 block text-xs font-semibold text-violet-900 dark:text-violet-200">
+                {pickLang(
+                  lang,
+                  'ජංගම දුරකථන අංකය (විකල්ප)',
+                  'கைபேசி எண் (விருப்பம்)',
+                  'Mobile Number (Optional)'
+                )}
+              </label>
+              <input
+                type="text"
+                value={phoneNumber}
+                onChange={(e) => setPhoneNumber(e.target.value)}
+                placeholder="077XXXXXXX / +9477XXXXXXX"
+                className="w-full rounded-xl border border-violet-200 bg-white/90 px-3 py-2 font-mono text-sm text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-violet-900 dark:text-violet-200">
                 {pickLang(lang, 'මුරපදය (අවම අකුරු 6)', 'கடவுச்சொல் (குறைந்தது 6)', 'Password (min 6 characters)')}
               </label>
               <input
@@ -2424,21 +2398,22 @@ export function UserManagementView({
                   <tr className="border-b border-violet-200/70 text-violet-700 dark:border-violet-800 dark:text-violet-300">
                     <th className="py-2 pr-3 font-semibold">{pickLang(lang, 'නම', 'பெயர்', 'Name')}</th>
                     <th className="py-2 pr-3 font-semibold">{pickLang(lang, 'NIC / Username', 'NIC / பயனர்', 'NIC / Username')}</th>
+                    <th className="py-2 pr-3 font-semibold">{pickLang(lang, 'දුරකථන අංකය', 'தொலைபேசி', 'Contact Phone')}</th>
                     <th className="py-2 pr-3 font-semibold">{pickLang(lang, 'භූමිකාව', 'பங்கு', 'Role')}</th>
                     <th className="py-2 pr-3 font-semibold">{pickLang(lang, 'තත්ත්වය', 'நிலை', 'Status')}</th>
-                    {isRoleManager && <th className="py-2 text-right font-semibold">{pickLang(lang, 'ක්‍රියාව', 'செயல்', 'Action')}</th>}
+                    {isRoleManager && <th className="py-2 text-right font-semibold">{pickLang(lang, 'ක්‍රියාව / මුරපදය', 'செயல் / கடவுச்சொல்', 'Action / Password')}</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
                   {loading ? (
                     <tr>
-                      <td colSpan={isRoleManager ? 5 : 4} className="py-6 text-center text-violet-500">
+                      <td colSpan={isRoleManager ? 6 : 5} className="py-6 text-center text-violet-500">
                         {pickLang(lang, 'පූරණය වෙමින්...', 'ஏற்றுகிறது...', 'Loading directory...')}
                       </td>
                     </tr>
                   ) : users.length === 0 ? (
                     <tr>
-                      <td colSpan={isRoleManager ? 5 : 4} className="py-6 text-center text-violet-500">
+                      <td colSpan={isRoleManager ? 6 : 5} className="py-6 text-center text-violet-500">
                         {pickLang(lang, 'තවම ගිණුම් සාදා නැත.', 'இன்னும் கணக்குகள் இல்லை.', 'No accounts created yet.')}
                       </td>
                     </tr>
@@ -2447,6 +2422,58 @@ export function UserManagementView({
                       <tr key={u.id} className="hover:bg-violet-50/60 dark:hover:bg-violet-900/30">
                         <td className="py-2.5 pr-3 font-semibold text-violet-950 dark:text-white">{u.full_name}</td>
                         <td className="py-2.5 pr-3 font-mono text-violet-700 dark:text-violet-200">{u.nic_number || u.username}</td>
+                        <td className="py-2.5 pr-3">
+                          {editingPhoneUserId === u.id ? (
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="text"
+                                value={editingPhoneVal}
+                                onChange={(e) => setEditingPhoneVal(e.target.value)}
+                                placeholder="077XXXXXXX"
+                                className="w-28 rounded-lg border border-violet-300 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveUserPhone(u)}
+                                className="rounded bg-emerald-700 px-2 py-1 text-[10px] font-semibold text-white"
+                              >
+                                {pickLang(lang, 'සුරකින්න', 'சேமி', 'Save')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingPhoneUserId(null);
+                                  setEditingPhoneVal('');
+                                }}
+                                className="rounded border border-violet-300 px-1.5 py-1 text-[10px] text-violet-700 dark:text-violet-200"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              {u.phone_number ? (
+                                <span className="font-mono text-violet-800 dark:text-emerald-300">{u.phone_number}</span>
+                              ) : (
+                                <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                                  {pickLang(lang, 'නොමැත', 'இல்லை', 'Not set')}
+                                </span>
+                              )}
+                              {isRoleManager && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingPhoneUserId(u.id);
+                                    setEditingPhoneVal(u.phone_number || '');
+                                  }}
+                                  className="text-[10px] font-semibold text-violet-700 hover:underline dark:text-amber-300"
+                                >
+                                  {u.phone_number ? pickLang(lang, 'වෙනස්', 'மாற்று', 'Edit') : pickLang(lang, '+ එක් කරන්න', '+ சேர்', '+ Add')}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
                         <td className="py-2.5 pr-3 text-violet-800 dark:text-amber-200">{roleDisplayLabel(lang, u.role)}</td>
                         <td className="py-2.5 pr-3">
                           <span className={u.is_active ? 'font-semibold text-emerald-700 dark:text-emerald-400' : 'font-semibold text-rose-600 dark:text-rose-400'}>
@@ -2457,15 +2484,61 @@ export function UserManagementView({
                         </td>
                         {isRoleManager && (
                           <td className="py-2.5 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleActive(u)}
-                              className="text-xs font-semibold text-violet-700 hover:underline dark:text-amber-300"
-                            >
-                              {u.is_active
-                                ? pickLang(lang, 'අක්‍රිය කරන්න', 'முடக்கு', 'Disable')
-                                : pickLang(lang, 'සක්‍රිය කරන්න', 'செயற்படுத்து', 'Enable')}
-                            </button>
+                            {editingPasswordUserId === u.id ? (
+                              <div className="flex flex-wrap items-center justify-end gap-1">
+                                <input
+                                  type="password"
+                                  minLength={6}
+                                  value={editingPasswordVal}
+                                  onChange={(e) => setEditingPasswordVal(e.target.value)}
+                                  placeholder={pickLang(lang, 'නව මුරපදය (6+)', 'புதிய கடவுச்சொல் (6+)', 'New pass (6+)')}
+                                  className="w-28 rounded-lg border border-violet-300 bg-white px-2 py-1 text-[11px] text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={passwordSaving}
+                                  onClick={() => void handleSaveUserPassword(u)}
+                                  className="rounded bg-emerald-700 px-2 py-1 text-[10px] font-semibold text-white disabled:opacity-50"
+                                >
+                                  {pickLang(lang, 'සුරකින්න', 'சேமி', 'Save')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingPasswordUserId(null);
+                                    setEditingPasswordVal('');
+                                  }}
+                                  className="rounded border border-violet-300 px-1.5 py-1 text-[10px] text-violet-700 dark:text-violet-200"
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center justify-end gap-2">
+                                {(u.role !== 'super_admin' || currentUser.role === 'super_admin') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingPasswordUserId(u.id);
+                                      setEditingPasswordVal('');
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-md border border-violet-300 bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 dark:border-amber-400/30 dark:bg-violet-900/50 dark:text-amber-200"
+                                  >
+                                    <KeyRound className="h-3 w-3" />
+                                    {pickLang(lang, 'මුරපදය වෙනස්', 'கடவுச்சொல்', 'Change Password')}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleActive(u)}
+                                  className="text-xs font-semibold text-violet-700 hover:underline dark:text-amber-300"
+                                >
+                                  {u.is_active
+                                    ? pickLang(lang, 'අක්‍රිය කරන්න', 'முடக்கு', 'Disable')
+                                    : pickLang(lang, 'සක්‍රිය කරන්න', 'செயற்படுத்து', 'Enable')}
+                                </button>
+                              </div>
+                            )}
                           </td>
                         )}
                       </tr>
@@ -2942,13 +3015,20 @@ export function UserManagementView({
                                       'Activate Landowner Account & Dispatch Notice'
                                     )}
                                   </p>
-                                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                                     <input
                                       type="text"
                                       value={actApprovalRef}
                                       onChange={(e) => setActApprovalRef(e.target.value)}
                                       placeholder={pickLang(lang, 'අනුමැති යොමු අංකය', 'அனுமதி குறிப்பு', 'DS Approval Ref')}
                                       className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-emerald-700 dark:bg-violet-950 dark:text-white"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={actPhoneNumber}
+                                      onChange={(e) => setActPhoneNumber(e.target.value)}
+                                      placeholder={pickLang(lang, 'දුරකථන අංකය (විකල්ප)', 'தொலைபேசி எண்', 'Contact Phone (Optional)')}
+                                      className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-emerald-700 dark:bg-violet-950 dark:text-white"
                                     />
                                     <input
                                       type="password"

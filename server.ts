@@ -28,6 +28,7 @@ interface StoredUser {
   nic_number: string;
   full_name: string;
   role: UserRole;
+  phone_number?: string;
   password_hash: string;
   is_active: boolean;
   ds_approved: boolean;
@@ -148,6 +149,19 @@ interface StoredOtpChallenge {
   created_at: string;
 }
 
+interface StoredLoginOtpChallenge {
+  id: string;
+  user_id: string;
+  username: string;
+  role: UserRole;
+  phone_number: string;
+  code_hash: string;
+  attempts: number;
+  expires_at: number;
+  last_sent_at: number;
+  created_at: string;
+}
+
 type SubmissionCategory = 'idea' | 'suggestion' | 'objection' | 'complaint' | 'request';
 type SubmissionStatus = 'submitted' | 'officer_reviewed' | 'forwarded_to_ds' | 'ds_action_taken' | 'closed';
 
@@ -193,11 +207,40 @@ interface StoredSubmission {
   updated_at: string;
 }
 
+interface StoredIssuedDocument {
+  id: string;
+  doc_kind: 'letter' | 'notice';
+  notice_section_code?: string;
+  notice_section_label?: string;
+  project_id: string;
+  project_code: string;
+  project_name: string;
+  parcel_id: string;
+  parcel_number: string;
+  preliminary_plan_no: string;
+  person_id?: string;
+  person_name?: string;
+  person_nic?: string;
+  my_no: string;
+  your_no?: string;
+  letter_date: string;
+  recipient_name: string;
+  recipient_address: string;
+  subject: string;
+  body_content: string;
+  signatory_title?: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
 interface AuthStore {
   users: StoredUser[];
   access_requests: LandownerAccessRequest[];
   submissions: StoredSubmission[];
+  issued_documents: StoredIssuedDocument[];
   otp_challenges: StoredOtpChallenge[];
+  login_otp_challenges: StoredLoginOtpChallenge[];
 }
 
 interface SessionPayload {
@@ -225,7 +268,14 @@ function ensureStoreDir(): void {
 function readStore(): AuthStore {
   ensureStoreDir();
   if (!fs.existsSync(STORE_PATH)) {
-    return { users: [], access_requests: [], submissions: [], otp_challenges: [] };
+    return {
+      users: [],
+      access_requests: [],
+      submissions: [],
+      issued_documents: [],
+      otp_challenges: [],
+      login_otp_challenges: [],
+    };
   }
   try {
     const raw = fs.readFileSync(STORE_PATH, 'utf8');
@@ -234,10 +284,19 @@ function readStore(): AuthStore {
       users: Array.isArray(parsed.users) ? parsed.users : [],
       access_requests: Array.isArray(parsed.access_requests) ? parsed.access_requests : [],
       submissions: Array.isArray(parsed.submissions) ? parsed.submissions : [],
+      issued_documents: Array.isArray(parsed.issued_documents) ? parsed.issued_documents : [],
       otp_challenges: Array.isArray(parsed.otp_challenges) ? parsed.otp_challenges : [],
+      login_otp_challenges: Array.isArray(parsed.login_otp_challenges) ? parsed.login_otp_challenges : [],
     };
   } catch {
-    return { users: [], access_requests: [], submissions: [], otp_challenges: [] };
+    return {
+      users: [],
+      access_requests: [],
+      submissions: [],
+      issued_documents: [],
+      otp_challenges: [],
+      login_otp_challenges: [],
+    };
   }
 }
 
@@ -300,6 +359,7 @@ function sanitizeUser(u: StoredUser) {
     nic_number: u.nic_number,
     full_name: u.full_name,
     role: u.role,
+    phone_number: u.phone_number || '',
     is_active: u.is_active,
     ds_approved: u.ds_approved,
     approval_ref: u.approval_ref || '',
@@ -402,6 +462,29 @@ function hashOtpCode(code: string, challengeId: string): string {
   return crypto.createHmac('sha256', SESSION_SECRET).update(`${challengeId}:${code}`).digest('hex');
 }
 
+function maskPhoneNumber(raw: string): string {
+  const clean = raw.trim();
+  if (clean.length <= 4) return '****';
+  return `${clean.slice(0, 3)}${'•'.repeat(Math.max(3, clean.length - 6))}${clean.slice(-3)}`;
+}
+
+async function dispatchSmsOtp(phone: string, message: string): Promise<boolean> {
+  const smsWebhook = (process.env.SMS_WEBHOOK_URL || '').trim();
+  if (!smsWebhook || !phone) return false;
+  try {
+    const parsedUrl = new URL(smsWebhook);
+    if (parsedUrl.protocol !== 'https:') return false;
+    const response = await fetch(parsedUrl.toString(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to: phone, message }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 function parseSessionFromAuthHeader(req: Request): SessionPayload | null {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
@@ -433,8 +516,16 @@ async function createServer() {
       return;
     }
 
-    const { superUsername, superPassword, superFullName, systemAdminNic, systemAdminPassword, systemAdminName } =
-      req.body as Record<string, string>;
+    const {
+      superUsername,
+      superPassword,
+      superFullName,
+      superPhone,
+      systemAdminNic,
+      systemAdminPassword,
+      systemAdminName,
+      systemAdminPhone,
+    } = req.body as Record<string, string>;
 
     if (!superUsername?.trim() || !superPassword || superPassword.length < 8) {
       res.status(400).json({ error: 'Super Admin username and password (min 8 chars) are required.' });
@@ -448,6 +539,7 @@ async function createServer() {
       nic_number: '',
       full_name: (superFullName || 'Super Administrator').trim(),
       role: 'super_admin',
+      phone_number: (superPhone || '').trim(),
       password_hash: hashPassword(superPassword),
       is_active: true,
       ds_approved: true,
@@ -464,6 +556,7 @@ async function createServer() {
         nic_number: systemAdminNic.trim().toUpperCase(),
         full_name: (systemAdminName || 'Matara DS System Admin').trim(),
         role: 'system_admin',
+        phone_number: (systemAdminPhone || '').trim(),
         password_hash: hashPassword(systemAdminPassword),
         is_active: true,
         ds_approved: true,
@@ -491,7 +584,7 @@ async function createServer() {
     });
   });
 
-  // Unified login route (supports username for Super Admin / System Admin and NIC for Subject Officer / Landowner)
+  // Unified login: verify Username/NIC + password and issue direct session token (no SMS OTP)
   app.post('/api/auth/login', (req, res) => {
     const { identifier, password } = req.body as { identifier?: string; password?: string };
     if (!identifier?.trim() || !password) {
@@ -500,6 +593,7 @@ async function createServer() {
     }
 
     const norm = normalizeIdentifier(identifier);
+    const store = readStore();
 
     // Check env-configured Super Admin first if defined
     if (hasEnvSuperAdmin()) {
@@ -525,6 +619,7 @@ async function createServer() {
               nic_number: '',
               full_name: session.full_name,
               role: session.role,
+              phone_number: (process.env.SUPER_ADMIN_PHONE || '').trim(),
               is_active: true,
               ds_approved: true,
               linked_parcel_ids: [],
@@ -535,7 +630,6 @@ async function createServer() {
       }
     }
 
-    const store = readStore();
     const matched = store.users.find(
       (u) => normalizeIdentifier(u.username) === norm || (u.nic_number && normalizeIdentifier(u.nic_number) === norm)
     );
@@ -609,6 +703,7 @@ async function createServer() {
       nic_number,
       full_name,
       role,
+      phone_number,
       password,
       ds_approved,
       approval_ref,
@@ -618,6 +713,7 @@ async function createServer() {
       nic_number?: string;
       full_name?: string;
       role?: UserRole;
+      phone_number?: string;
       password?: string;
       ds_approved?: boolean;
       approval_ref?: string;
@@ -655,6 +751,7 @@ async function createServer() {
 
     const cleanNic = (nic_number || '').trim().toUpperCase();
     const cleanUsername = (username || cleanNic).trim();
+    const cleanPhone = (phone_number || '').trim();
     if (!cleanUsername || !full_name?.trim() || !password || password.length < 6) {
       res.status(400).json({ error: 'Full name, Username/NIC, and password (min 6 chars) are required.' });
       return;
@@ -697,6 +794,7 @@ async function createServer() {
       nic_number: cleanNic,
       full_name: full_name.trim(),
       role,
+      phone_number: cleanPhone,
       password_hash: hashPassword(password),
       is_active: true,
       ds_approved: role === 'landowner' ? Boolean(ds_approved) : true,
@@ -713,7 +811,7 @@ async function createServer() {
     res.status(201).json({ user: sanitizeUser(newUser) });
   });
 
-  // Toggle active status or reset password (system_admin cannot modify super_admin)
+  // Toggle active status, update mobile phone, or reset password (system_admin cannot modify super_admin)
   app.patch('/api/users/:id', requireAuth, requireRole(['super_admin', 'system_admin']), (req: AuthedRequest, res) => {
     const caller = req.sessionUser!;
     const targetId = req.params.id;
@@ -730,17 +828,23 @@ async function createServer() {
       return;
     }
 
-    const { is_active, new_password, linked_parcel_ids, ds_approved } = req.body as {
+    const { is_active, new_password, linked_parcel_ids, ds_approved, phone_number } = req.body as {
       is_active?: boolean;
       new_password?: string;
       linked_parcel_ids?: string[];
       ds_approved?: boolean;
+      phone_number?: string;
     };
 
     if (typeof is_active === 'boolean') target.is_active = is_active;
     if (typeof ds_approved === 'boolean') target.ds_approved = ds_approved;
+    if (typeof phone_number === 'string') target.phone_number = phone_number.trim();
     if (Array.isArray(linked_parcel_ids)) target.linked_parcel_ids = linked_parcel_ids;
-    if (new_password && new_password.length >= 6) {
+    if (typeof new_password === 'string' && new_password.length > 0) {
+      if (new_password.length < 6) {
+        res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+        return;
+      }
       target.password_hash = hashPassword(new_password);
     }
     target.updated_at = new Date().toISOString();
@@ -748,100 +852,6 @@ async function createServer() {
     writeStore(store);
 
     res.json({ user: sanitizeUser(target) });
-  });
-
-  // OTP Generation & Verification for Landowner Registration
-  app.post('/api/access-requests/otp/send', async (req, res) => {
-    const body = req.body as { target?: string; channel?: 'SMS' | 'Email' };
-    const target = String(body.target || '').trim();
-    const channel: 'SMS' | 'Email' = body.channel === 'Email' ? 'Email' : 'SMS';
-    if (!target || target.length < 5) {
-      res.status(400).json({ error: 'Valid mobile number or email address is required for OTP verification.' });
-      return;
-    }
-
-    const code = String(crypto.randomInt(100000, 999999));
-    const challengeId = `OTP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-    const store = readStore();
-    const now = Date.now();
-    store.otp_challenges = store.otp_challenges.filter((c) => c.expires_at > now).slice(-50);
-    store.otp_challenges.push({
-      id: challengeId,
-      target,
-      channel,
-      code_hash: hashOtpCode(code, challengeId),
-      expires_at: now + 10 * 60 * 1000,
-      verified: false,
-      created_at: new Date().toISOString(),
-    });
-    writeStore(store);
-
-    let deliveredExternally = false;
-    const smsWebhook = (process.env.SMS_WEBHOOK_URL || '').trim();
-    if (channel === 'SMS' && smsWebhook) {
-      try {
-        const parsedUrl = new URL(smsWebhook);
-        if (parsedUrl.protocol === 'https:') {
-          await fetch(parsedUrl.toString(), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              to: target,
-              message: `Matara DS Land Acquisition OTP: ${code}. Note: OTP only verifies contact reachability, not land ownership.`,
-            }),
-          });
-          deliveredExternally = true;
-        }
-      } catch {
-        deliveredExternally = false;
-      }
-    }
-
-    res.status(201).json({
-      challenge_id: challengeId,
-      channel,
-      delivered_externally: deliveredExternally,
-      // When no external SMS gateway is configured in preview/local mode, expose preview_otp so applicants can test OTP entry
-      preview_otp: deliveredExternally ? undefined : code,
-    });
-  });
-
-  app.post('/api/access-requests/otp/verify', (req, res) => {
-    const { challenge_id, code } = req.body as { challenge_id?: string; code?: string };
-    const cleanCode = String(code || '').trim();
-    if (!challenge_id?.trim() || !cleanCode) {
-      res.status(400).json({ error: 'Challenge ID and 6-digit OTP code are required.' });
-      return;
-    }
-
-    const store = readStore();
-    const idx = store.otp_challenges.findIndex((c) => c.id === challenge_id.trim());
-    if (idx === -1) {
-      res.status(404).json({ error: 'OTP challenge not found or expired.' });
-      return;
-    }
-    const challenge = store.otp_challenges[idx];
-    if (Date.now() > challenge.expires_at) {
-      res.status(400).json({ error: 'OTP code expired. Please request a new code.' });
-      return;
-    }
-    const expectedHash = hashOtpCode(cleanCode, challenge.id);
-    const a = Buffer.from(expectedHash, 'hex');
-    const b = Buffer.from(challenge.code_hash, 'hex');
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-      res.status(400).json({ error: 'Invalid OTP code.' });
-      return;
-    }
-    challenge.verified = true;
-    store.otp_challenges[idx] = challenge;
-    writeStore(store);
-
-    res.json({
-      verified: true,
-      target: challenge.target,
-      channel: challenge.channel,
-      otp_proof: signOtpProof(challenge.id, challenge.target),
-    });
   });
 
   // Landowner Access Requests (Local & Foreign Registration -> 4-Stage Official Workflow)
@@ -870,10 +880,6 @@ async function createServer() {
       return;
     }
 
-    const otpProofToken = String(body.otp_proof || '').trim();
-    const otpTarget = String(body.otp_target || contact_number || email).trim();
-    const otpVerified = otpProofToken && otpTarget ? verifyOtpProof(otpProofToken, otpTarget) : false;
-
     const now = new Date().toISOString();
     const reqId = `REQ-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
     const initialAudit: AccessRequestAuditEntry[] = [
@@ -884,7 +890,7 @@ async function createServer() {
         actor_name: full_name,
         actor_role: 'Applicant',
         timestamp: now,
-        note: `Parcel: ${parcel_number}${otpVerified ? ' · Contact OTP verified (administrative check only)' : ''}`,
+        note: `Parcel: ${parcel_number}`,
       },
     ];
 
@@ -899,9 +905,9 @@ async function createServer() {
       email,
       residential_address,
       request_note,
-      otp_verified: otpVerified,
-      otp_channel: otpVerified ? String(body.otp_channel || (regType === 'foreign' ? 'Email / SMS' : 'SMS')) : '',
-      otp_verified_at: otpVerified ? now : '',
+      otp_verified: false,
+      otp_channel: '',
+      otp_verified_at: '',
       nic_front_name: String(body.nic_front_name || '').trim(),
       nic_front_url: isSafeHttpUrl(String(body.nic_front_url || '')),
       nic_front_data_url: isSafeDataUrl(String(body.nic_front_data_url || '')),
@@ -1203,6 +1209,7 @@ async function createServer() {
 
         const loginKey = existing.nic_number || existing.passport_number || existing.email || existing.id;
         const cleanNic = (existing.nic_number || existing.passport_number || '').trim().toUpperCase();
+        const activatedPhone = String(body.phone_number || existing.contact_number || '').trim();
         const linkedParcelIds = Array.isArray(body.linked_parcel_ids)
           ? (body.linked_parcel_ids as string[])
           : [];
@@ -1219,6 +1226,7 @@ async function createServer() {
           duplicate.is_active = true;
           duplicate.ds_approved = true;
           duplicate.password_hash = hashPassword(password);
+          if (activatedPhone) duplicate.phone_number = activatedPhone;
           duplicate.approval_ref = approvalRef;
           if (linkedParcelIds.length > 0) duplicate.linked_parcel_ids = linkedParcelIds;
           duplicate.updated_at = now;
@@ -1230,6 +1238,7 @@ async function createServer() {
             nic_number: cleanNic,
             full_name: existing.full_name,
             role: 'landowner',
+            phone_number: activatedPhone,
             password_hash: hashPassword(password),
             is_active: true,
             ds_approved: true,
@@ -1503,6 +1512,134 @@ async function createServer() {
       res.json({ submission: updated });
     }
   );
+
+  // Official Issued Letters & Statutory Notices (viewable and manageable by all officers)
+  const OFFICER_ROLES: UserRole[] = [
+    'super_admin',
+    'system_admin',
+    'divisional_secretary',
+    'assistant_divisional_secretary',
+    'land_officer',
+    'section_head',
+    'administrative_officer_2',
+    'subject_officer',
+  ];
+
+  app.get('/api/issued-documents', requireAuth, requireRole(OFFICER_ROLES), (_req: AuthedRequest, res) => {
+    const store = readStore();
+    res.json({ documents: store.issued_documents });
+  });
+
+  app.post('/api/issued-documents', requireAuth, requireRole(OFFICER_ROLES), (req: AuthedRequest, res) => {
+    const body = req.body as Partial<StoredIssuedDocument>;
+    const docKind = body.doc_kind === 'notice' ? 'notice' : 'letter';
+    const myNo = String(body.my_no || '').trim();
+    const subject = String(body.subject || '').trim();
+    const bodyContent = String(body.body_content || '');
+
+    if (docKind === 'letter' && !myNo) {
+      res.status(400).json({ error: 'මගේ අංකය (My No) is required for official letters.' });
+      return;
+    }
+    if (!subject && !bodyContent.trim()) {
+      res.status(400).json({ error: 'Document subject or content is required.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const record: StoredIssuedDocument = {
+      id: body.id && String(body.id).trim() ? String(body.id).trim() : `DOC-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+      doc_kind: docKind,
+      notice_section_code: String(body.notice_section_code || '').trim(),
+      notice_section_label: String(body.notice_section_label || '').trim(),
+      project_id: String(body.project_id || '').trim(),
+      project_code: String(body.project_code || '').trim(),
+      project_name: String(body.project_name || '').trim(),
+      parcel_id: String(body.parcel_id || '').trim(),
+      parcel_number: String(body.parcel_number || '').trim(),
+      preliminary_plan_no: String(body.preliminary_plan_no || '').trim(),
+      person_id: String(body.person_id || '').trim(),
+      person_name: String(body.person_name || '').trim(),
+      person_nic: String(body.person_nic || '').trim().toUpperCase(),
+      my_no: myNo,
+      your_no: String(body.your_no || '').trim(),
+      letter_date: String(body.letter_date || now.slice(0, 10)).trim(),
+      recipient_name: String(body.recipient_name || '').trim(),
+      recipient_address: String(body.recipient_address || '').trim(),
+      subject,
+      body_content: bodyContent,
+      signatory_title: String(body.signatory_title || '').trim(),
+      created_by: String(body.created_by || req.sessionUser?.full_name || 'Officer').trim(),
+      created_at: body.created_at ? String(body.created_at) : now,
+      updated_at: now,
+    };
+
+    const store = readStore();
+    const existingIdx = store.issued_documents.findIndex((d) => d.id === record.id);
+    if (existingIdx >= 0) {
+      store.issued_documents[existingIdx] = { ...store.issued_documents[existingIdx], ...record, created_at: store.issued_documents[existingIdx].created_at, updated_at: now };
+    } else {
+      store.issued_documents.unshift(record);
+    }
+    writeStore(store);
+    res.status(201).json({ document: record });
+  });
+
+  app.patch('/api/issued-documents/:id', requireAuth, requireRole(OFFICER_ROLES), (req: AuthedRequest, res) => {
+    const store = readStore();
+    const idx = store.issued_documents.findIndex((d) => d.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Issued document not found.' });
+      return;
+    }
+    const existing = store.issued_documents[idx];
+    const body = req.body as Partial<StoredIssuedDocument>;
+    const nextKind = body.doc_kind === 'notice' || body.doc_kind === 'letter' ? body.doc_kind : existing.doc_kind;
+    const nextMyNo = typeof body.my_no === 'string' ? body.my_no.trim() : existing.my_no;
+    if (nextKind === 'letter' && !nextMyNo) {
+      res.status(400).json({ error: 'මගේ අංකය (My No) is required for official letters.' });
+      return;
+    }
+    const updated: StoredIssuedDocument = {
+      ...existing,
+      doc_kind: nextKind,
+      notice_section_code: typeof body.notice_section_code === 'string' ? body.notice_section_code.trim() : existing.notice_section_code,
+      notice_section_label: typeof body.notice_section_label === 'string' ? body.notice_section_label.trim() : existing.notice_section_label,
+      project_id: typeof body.project_id === 'string' ? body.project_id.trim() : existing.project_id,
+      project_code: typeof body.project_code === 'string' ? body.project_code.trim() : existing.project_code,
+      project_name: typeof body.project_name === 'string' ? body.project_name.trim() : existing.project_name,
+      parcel_id: typeof body.parcel_id === 'string' ? body.parcel_id.trim() : existing.parcel_id,
+      parcel_number: typeof body.parcel_number === 'string' ? body.parcel_number.trim() : existing.parcel_number,
+      preliminary_plan_no: typeof body.preliminary_plan_no === 'string' ? body.preliminary_plan_no.trim() : existing.preliminary_plan_no,
+      person_id: typeof body.person_id === 'string' ? body.person_id.trim() : existing.person_id,
+      person_name: typeof body.person_name === 'string' ? body.person_name.trim() : existing.person_name,
+      person_nic: typeof body.person_nic === 'string' ? body.person_nic.trim().toUpperCase() : existing.person_nic,
+      my_no: nextMyNo,
+      your_no: typeof body.your_no === 'string' ? body.your_no.trim() : existing.your_no,
+      letter_date: typeof body.letter_date === 'string' ? body.letter_date.trim() : existing.letter_date,
+      recipient_name: typeof body.recipient_name === 'string' ? body.recipient_name.trim() : existing.recipient_name,
+      recipient_address: typeof body.recipient_address === 'string' ? body.recipient_address.trim() : existing.recipient_address,
+      subject: typeof body.subject === 'string' ? body.subject.trim() : existing.subject,
+      body_content: typeof body.body_content === 'string' ? body.body_content : existing.body_content,
+      signatory_title: typeof body.signatory_title === 'string' ? body.signatory_title.trim() : existing.signatory_title,
+      updated_at: new Date().toISOString(),
+    };
+    store.issued_documents[idx] = updated;
+    writeStore(store);
+    res.json({ document: updated });
+  });
+
+  app.delete('/api/issued-documents/:id', requireAuth, requireRole(OFFICER_ROLES), (req: AuthedRequest, res) => {
+    const store = readStore();
+    const idx = store.issued_documents.findIndex((d) => d.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Issued document not found.' });
+      return;
+    }
+    store.issued_documents.splice(idx, 1);
+    writeStore(store);
+    res.json({ ok: true });
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
