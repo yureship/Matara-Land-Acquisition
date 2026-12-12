@@ -322,6 +322,9 @@ export interface ProjectGazetteFile {
   mimeType?: string;
   uploadedAt: string;
   uploadedBy: string;
+  archivedToZipAt?: string;
+  archiveZipName?: string;
+  archivedDriveFileId?: string;
 }
 
 // Exact 14-table Google Sheets Schema from Google_sheets_column_names_5898408e.pdf
@@ -622,6 +625,9 @@ export interface DriveMediaItem {
   uploadedAt: string;
   uploadedBy: string;
   notes?: string;
+  archivedToZipAt?: string;
+  archiveZipName?: string;
+  archivedDriveFileId?: string;
 }
 
 export interface ParcelGisMeta {
@@ -1190,7 +1196,12 @@ export function generateNextPersonId(parcelId: string, existingPersons: LandPers
 export function extractTotalExtentFromRemarks(remarks: string): {
   cleanRemarks: string;
   totalExtent: string;
-  gazetteDriveUrls: Array<{ name: string; url: string }>;
+  gazetteDriveUrls: Array<{
+    name: string;
+    url: string;
+    archivedToZipAt?: string;
+    archiveZipName?: string;
+  }>;
 } {
   let clean = String(remarks || '');
   let totalExtent = '';
@@ -1200,11 +1211,29 @@ export function extractTotalExtentFromRemarks(remarks: string): {
     clean = clean.replace(extentMatch[0], '').trim();
   }
 
-  const gazetteDriveUrls: Array<{ name: string; url: string }> = [];
+  const gazetteDriveUrls: Array<{
+    name: string;
+    url: string;
+    archivedToZipAt?: string;
+    archiveZipName?: string;
+  }> = [];
   const gazRegex = /\[GazetteFile\s*:\s*([^|\]]+)\|\s*([^\]]+)\]/gi;
   let m: RegExpExecArray | null;
   while ((m = gazRegex.exec(clean)) !== null) {
-    gazetteDriveUrls.push({ name: m[1].trim(), url: m[2].trim() });
+    const gName = m[1].trim();
+    const gTarget = m[2].trim();
+    if (gTarget.startsWith('ARCHIVED_ZIP:')) {
+      const rest = gTarget.slice('ARCHIVED_ZIP:'.length);
+      const parts = rest.split('::');
+      gazetteDriveUrls.push({
+        name: gName,
+        url: '',
+        archivedToZipAt: parts[0] || new Date().toISOString().slice(0, 10),
+        archiveZipName: parts[1] || 'ZIP Backup',
+      });
+    } else {
+      gazetteDriveUrls.push({ name: gName, url: gTarget });
+    }
   }
   clean = clean.replace(/\[GazetteFile\s*:[^\]]+\]/gi, '').trim();
 
@@ -1221,7 +1250,9 @@ export function mergeTotalExtentIntoRemarks(
   const ext = String(totalExtent || '').trim();
   if (ext) parts.push(`[මුළු භූමි ප්‍රමාණය: ${ext}]`);
   for (const gf of gazetteFiles || []) {
-    if (gf.url) {
+    if (gf.archivedToZipAt) {
+      parts.push(`[GazetteFile: ${gf.name} | ARCHIVED_ZIP:${gf.archivedToZipAt}::${gf.archiveZipName || 'ZIP Backup'}]`);
+    } else if (gf.url) {
       parts.push(`[GazetteFile: ${gf.name} | ${gf.url}]`);
     }
   }

@@ -367,8 +367,10 @@ function mapNormalizedDataset(
         id: `GAZ-SH-${idx}-${gIdx}`,
         name: g.name,
         url: g.url,
+        archivedToZipAt: g.archivedToZipAt,
+        archiveZipName: g.archiveZipName,
         uploadedAt: getStr(r, ['created_at']) || new Date().toISOString().slice(0, 10),
-        uploadedBy: 'Google Drive',
+        uploadedBy: g.archivedToZipAt ? 'ZIP Backup' : 'Google Drive',
       }));
       const mergedGazettes = [...sheetGazettes];
       for (const localGf of prevProj?.gazette_files || []) {
@@ -1599,9 +1601,15 @@ export function serializeParcelGisForSheet(
       lat: Number(pt.lat.toFixed(6)),
       lng: Number(pt.lng.toFixed(6)),
     }));
-  const compactMedia = (meta.media || []).map((m) => ({
+  // Keep small compressed thumbnails (<= 11KB each) while keeping total json_payload safely under Google Sheets' 50,000-char cell limit
+  const MAX_SINGLE_THUMB_LEN = 11500;
+  const MAX_PAYLOAD_CHARS = 44000;
+  let compactMedia = (meta.media || []).map((m) => ({
     ...m,
-    previewDataUrl: m.previewDataUrl && m.previewDataUrl.length > 500 ? '' : m.previewDataUrl,
+    previewDataUrl:
+      m.previewDataUrl && m.previewDataUrl.length <= MAX_SINGLE_THUMB_LEN
+        ? m.previewDataUrl
+        : '',
   }));
 
   const boundaries = meta.boundaries || (parcel && (parcel.boundary_north || parcel.boundary_east || parcel.boundary_south || parcel.boundary_west)
@@ -1613,20 +1621,36 @@ export function serializeParcelGisForSheet(
       }
     : undefined);
 
-  const compactMeta: ParcelGisMeta = {
-    parcel_id: canonicalId,
-    centroid: roundedCentroid,
-    polygon: compactPolygon,
-    areaSqMeters: meta.areaSqMeters,
-    kmlSourceName: meta.kmlSourceName,
-    ...(boundaries ? { boundaries } : {}),
-    media: compactMedia,
+  const buildPayloadStr = (mediaArr: typeof compactMedia) => {
+    const compactMeta: ParcelGisMeta = {
+      parcel_id: canonicalId,
+      centroid: roundedCentroid,
+      polygon: compactPolygon,
+      areaSqMeters: meta.areaSqMeters,
+      kmlSourceName: meta.kmlSourceName,
+      ...(boundaries ? { boundaries } : {}),
+      media: mediaArr,
+    };
+    return JSON.stringify(compactMeta);
   };
+
+  let payloadStr = buildPayloadStr(compactMedia);
+  if (payloadStr.length > MAX_PAYLOAD_CHARS) {
+    // Trim oldest thumbnails first until json_payload fits comfortably inside a Google Sheets cell
+    for (let i = compactMedia.length - 1; i >= 0 && payloadStr.length > MAX_PAYLOAD_CHARS; i--) {
+      if (compactMedia[i].previewDataUrl) {
+        compactMedia = compactMedia.map((item, idx) =>
+          idx === i ? { ...item, previewDataUrl: '' } : item
+        );
+        payloadStr = buildPayloadStr(compactMedia);
+      }
+    }
+  }
 
   return {
     id: canonicalId,
     parcel_id: canonicalId,
-    json_payload: JSON.stringify(compactMeta),
+    json_payload: payloadStr,
     updated_at: new Date().toISOString(),
   };
 }
@@ -1757,23 +1781,354 @@ export async function loadDatasetFromAppsScript(
 
   let quota: DriveQuotaInfo | null = null;
   if (quotaRes && quotaRes.ok) {
-    const q = (await quotaRes.json()) as Partial<DriveQuotaInfo>;
-    if (typeof q.remainingGb === 'number') {
-      const gbDiv = 1024 * 1024 * 1024;
-      quota = {
-        limitBytes: Number(q.limitBytes || 0),
-        usageBytes: Number(q.usageBytes || 0),
-        remainingBytes: Number(q.remainingBytes || 0),
-        remainingGb: q.remainingGb,
-        usedGb: Number(((q.usageBytes || 0) / gbDiv).toFixed(2)),
-        totalGb: Number(((q.limitBytes || 0) / gbDiv).toFixed(2)),
-        isUnlimited: Number(q.limitBytes || 0) === 0,
-        isLowSpaceWarning: Boolean(q.isLowSpaceWarning),
-      };
-    }
+    const q = (await quotaRes.json()) as Record<string, unknown>;
+    quota = normalizeDriveQuotaPayload(q);
   }
 
   return { dataset: next, quota };
+}
+
+export interface DriveAppFileEntry {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  updatedAt?: string;
+  url?: string;
+}
+
+export interface DriveAppFolderSummary {
+  key: string;
+  name: string;
+  folderId: string;
+  url?: string;
+  fileCount: number;
+  totalBytes: number;
+  files: DriveAppFileEntry[];
+}
+
+export interface DriveAppDirectoryListing {
+  rootFolderId: string;
+  rootFolderName: string;
+  rootFolderUrl?: string;
+  quota: DriveQuotaInfo | null;
+  folders: DriveAppFolderSummary[];
+}
+
+function normalizeDriveQuotaPayload(raw: Record<string, unknown> | null | undefined): DriveQuotaInfo | null {
+  if (!raw || typeof raw.remainingGb !== 'number') return null;
+  const gbDiv = 1024 * 1024 * 1024;
+  const limitBytes = Number(raw.limitBytes || 0);
+  const usageBytes = Number(raw.usageBytes ?? raw.usedBytes ?? 0);
+  const remainingBytes = Number(raw.remainingBytes || 0);
+  const isUnlimited = limitBytes === 0;
+  return {
+    limitBytes,
+    usageBytes,
+    remainingBytes,
+    remainingGb: raw.remainingGb,
+    usedGb:
+      typeof raw.usedGb === 'number'
+        ? raw.usedGb
+        : Number((usageBytes / gbDiv).toFixed(2)),
+    totalGb:
+      typeof raw.totalGb === 'number'
+        ? raw.totalGb
+        : isUnlimited
+          ? 0
+          : Number((limitBytes / gbDiv).toFixed(2)),
+    isUnlimited,
+    isLowSpaceWarning: Boolean(raw.isLowSpaceWarning),
+  };
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export async function fetchDriveFoldersViaAppsScript(
+  gasUrl: string
+): Promise<DriveAppDirectoryListing> {
+  if (!isValidAppsScriptUrl(gasUrl)) {
+    throw new Error('Invalid Apps Script Web App URL.');
+  }
+  const cleanBase = gasUrl.trim();
+  const res = await fetch(`${cleanBase}?action=listDriveFolders`);
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    if (errText.includes('Unknown GET action')) {
+      throw new Error(
+        'Apps Script (Code.gs) must be redeployed with the latest folder-download endpoints (Deployments tab -> New version).'
+      );
+    }
+    throw new Error(`Unable to list Drive folders via Apps Script (${res.status}).`);
+  }
+  const json = (await res.json()) as {
+    ok?: boolean;
+    error?: string;
+    rootFolderId?: string;
+    rootFolderName?: string;
+    rootFolderUrl?: string;
+    quota?: Record<string, unknown>;
+    folders?: DriveAppFolderSummary[];
+  };
+  if (json.error) {
+    throw new Error(json.error);
+  }
+  return {
+    rootFolderId: json.rootFolderId || '',
+    rootFolderName: json.rootFolderName || 'Matara_LA_System',
+    rootFolderUrl: json.rootFolderUrl,
+    quota: normalizeDriveQuotaPayload(json.quota),
+    folders: Array.isArray(json.folders) ? json.folders : [],
+  };
+}
+
+export async function downloadDriveFileViaAppsScript(
+  gasUrl: string,
+  fileId: string
+): Promise<{ name: string; mimeType: string; bytes: Uint8Array }> {
+  if (!isValidAppsScriptUrl(gasUrl)) {
+    throw new Error('Invalid Apps Script Web App URL.');
+  }
+  const cleanBase = gasUrl.trim();
+  const res = await fetch(`${cleanBase}?action=downloadDriveFile&fileId=${encodeURIComponent(fileId)}`);
+  if (!res.ok) {
+    throw new Error(`Unable to download file via Apps Script (${res.status}).`);
+  }
+  const json = (await res.json()) as {
+    ok?: boolean;
+    error?: string;
+    tooLarge?: boolean;
+    name?: string;
+    mimeType?: string;
+    base64Data?: string;
+  };
+  if (!json.ok || !json.base64Data) {
+    throw new Error(json.error || 'Unable to read file bytes from Google Drive.');
+  }
+  return {
+    name: json.name || `${fileId}.bin`,
+    mimeType: json.mimeType || 'application/octet-stream',
+    bytes: base64ToUint8Array(json.base64Data),
+  };
+}
+
+export async function fetchDriveFoldersViaOAuth(
+  accessToken: string,
+  folders: DriveFolderBundle
+): Promise<DriveAppDirectoryListing> {
+  const specs: Array<{ key: string; name: string; folderId: string }> = [
+    { key: 'survey_plans', name: 'Survey_Plans', folderId: folders.surveyPlansFolderId },
+    { key: 'photos', name: 'Parcel_Before_After_Photos', folderId: folders.photosFolderId },
+    { key: 'gazettes', name: 'Project_Gazettes', folderId: folders.gazettesFolderId },
+    { key: 'backups', name: 'Monthly_Backups', folderId: folders.backupsFolderId },
+  ];
+
+  const folderSummaries = await Promise.all(
+    specs.map(async (spec): Promise<DriveAppFolderSummary> => {
+      const q = `'${spec.folderId}' in parents and trashed=false`;
+      const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,size,modifiedTime,webViewLink)&pageSize=200`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!res.ok) {
+        return {
+          key: spec.key,
+          name: spec.name,
+          folderId: spec.folderId,
+          fileCount: 0,
+          totalBytes: 0,
+          files: [],
+        };
+      }
+      const data = (await res.json()) as {
+        files?: Array<{
+          id: string;
+          name: string;
+          mimeType?: string;
+          size?: string;
+          modifiedTime?: string;
+          webViewLink?: string;
+        }>;
+      };
+      const files: DriveAppFileEntry[] = (data.files || []).map((f) => ({
+        id: f.id,
+        name: f.name,
+        mimeType: f.mimeType || 'application/octet-stream',
+        size: Number(f.size || 0),
+        updatedAt: f.modifiedTime,
+        url: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+      }));
+      const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
+      return {
+        key: spec.key,
+        name: spec.name,
+        folderId: spec.folderId,
+        url: `https://drive.google.com/drive/folders/${spec.folderId}`,
+        fileCount: files.length,
+        totalBytes,
+        files,
+      };
+    })
+  );
+
+  return {
+    rootFolderId: folders.rootFolderId,
+    rootFolderName: 'Matara_LA_System',
+    rootFolderUrl: `https://drive.google.com/drive/folders/${folders.rootFolderId}`,
+    quota: null,
+    folders: folderSummaries,
+  };
+}
+
+export async function downloadDriveFileViaOAuth(
+  accessToken: string,
+  fileId: string,
+  fallbackName: string,
+  fallbackMime: string
+): Promise<{ name: string; mimeType: string; bytes: Uint8Array }> {
+  const isGoogleNative = fallbackMime.startsWith('application/vnd.google-apps.');
+  const endpoint = isGoogleNative
+    ? `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/export?mimeType=${encodeURIComponent(
+        fallbackMime === 'application/vnd.google-apps.spreadsheet'
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : 'application/pdf'
+      )}`
+    : `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
+  const res = await fetch(endpoint, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) {
+    throw new Error(`Unable to download "${fallbackName}" from Google Drive (${res.status}).`);
+  }
+  const buf = await res.arrayBuffer();
+  return {
+    name: fallbackName,
+    mimeType: fallbackMime || 'application/octet-stream',
+    bytes: new Uint8Array(buf),
+  };
+}
+
+export interface DriveCleanupResult {
+  ok: boolean;
+  deletedCount: number;
+  trashedCount: number;
+  freedBytes: number;
+  errors: string[];
+  quota: DriveQuotaInfo | null;
+  listing: DriveAppDirectoryListing | null;
+}
+
+export async function cleanupDriveFilesViaAppsScript(
+  gasUrl: string,
+  fileIds: string[]
+): Promise<DriveCleanupResult> {
+  if (!isValidAppsScriptUrl(gasUrl)) {
+    throw new Error('Invalid Apps Script Web App URL.');
+  }
+  const res = await fetch(gasUrl.trim(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'cleanupDownloadedFiles',
+      fileIds,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Apps Script cleanup failed (${res.status}).`);
+  }
+  const json = (await res.json()) as {
+    ok?: boolean;
+    error?: string;
+    deletedCount?: number;
+    trashedCount?: number;
+    freedBytes?: number;
+    errors?: string[];
+    quota?: Record<string, unknown>;
+    listing?: {
+      rootFolderId?: string;
+      rootFolderName?: string;
+      rootFolderUrl?: string;
+      quota?: Record<string, unknown>;
+      folders?: DriveAppFolderSummary[];
+    };
+  };
+  if (!json.ok && json.error) {
+    if (String(json.error).includes('Unknown POST action')) {
+      throw new Error(
+        'Apps Script (Code.gs) must be redeployed with the latest cleanup endpoint (Deployments tab -> New version).'
+      );
+    }
+    throw new Error(json.error);
+  }
+  const quota = normalizeDriveQuotaPayload(json.quota || json.listing?.quota);
+  const listing: DriveAppDirectoryListing | null = json.listing
+    ? {
+        rootFolderId: json.listing.rootFolderId || '',
+        rootFolderName: json.listing.rootFolderName || 'Matara_LA_System',
+        rootFolderUrl: json.listing.rootFolderUrl,
+        quota,
+        folders: Array.isArray(json.listing.folders) ? json.listing.folders : [],
+      }
+    : null;
+  return {
+    ok: Boolean(json.ok),
+    deletedCount: Number(json.deletedCount || 0),
+    trashedCount: Number(json.trashedCount || 0),
+    freedBytes: Number(json.freedBytes || 0),
+    errors: Array.isArray(json.errors) ? json.errors : [],
+    quota,
+    listing,
+  };
+}
+
+export async function cleanupDriveFilesViaOAuth(
+  accessToken: string,
+  files: Array<{ id: string; size: number }>,
+  folders: DriveFolderBundle
+): Promise<DriveCleanupResult> {
+  let deletedCount = 0;
+  let freedBytes = 0;
+  const errors: string[] = [];
+
+  for (const f of files) {
+    try {
+      const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (res.ok || res.status === 204 || res.status === 404) {
+        deletedCount++;
+        freedBytes += f.size || 0;
+      } else {
+        errors.push(`${f.id}: status ${res.status}`);
+      }
+    } catch (err) {
+      errors.push(`${f.id}: ${err instanceof Error ? err.message : 'delete failed'}`);
+    }
+  }
+
+  const [quota, listing] = await Promise.all([
+    fetchDriveQuota(accessToken).catch(() => null),
+    fetchDriveFoldersViaOAuth(accessToken, folders).catch(() => null),
+  ]);
+
+  return {
+    ok: deletedCount > 0 || errors.length === 0,
+    deletedCount,
+    trashedCount: 0,
+    freedBytes,
+    errors,
+    quota,
+    listing,
+  };
 }
 
 export async function mutateRecordViaAppsScript(

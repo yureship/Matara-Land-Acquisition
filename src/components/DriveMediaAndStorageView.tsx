@@ -1,16 +1,22 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Download,
   ExternalLink,
   Eye,
   FileText,
+  FolderArchive,
   FolderOpen,
   HardDrive,
+  Lock,
   RefreshCw,
   Search,
   Sheet,
+  ShieldCheck,
   Upload,
   X,
 } from 'lucide-react';
@@ -24,13 +30,25 @@ import type {
   ParcelGisMeta,
 } from '../types/landAcquisition';
 import {
+  cleanupDriveFilesViaAppsScript,
+  cleanupDriveFilesViaOAuth,
+  downloadDriveFileViaAppsScript,
+  downloadDriveFileViaOAuth,
   ensureDriveFolderStructure,
+  fetchDriveFoldersViaAppsScript,
+  fetchDriveFoldersViaOAuth,
   fetchDriveQuota,
+  isValidAppsScriptUrl,
   uploadFileToDriveFolder,
   uploadMediaViaAppsScript,
+  type DriveAppDirectoryListing,
+  type DriveAppFileEntry,
+  type DriveAppFolderSummary,
   type DriveFolderBundle,
   type DriveQuotaInfo,
 } from '../services/googleWorkspace';
+import { buildZipBlob, downloadBlob } from '../utils/excelExport';
+import { compressBlobToTinyThumbnail, compressBytesToTinyThumbnail } from '../utils/imageThumb';
 
 interface DriveMediaAndStorageViewProps {
   lang: Language;
@@ -56,7 +74,13 @@ interface DriveMediaAndStorageViewProps {
   onUpdateDriveQuota: (q: DriveQuotaInfo) => void;
   driveFolders: DriveFolderBundle | null;
   onUpdateDriveFolders: (f: DriveFolderBundle) => void;
+  onArchiveDriveMedia?: (
+    items: Array<{ driveFileId: string; thumbnailDataUrl?: string }>,
+    zipFileName: string,
+    removedFromDrive: boolean
+  ) => void;
   canEdit: boolean;
+  isSuperAdmin?: boolean;
 }
 
 function extractDriveFileId(item: DriveMediaItem): string {
@@ -87,6 +111,18 @@ function resolveDriveEmbedSrc(item: DriveMediaItem): string {
   return driveId ? `https://drive.google.com/file/d/${encodeURIComponent(driveId)}/preview` : '';
 }
 
+function formatBytesShort(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function sanitizeZipPathPart(name: string): string {
+  return String(name || 'file').replace(/[\\:*?"<>|]/g, '_');
+}
+
 export function DriveMediaAndStorageView({
   lang,
   projects,
@@ -111,7 +147,9 @@ export function DriveMediaAndStorageView({
   onUpdateDriveQuota,
   driveFolders,
   onUpdateDriveFolders,
+  onArchiveDriveMedia,
   canEdit,
+  isSuperAdmin = false,
 }: DriveMediaAndStorageViewProps) {
   const [uploadCategory, setUploadCategory] = useState<'survey_plan' | 'before_photo' | 'after_photo'>('before_photo');
   const [uploadNotes, setUploadNotes] = useState('');
@@ -123,6 +161,19 @@ export function DriveMediaAndStorageView({
   const [mediaSearch, setMediaSearch] = useState('');
   const [planScope, setPlanScope] = useState<'selected' | 'all'>('selected');
   const [previewItem, setPreviewItem] = useState<{ item: DriveMediaItem; subtitle: string } | null>(null);
+  const [driveListing, setDriveListing] = useState<DriveAppDirectoryListing | null>(null);
+  const [driveFoldersLoading, setDriveFoldersLoading] = useState(false);
+  const [driveFolderErr, setDriveFolderErr] = useState<string | null>(null);
+  const [driveCleanupSuccess, setDriveCleanupSuccess] = useState<string | null>(null);
+  const [driveDownloadProgress, setDriveDownloadProgress] = useState<string | null>(null);
+  const [expandedFolderKey, setExpandedFolderKey] = useState<string | null>(null);
+  const [pendingDownloadCleanup, setPendingDownloadCleanup] = useState<
+    | { kind: 'zip'; folders: DriveAppFolderSummary[]; zipName: string; fileCount: number; totalBytes: number }
+    | { kind: 'single'; file: DriveAppFileEntry; folderKey?: string }
+    | null
+  >(null);
+  const [removeFromDriveAfterDownload, setRemoveFromDriveAfterDownload] = useState(true);
+  const [cleanupScopeMode, setCleanupScopeMode] = useState<'completed_only' | 'all_downloaded'>('completed_only');
 
   const parcelContextById = useMemo(() => {
     const map = new Map<
@@ -229,21 +280,445 @@ export function DriveMediaAndStorageView({
     return items;
   }, [parcels, parcelContextById, mediaSearch]);
 
-  const handleRefreshQuotaAndFolders = async () => {
-    if (!workspaceToken) return;
-    setBusy(true);
-    setUploadErr(null);
+  const hasGasConnection = isValidAppsScriptUrl(gasUrlInput);
+  const canDownloadAndFreeDrive = Boolean(driveQuota?.isLowSpaceWarning);
+
+  const driveFileClassification = useMemo(() => {
+    const projectById = new Map<string, LandProject>();
+    const projectByCode = new Map<string, LandProject>();
+    const gazetteByFileId = new Map<string, LandProject>();
+    for (const pr of projects) {
+      projectById.set(pr.id, pr);
+      if (pr.project_code) projectByCode.set(pr.project_code.trim().toLowerCase(), pr);
+      for (const gf of pr.gazette_files || []) {
+        const fid =
+          gf.driveFileId ||
+          gf.url?.match(/\/d\/([a-zA-Z0-9_-]+)/)?.[1] ||
+          gf.url?.match(/[?&]id=([a-zA-Z0-9_-]+)/)?.[1];
+        if (fid) gazetteByFileId.set(fid, pr);
+      }
+    }
+
+    const mediaProjectByFileId = new Map<string, LandProject>();
+    for (const pcl of parcels) {
+      const pr =
+        projectById.get(pcl.project_id) ||
+        (pcl.project_code ? projectByCode.get(pcl.project_code.trim().toLowerCase()) : undefined);
+      if (!pr) continue;
+      for (const m of gisMap[pcl.id]?.media || []) {
+        const fid = extractDriveFileId(m);
+        if (fid) mediaProjectByFileId.set(fid, pr);
+      }
+    }
+
+    const classifyFile = (file: DriveAppFileEntry, folderKey?: string): 'completed' | 'active' | 'backup' => {
+      if (folderKey === 'backups') return 'completed';
+      const byMedia = mediaProjectByFileId.get(file.id);
+      if (byMedia) return byMedia.status === 'Completed' ? 'completed' : 'active';
+      const byGazette = gazetteByFileId.get(file.id);
+      if (byGazette) return byGazette.status === 'Completed' ? 'completed' : 'active';
+
+      const lowerName = (file.name || '').toLowerCase();
+      for (const pr of projects) {
+        const code = (pr.project_code || '').trim().toLowerCase();
+        if (code && (lowerName.startsWith(`${code}_`) || lowerName.startsWith(`${code}-`))) {
+          return pr.status === 'Completed' ? 'completed' : 'active';
+        }
+      }
+      for (const pcl of parcels) {
+        const pNum = (pcl.parcel_number || '').replace(/\//g, '_').trim().toLowerCase();
+        if (pNum && lowerName.startsWith(`${pNum}_`)) {
+          const pr =
+            projectById.get(pcl.project_id) ||
+            (pcl.project_code ? projectByCode.get(pcl.project_code.trim().toLowerCase()) : undefined);
+          if (pr) return pr.status === 'Completed' ? 'completed' : 'active';
+        }
+      }
+      return 'active';
+    };
+
+    return { classifyFile };
+  }, [projects, parcels, gisMap]);
+
+  const handleRefreshQuotaAndFolders = async (silent = false) => {
+    const canUseGas = isValidAppsScriptUrl(gasUrlInput);
+    if (!canUseGas && !workspaceToken) return;
+    setDriveFoldersLoading(true);
+    if (!silent) setDriveFolderErr(null);
     try {
-      const [quota, folders] = await Promise.all([
-        fetchDriveQuota(workspaceToken),
-        ensureDriveFolderStructure(workspaceToken),
-      ]);
-      onUpdateDriveQuota(quota);
-      onUpdateDriveFolders(folders);
+      if (canUseGas) {
+        const listing = await fetchDriveFoldersViaAppsScript(gasUrlInput);
+        setDriveListing(listing);
+        if (listing.quota) onUpdateDriveQuota(listing.quota);
+        setDriveFolderErr(null);
+      } else if (workspaceToken) {
+        const [quota, folders] = await Promise.all([
+          fetchDriveQuota(workspaceToken),
+          ensureDriveFolderStructure(workspaceToken),
+        ]);
+        onUpdateDriveQuota(quota);
+        onUpdateDriveFolders(folders);
+        const listing = await fetchDriveFoldersViaOAuth(workspaceToken, folders);
+        setDriveListing(listing);
+        setDriveFolderErr(null);
+      }
     } catch (err) {
-      setUploadErr(err instanceof Error ? err.message : 'Unable to check Google Drive');
+      if (!silent || err instanceof Error) {
+        setDriveFolderErr(err instanceof Error ? err.message : 'Unable to inspect Google Drive folders');
+      }
     } finally {
-      setBusy(false);
+      setDriveFoldersLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (hasGasConnection || workspaceToken) {
+      void handleRefreshQuotaAndFolders(true);
+    }
+  }, [gasUrlInput, workspaceToken]);
+
+  const fetchSingleDriveFileBytes = async (
+    file: DriveAppFileEntry
+  ): Promise<{ name: string; mimeType: string; bytes: Uint8Array }> => {
+    if (isValidAppsScriptUrl(gasUrlInput)) {
+      return downloadDriveFileViaAppsScript(gasUrlInput, file.id);
+    }
+    if (workspaceToken) {
+      return downloadDriveFileViaOAuth(workspaceToken, file.id, file.name, file.mimeType);
+    }
+    throw new Error(
+      pickLang(
+        lang,
+        'Google Drive ගොනු බාගත කිරීමට Apps Script සම්බන්ධතාව අවශ්‍ය වේ.',
+        'Google Drive கோப்புகளைப் பதிவிறக்க Apps Script இணைப்பு தேவை.',
+        'Apps Script Web App connection is required to download Drive folders.'
+      )
+    );
+  };
+
+  const runAutoDriveSpaceCleanup = async (
+    downloadedFiles: Array<{ id: string; size: number; thumbnailDataUrl?: string }>,
+    zipFileName: string,
+    shouldRemoveFromDrive: boolean,
+    scopeMode: 'completed_only' | 'all_downloaded',
+    folderKeyMap?: Map<string, string>
+  ) => {
+    if (downloadedFiles.length === 0) return;
+
+    // First preserve extracted tiny thumbnails even if files are kept on Drive
+    const filesToDelete = shouldRemoveFromDrive
+      ? downloadedFiles.filter((f) => {
+          if (scopeMode === 'all_downloaded') return true;
+          const folderKey = folderKeyMap?.get(f.id);
+          return driveFileClassification.classifyFile(
+            { id: f.id, name: '', mimeType: '', size: f.size },
+            folderKey
+          ) === 'completed';
+        })
+      : [];
+
+    if (!shouldRemoveFromDrive || filesToDelete.length === 0) {
+      onArchiveDriveMedia?.(
+        downloadedFiles.map((f) => ({ driveFileId: f.id, thumbnailDataUrl: f.thumbnailDataUrl })),
+        zipFileName,
+        false
+      );
+      setDriveCleanupSuccess(
+        !shouldRemoveFromDrive
+          ? pickLang(
+              lang,
+              `ගොනු ${downloadedFiles.length}ක් සාර්ථකව බාගත කරන ලදී. Google Drive හි කිසිදු ගොනුවක් ඉවත් නොකරන ලදී.`,
+              `${downloadedFiles.length} கோப்புகள் பதிவிறக்கப்பட்டன. Google Drive இலிருந்து எதுவும் நீக்கப்படவில்லை.`,
+              `Downloaded ${downloadedFiles.length} file(s). No files were removed from Google Drive.`
+            )
+          : pickLang(
+              lang,
+              `ZIP ගොනුව බාගත විය! සම්පූර්ණ වූ (Completed) ව්‍යාපෘති වල ගොනු නොමැති බැවින් දැනට වැඩ කෙරෙන ව්‍යාපෘති වල ඡායාරූප/පිඹුරු/ගැසට් Drive තුළ ආරක්ෂිතව තබා ඇත.`,
+              `ZIP பதிவிறக்கப்பட்டது! நிறைவடைந்த திட்ட கோப்புகள் இல்லாததால் செயலில் உள்ள கோப்புகள் Drive இல் பாதுகாப்பாக வைக்கப்பட்டுள்ளன.`,
+              `ZIP downloaded! Active/ongoing project photos, survey plans, and gazettes were safely kept on Google Drive.`
+            )
+      );
+      return;
+    }
+
+    setDriveDownloadProgress(
+      pickLang(
+        lang,
+        `බාගත කළ ගොනු ${filesToDelete.length}ක් Google Drive වෙතින් ඉවත් කර ඉඩ ස්වයංක්‍රීයව නිදහස් කරමින් පවතී...`,
+        `${filesToDelete.length} கோப்புகளை Google Drive இலிருந்து நீக்கி இடத்தை தானாக விடுவிக்கிறது...`,
+        `Freeing Google Drive space for ${filesToDelete.length} selected file(s)...`
+      )
+    );
+
+    let cleanupRes;
+    if (isValidAppsScriptUrl(gasUrlInput)) {
+      cleanupRes = await cleanupDriveFilesViaAppsScript(
+        gasUrlInput,
+        filesToDelete.map((f) => f.id)
+      );
+    } else if (workspaceToken) {
+      let folders = driveFolders;
+      if (!folders) {
+        folders = await ensureDriveFolderStructure(workspaceToken);
+        onUpdateDriveFolders(folders);
+      }
+      cleanupRes = await cleanupDriveFilesViaOAuth(workspaceToken, filesToDelete, folders);
+    } else {
+      return;
+    }
+
+    // Keep tiny thumbnails + mark cleared items as ZIP Backup Archived in Sheets/UI
+    const errorIds = new Set(cleanupRes.errors.map((e) => e.split(':')[0].trim()));
+    const successfullyCleared = filesToDelete.filter((f) => !errorIds.has(f.id));
+    const keptFiles = downloadedFiles.filter((f) => !successfullyCleared.some((c) => c.id === f.id));
+    if (keptFiles.length > 0) {
+      onArchiveDriveMedia?.(
+        keptFiles.map((f) => ({ driveFileId: f.id, thumbnailDataUrl: f.thumbnailDataUrl })),
+        zipFileName,
+        false
+      );
+    }
+    if (successfullyCleared.length > 0) {
+      onArchiveDriveMedia?.(
+        successfullyCleared.map((f) => ({ driveFileId: f.id, thumbnailDataUrl: f.thumbnailDataUrl })),
+        zipFileName,
+        true
+      );
+    }
+
+    if (cleanupRes.quota) {
+      onUpdateDriveQuota(cleanupRes.quota);
+    }
+    if (cleanupRes.listing) {
+      setDriveListing(cleanupRes.listing);
+    } else {
+      await handleRefreshQuotaAndFolders(true);
+    }
+
+    const totalClearedCount = cleanupRes.deletedCount + cleanupRes.trashedCount;
+    const freedText = formatBytesShort(cleanupRes.freedBytes);
+    const remainingText = cleanupRes.quota ? `${cleanupRes.quota.remainingGb} GB` : '';
+
+    if (cleanupRes.deletedCount > 0) {
+      setDriveCleanupSuccess(
+        pickLang(
+          lang,
+          `ගොනු ${cleanupRes.deletedCount}ක් බාගත කර Google Drive හි ${freedText} ඉඩ ස්වයංක්‍රීයව නිදහස් කරන ලදී!${remainingText ? ` (නව ඉතිරි ඉඩ: ${remainingText})` : ''} කුඩා preview රූප හා "ZIP Backup" සටහන් App තුළ සුරැකුණි.`,
+          `${cleanupRes.deletedCount} கோப்புகள் பதிவிறக்கப்பட்டு ${freedText} Google Drive இடம் தானாக விடுவிக்கப்பட்டது!`,
+          `Downloaded and freed ${freedText} (${cleanupRes.deletedCount} file(s)) in Google Drive!${remainingText ? ` (Remaining: ${remainingText})` : ''} Small previews and ZIP Backup notes are preserved.`
+        )
+      );
+    } else if (cleanupRes.trashedCount > 0) {
+      setDriveCleanupSuccess(
+        pickLang(
+          lang,
+          `ගොනු ${cleanupRes.trashedCount}ක් Google Drive Trash වෙත යවන ලදී (Drive quota නිදහස් වීමට Drive Trash හිස් කරන්න).`,
+          `${cleanupRes.trashedCount} கோப்புகள் Drive Trash க்கு நகர்த்தப்பட்டன.`,
+          `Moved ${cleanupRes.trashedCount} file(s) to Drive Trash (empty Google Drive Trash to reclaim quota immediately).`
+        )
+      );
+    }
+
+    if (cleanupRes.errors.length > 0) {
+      setDriveFolderErr(
+        pickLang(
+          lang,
+          `සමහර ගොනු ඉවත් කිරීමේදී ගැටලුවක් ඇතිවිය (${totalClearedCount}ක් ඉවත් කෙරිණි): ${cleanupRes.errors[0]}`,
+          `சில கோப்புகளை நீக்குவதில் சிக்கல்: ${cleanupRes.errors[0]}`,
+          `Some files could not be cleaned up automatically: ${cleanupRes.errors[0]}`
+        )
+      );
+    }
+  };
+
+  const handleDownloadSingleDriveFile = async (
+    file: DriveAppFileEntry,
+    options?: { shouldRemoveFromDrive: boolean; scopeMode: 'completed_only' | 'all_downloaded'; folderKey?: string }
+  ) => {
+    if (!canDownloadAndFreeDrive) {
+      setDriveFolderErr(
+        pickLang(
+          lang,
+          'බාගත කිරීම අගුළු දමා ඇත: Google Drive ඉතිරි ඉඩ 5GB ට වඩා අඩු වූ (5GB අනතුරු ඇඟවීම) පසු පමණක් බාගත කළ හැක.',
+          'பதிவிறக்கம் பூட்டப்பட்டுள்ளது: Google Drive மீதி 5GB க்குக் கீழ் குறைந்த பின்னரே பதிவிறக்கலாம்.',
+          'Download locked: Folder downloads are enabled only after the 5 GB low-space warning is triggered.'
+        )
+      );
+      return;
+    }
+    setDriveFolderErr(null);
+    setDriveCleanupSuccess(null);
+    setDriveDownloadProgress(
+      pickLang(lang, `බාගත වෙමින්: ${file.name}...`, `பதிவிறக்குகிறது: ${file.name}...`, `Downloading ${file.name}...`)
+    );
+    try {
+      const result = await fetchSingleDriveFileBytes(file);
+      const thumb = await compressBytesToTinyThumbnail(result.bytes, result.mimeType, result.name);
+      const blob = new Blob([result.bytes.buffer as ArrayBuffer], { type: result.mimeType });
+      downloadBlob(blob, result.name);
+      const fkMap = new Map<string, string>();
+      if (options?.folderKey) fkMap.set(file.id, options.folderKey);
+      const isCompleted =
+        driveFileClassification.classifyFile(file, options?.folderKey) === 'completed';
+      const effectiveMode =
+        options?.scopeMode === 'completed_only' && !isCompleted ? 'completed_only' : 'all_downloaded';
+      await runAutoDriveSpaceCleanup(
+        [{ id: file.id, size: file.size || result.bytes.length, thumbnailDataUrl: thumb }],
+        result.name,
+        options?.shouldRemoveFromDrive ?? true,
+        effectiveMode,
+        fkMap
+      );
+      setDriveDownloadProgress(null);
+    } catch (err) {
+      setDriveDownloadProgress(null);
+      setDriveFolderErr(err instanceof Error ? err.message : 'File download failed');
+    }
+  };
+
+  const handleDownloadDriveFoldersZip = async (
+    foldersToZip: DriveAppFolderSummary[],
+    zipFileName: string,
+    options?: { shouldRemoveFromDrive: boolean; scopeMode: 'completed_only' | 'all_downloaded' }
+  ) => {
+    if (!canDownloadAndFreeDrive) {
+      setDriveFolderErr(
+        pickLang(
+          lang,
+          'බාගත කිරීම අගුළු දමා ඇත: Google Drive ඉතිරි ඉඩ 5GB ට වඩා අඩු වූ (5GB අනතුරු ඇඟවීම) පසු පමණක් බාගත කළ හැක.',
+          'பதிவிறக்கம் பூட்டப்பட்டுள்ளது: Google Drive மீதி 5GB க்குக் கீழ் குறைந்த பின்னரே பதிவிறக்கலாம்.',
+          'Download locked: Folder downloads are enabled only after the 5 GB low-space warning is triggered.'
+        )
+      );
+      return;
+    }
+
+    const allItems: Array<{ folderKey: string; folderName: string; file: DriveAppFileEntry }> = [];
+    const folderKeyMap = new Map<string, string>();
+    for (const folder of foldersToZip) {
+      for (const f of folder.files) {
+        allItems.push({ folderKey: folder.key, folderName: folder.name, file: f });
+        folderKeyMap.set(f.id, folder.key);
+      }
+    }
+
+    if (allItems.length === 0) {
+      setDriveFolderErr(
+        pickLang(
+          lang,
+          'තෝරාගත් ෆෝල්ඩරය තුළ දැනට ගොනු කිසිවක් නොමැත.',
+          'தேர்ந்தெடுத்த கோப்புறையில் கோப்புகள் எதுவும் இல்லை.',
+          'No files found inside the selected Google Drive folder(s).'
+        )
+      );
+      return;
+    }
+
+    setDriveFolderErr(null);
+    setDriveCleanupSuccess(null);
+    const zipEntries: Array<{ name: string; data: Uint8Array }> = [];
+    const downloadedFiles: Array<{ id: string; size: number; thumbnailDataUrl?: string }> = [];
+    const skippedFiles: string[] = [];
+    const seenPaths = new Set<string>();
+
+    try {
+      for (let i = 0; i < allItems.length; i++) {
+        const { folderName, file } = allItems[i];
+        setDriveDownloadProgress(
+          pickLang(
+            lang,
+            `බාගත වෙමින් (${i + 1}/${allItems.length}): ${file.name}`,
+            `பதிவிறக்கம் (${i + 1}/${allItems.length}): ${file.name}`,
+            `Downloading (${i + 1}/${allItems.length}): ${file.name}`
+          )
+        );
+        try {
+          const downloaded = await fetchSingleDriveFileBytes(file);
+          const thumb = await compressBytesToTinyThumbnail(downloaded.bytes, downloaded.mimeType, downloaded.name);
+          const safeFolder = sanitizeZipPathPart(folderName);
+          const safeName = sanitizeZipPathPart(downloaded.name);
+          let entryPath = foldersToZip.length > 1 ? `${safeFolder}/${safeName}` : safeName;
+          let dupIdx = 1;
+          while (seenPaths.has(entryPath)) {
+            const dotIdx = safeName.lastIndexOf('.');
+            const uniqueName =
+              dotIdx > 0
+                ? `${safeName.slice(0, dotIdx)}_${dupIdx}${safeName.slice(dotIdx)}`
+                : `${safeName}_${dupIdx}`;
+            entryPath = foldersToZip.length > 1 ? `${safeFolder}/${uniqueName}` : uniqueName;
+            dupIdx++;
+          }
+          seenPaths.add(entryPath);
+          zipEntries.push({ name: entryPath, data: downloaded.bytes });
+          downloadedFiles.push({
+            id: file.id,
+            size: file.size || downloaded.bytes.length,
+            thumbnailDataUrl: thumb,
+          });
+        } catch (fileErr) {
+          const reason = fileErr instanceof Error ? fileErr.message : 'Download error';
+          skippedFiles.push(`${folderName}/${file.name}: ${reason}`);
+        }
+      }
+
+      if (skippedFiles.length > 0) {
+        const encoder = new TextEncoder();
+        zipEntries.push({
+          name: '_skipped_files_report.txt',
+          data: encoder.encode(skippedFiles.join('\n')),
+        });
+      }
+
+      if (downloadedFiles.length === 0) {
+        throw new Error(skippedFiles[0] || 'No files could be downloaded.');
+      }
+
+      setDriveDownloadProgress(
+        pickLang(lang, 'ZIP ගොනුව සකසමින් පවතී...', 'ZIP கோப்பு உருவாக்கப்படுகிறது...', 'Creating ZIP archive...')
+      );
+      const zipBlob = buildZipBlob(zipEntries);
+      downloadBlob(zipBlob, zipFileName);
+
+      await runAutoDriveSpaceCleanup(
+        downloadedFiles,
+        zipFileName,
+        options?.shouldRemoveFromDrive ?? true,
+        options?.scopeMode ?? 'completed_only',
+        folderKeyMap
+      );
+
+      if (skippedFiles.length > 0) {
+        setDriveFolderErr(
+          pickLang(
+            lang,
+            `ගොනු ${skippedFiles.length}ක් බාගත කිරීමේදී මඟහැරුණු අතර ඒවා Drive වෙතින් ඉවත් නොකෙරිණි (විස්තර ZIP තුළ ඇත).`,
+            `${skippedFiles.length} கோப்புகள் தவிர்க்கப்பட்டன; அவை Drive இலிருந்து நீக்கப்படவில்லை.`,
+            `${skippedFiles.length} file(s) failed to download and were kept safely in Google Drive (see _skipped_files_report.txt).`
+          )
+        );
+      }
+    } catch (err) {
+      setDriveFolderErr(err instanceof Error ? err.message : 'Unable to build folder ZIP');
+    } finally {
+      setDriveDownloadProgress(null);
+    }
+  };
+
+  const executeConfirmedDownloadCleanup = async () => {
+    const action = pendingDownloadCleanup;
+    setPendingDownloadCleanup(null);
+    if (!action) return;
+    if (action.kind === 'zip') {
+      await handleDownloadDriveFoldersZip(action.folders, action.zipName, {
+        shouldRemoveFromDrive: removeFromDriveAfterDownload,
+        scopeMode: cleanupScopeMode,
+      });
+    } else {
+      await handleDownloadSingleDriveFile(action.file, {
+        shouldRemoveFromDrive: removeFromDriveAfterDownload,
+        scopeMode: cleanupScopeMode,
+        folderKey: action.folderKey,
+      });
     }
   };
 
@@ -306,11 +781,15 @@ export function DriveMediaAndStorageView({
 
       let previewDataUrl: string | undefined;
       if (file.type.startsWith('image/')) {
-        previewDataUrl = await new Promise<string>((resolve) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.readAsDataURL(file);
-        });
+        // Store a compact thumbnail (<= 11.5KB) so small preview survives in Google Sheets even after Drive cleanup
+        previewDataUrl = await compressBlobToTinyThumbnail(file);
+        if (!previewDataUrl) {
+          previewDataUrl = await new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.readAsDataURL(file);
+          });
+        }
       }
 
       onAddMedia(selectedParcel.id, {
@@ -344,128 +823,131 @@ export function DriveMediaAndStorageView({
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="royal-glass rounded-2xl p-5 lg:col-span-7">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
-            <div className="flex items-center gap-2">
-              <Sheet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-              <h3 className="text-sm font-bold text-violet-950 dark:text-white">
-                {pickLang(
-                  lang,
-                  'Google Sheets සහ Google Apps Script සම්බන්ධතාව',
-                  'Google Sheets மற்றும் Apps Script இணைப்பு',
-                  'Google Sheets Database & Apps Script Sync'
-                )}
-              </h3>
-            </div>
+        {isSuperAdmin && (
+          <div className="royal-glass rounded-2xl p-5 lg:col-span-7">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+              <div className="flex items-center gap-2">
+                <Sheet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <h3 className="text-sm font-bold text-violet-950 dark:text-white">
+                  {pickLang(
+                    lang,
+                    'Google Sheets සහ Google Apps Script සම්බන්ධතාව',
+                    'Google Sheets மற்றும் Apps Script இணைப்பு',
+                    'Google Sheets Database & Apps Script Sync'
+                  )}
+                </h3>
+              </div>
 
-            {workspaceToken ? (
-              <div className="flex items-center gap-3 text-xs">
-                <span className="font-semibold text-emerald-700 dark:text-emerald-400">{workspaceEmail}</span>
+              {workspaceToken ? (
+                <div className="flex items-center gap-3 text-xs">
+                  <span className="font-semibold text-emerald-700 dark:text-emerald-400">{workspaceEmail}</span>
+                  <button
+                    type="button"
+                    onClick={() => void onGoogleSignOut()}
+                    className="rounded-lg border border-violet-300 px-2.5 py-1 text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
+                  >
+                    {pickLang(lang, 'විසන්ධි කරන්න', 'துண்டி', 'Disconnect')}
+                  </button>
+                </div>
+              ) : (
                 <button
                   type="button"
-                  onClick={() => void onGoogleSignOut()}
-                  className="rounded-lg border border-violet-300 px-2.5 py-1 text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
+                  onClick={() => void onGoogleSignIn()}
+                  className="inline-flex items-center gap-2 rounded-xl border border-violet-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 shadow-xs hover:bg-violet-50"
                 >
-                  {pickLang(lang, 'විසන්ධි කරන්න', 'துண்டி', 'Disconnect')}
+                  <svg className="h-4 w-4" viewBox="0 0 48 48" aria-hidden="true">
+                    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                    <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                  </svg>
+                  <span>{pickLang(lang, 'Google ගිණුම සම්බන්ධ කරන්න', 'Google இணைக்கவும்', 'Sign in with Google')}</span>
                 </button>
+              )}
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <p className="mb-1.5 text-xs font-semibold text-violet-900 dark:text-amber-300">
+                  {pickLang(
+                    lang,
+                    'නිර්දේශිත ක්‍රමය (Cloudflare + GitHub): Google Apps Script Web App URL',
+                    'பரிந்துரைக்கப்பட்ட முறை: Google Apps Script Web App URL',
+                    'Recommended Serverless Link (Cloudflare + GitHub): Google Apps Script Web App URL'
+                  )}
+                </p>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    type="text"
+                    value={gasUrlInput}
+                    onChange={(e) => onGasUrlInputChange(e.target.value)}
+                    placeholder="https://script.google.com/macros/s/.../exec"
+                    className="flex-1 rounded-xl border border-violet-200 bg-white/90 px-3 py-2 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={!gasUrlInput.trim()}
+                    onClick={() => void onSyncFromAppsScript()}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-40"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {pickLang(lang, 'GAS හරහා දත්ත ලබාගන්න', 'GAS மூலம் இணை', 'Sync via Apps Script')}
+                  </button>
+                </div>
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void onGoogleSignIn()}
-                className="inline-flex items-center gap-2 rounded-xl border border-violet-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 shadow-xs hover:bg-violet-50"
-              >
-                <svg className="h-4 w-4" viewBox="0 0 48 48" aria-hidden="true">
-                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-                </svg>
-                <span>{pickLang(lang, 'Google ගිණුම සම්බන්ධ කරන්න', 'Google இணைக்கவும்', 'Sign in with Google')}</span>
-              </button>
-            )}
+
+              <div className="border-t border-violet-200/60 pt-3 dark:border-violet-800">
+                <p className="mb-1.5 text-xs text-violet-700/80 dark:text-violet-300">
+                  {pickLang(
+                    lang,
+                    'විකල්ප: Google Sheet ID / URL (Google OAuth සමඟ)',
+                    'மாற்று: Google Sheet ID / URL',
+                    'Optional Direct Google Sheet URL / ID (with Google OAuth)'
+                  )}
+                </p>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    type="text"
+                    value={spreadsheetInput}
+                    onChange={(e) => onSpreadsheetInputChange(e.target.value)}
+                    placeholder="https://docs.google.com/spreadsheets/d/..."
+                    className="flex-1 rounded-xl border border-violet-200 bg-white/90 px-3 py-2 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={!workspaceToken || !spreadsheetInput.trim()}
+                    onClick={() => void onSyncFromGoogleSheet()}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-violet-300 px-4 py-2 text-xs font-semibold text-violet-900 hover:bg-violet-50 disabled:opacity-40 dark:border-violet-700 dark:text-violet-200"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {pickLang(lang, 'Sheet දත්ත ලබාගන්න', 'Sheet தரவு பெறு', 'Read Sheet Data')}
+                  </button>
+                </div>
+              </div>
+
+              {sheetSyncStatus && <p className="text-xs font-semibold text-violet-800 dark:text-amber-300">{sheetSyncStatus}</p>}
+            </div>
           </div>
+        )}
 
-          <div className="space-y-4">
-            <div>
-              <p className="mb-1.5 text-xs font-semibold text-violet-900 dark:text-amber-300">
-                {pickLang(
-                  lang,
-                  'නිර්දේශිත ක්‍රමය (Cloudflare + GitHub): Google Apps Script Web App URL',
-                  'பரிந்துரைக்கப்பட்ட முறை: Google Apps Script Web App URL',
-                  'Recommended Serverless Link (Cloudflare + GitHub): Google Apps Script Web App URL'
-                )}
-              </p>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <input
-                  type="text"
-                  value={gasUrlInput}
-                  onChange={(e) => onGasUrlInputChange(e.target.value)}
-                  placeholder="https://script.google.com/macros/s/.../exec"
-                  className="flex-1 rounded-xl border border-violet-200 bg-white/90 px-3 py-2 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                />
-                <button
-                  type="button"
-                  disabled={!gasUrlInput.trim()}
-                  onClick={() => void onSyncFromAppsScript()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-40"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  {pickLang(lang, 'GAS හරහා දත්ත ලබාගන්න', 'GAS மூலம் இணை', 'Sync via Apps Script')}
-                </button>
-              </div>
-            </div>
-
-            <div className="border-t border-violet-200/60 pt-3 dark:border-violet-800">
-              <p className="mb-1.5 text-xs text-violet-700/80 dark:text-violet-300">
-                {pickLang(
-                  lang,
-                  'විකල්ප: Google Sheet ID / URL (Google OAuth සමඟ)',
-                  'மாற்று: Google Sheet ID / URL',
-                  'Optional Direct Google Sheet URL / ID (with Google OAuth)'
-                )}
-              </p>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <input
-                  type="text"
-                  value={spreadsheetInput}
-                  onChange={(e) => onSpreadsheetInputChange(e.target.value)}
-                  placeholder="https://docs.google.com/spreadsheets/d/..."
-                  className="flex-1 rounded-xl border border-violet-200 bg-white/90 px-3 py-2 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                />
-                <button
-                  type="button"
-                  disabled={!workspaceToken || !spreadsheetInput.trim()}
-                  onClick={() => void onSyncFromGoogleSheet()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-violet-300 px-4 py-2 text-xs font-semibold text-violet-900 hover:bg-violet-50 disabled:opacity-40 dark:border-violet-700 dark:text-violet-200"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  {pickLang(lang, 'Sheet දත්ත ලබාගන්න', 'Sheet தரவு பெறு', 'Read Sheet Data')}
-                </button>
-              </div>
-            </div>
-
-            {sheetSyncStatus && <p className="text-xs font-semibold text-violet-800 dark:text-amber-300">{sheetSyncStatus}</p>}
-          </div>
-        </div>
-
-        {/* Google Drive 5GB Remaining Monitor */}
-        <div className="royal-glass rounded-2xl p-5 lg:col-span-5">
-          <div className="mb-3 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+        {/* Google Drive 5GB Remaining Monitor & Login-Free App Folder Downloads */}
+        <div className={`royal-glass rounded-2xl p-5 ${isSuperAdmin ? 'lg:col-span-5' : 'lg:col-span-12'}`}>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
             <div className="flex items-center gap-2">
               <HardDrive className="h-4 w-4 text-violet-700 dark:text-amber-400" />
               <h3 className="text-sm font-bold text-violet-950 dark:text-white">
                 {pickLang(lang, 'Google Drive ධාරිතාව (5GB අනතුරු ඇඟවීම)', 'Google Drive சேமிப்பு (5GB எச்சரிக்கை)', 'Google Drive Storage & 5GB Warning')}
               </h3>
             </div>
-            {workspaceToken && (
+            {(hasGasConnection || workspaceToken) && (
               <button
                 type="button"
-                onClick={() => void handleRefreshQuotaAndFolders()}
-                disabled={busy}
-                className="text-xs font-semibold text-violet-700 hover:underline dark:text-amber-300"
+                onClick={() => void handleRefreshQuotaAndFolders(false)}
+                disabled={driveFoldersLoading}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-violet-700 hover:underline disabled:opacity-50 dark:text-amber-300"
               >
-                {pickLang(lang, 'පරීක්ෂා කරන්න', 'சரிபார்', 'Check Quota')}
+                <RefreshCw className={`h-3 w-3 ${driveFoldersLoading ? 'animate-spin' : ''}`} />
+                {pickLang(lang, 'පරීක්ෂා කරන්න', 'சரிபார்', 'Refresh Folders')}
               </button>
             )}
           </div>
@@ -503,9 +985,241 @@ export function DriveMediaAndStorageView({
                   />
                 </div>
               )}
+            </div>
+          ) : (
+            <p className="text-xs text-violet-700/80 dark:text-violet-300">
+              {hasGasConnection
+                ? pickLang(
+                    lang,
+                    'Google Drive ධාරිතාව සහ ෆෝල්ඩර පරීක්ෂා කිරීමට "පරීක්ෂා කරන්න" ක්ලික් කරන්න.',
+                    'Google Drive கோப்புறைகளைச் சரிபார்க்க "சரிபார்" ஐக் கிளிக் செய்க.',
+                    'Click "Refresh Folders" to inspect Google Drive quota and download linked folders without Google login.'
+                  )
+                : pickLang(
+                    lang,
+                    'Google Apps Script සම්බන්ධතාව Super Admin විසින් සැකසූ පසු Google ගිණුමකින් තොරවම App Drive ෆෝල්ඩර බාගත කළ හැක.',
+                    'Super Admin Apps Script இணைப்பை அமைத்த பின் Google உள்நுழைவு இன்றி கோப்புறைகளைப் பதிவிறக்கலாம்.',
+                    'Once the Super Admin connects the Apps Script Web App URL, app Drive folders can be downloaded here without signing into Google.'
+                  )}
+            </p>
+          )}
 
-              {driveFolders && (
-                <div className="space-y-1 border-t border-violet-200/70 pt-2 text-[11px] text-violet-800 dark:border-violet-800 dark:text-violet-200">
+          {/* App-Linked Google Drive Folder Download Panel (Unlocked ONLY on 5GB Warning + Auto-Free Space) */}
+          <div className="mt-4 space-y-2.5 border-t border-violet-200/70 pt-3 dark:border-violet-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-violet-950 dark:text-amber-200">
+                <FolderArchive className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                <span>
+                  {pickLang(
+                    lang,
+                    'App Google Drive ෆෝල්ඩර බාගත කිරීම (5GB අනතුරු ඇඟවීමේදී පමණි)',
+                    'App Google Drive கோப்புறை பதிவிறக்கம் (5GB எச்சரிக்கையின் போது மட்டும்)',
+                    'App Drive Folder Backup & Auto-Cleanup (5GB Warning Only)'
+                  )}
+                </span>
+              </div>
+
+              {driveListing && driveListing.folders.some((f) => f.fileCount > 0) && (
+                <button
+                  type="button"
+                  disabled={!canDownloadAndFreeDrive || Boolean(driveDownloadProgress) || driveFoldersLoading}
+                  onClick={() => {
+                    const foldersWithFiles = driveListing.folders.filter((f) => f.fileCount > 0);
+                    const fileCount = foldersWithFiles.reduce((sum, f) => sum + f.fileCount, 0);
+                    const totalBytes = foldersWithFiles.reduce((sum, f) => sum + f.totalBytes, 0);
+                    const stamp = new Date().toISOString().slice(0, 10);
+                    setPendingDownloadCleanup({
+                      kind: 'zip',
+                      folders: foldersWithFiles,
+                      zipName: `Matara_LA_System_${stamp}.zip`,
+                      fileCount,
+                      totalBytes,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow-xs hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {canDownloadAndFreeDrive ? <Download className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                  {pickLang(lang, 'සියලුම ෆෝල්ඩර (.zip)', 'அனைத்து கோப்புறைகள் (.zip)', 'Download All (.zip)')}
+                </button>
+              )}
+            </div>
+
+            {!canDownloadAndFreeDrive && (
+              <div className="flex items-start gap-2 rounded-xl border border-violet-200 bg-violet-50/80 px-3 py-2 text-[11px] text-violet-900 dark:border-violet-800 dark:bg-violet-950/60 dark:text-violet-200">
+                <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-amber-400" />
+                <span>
+                  {pickLang(
+                    lang,
+                    'බාගත කිරීම අගුළු දමා ඇත: Google Drive ඉතිරි ධාරිතාව 5GB ට වඩා අඩු වී (5GB අනතුරු ඇඟවීම) ලැබුණු පසු පමණක් ෆෝල්ඩර බාගත කර Google Drive ඉඩ ස්වයංක්‍රීයව නිදහස් කිරීමට හැකි වේ.',
+                    'பதிவிறக்கம் பூட்டப்பட்டுள்ளது: Google Drive மீதமுள்ள இடம் 5GB க்குக் கீழ் குறைந்து (5GB எச்சரிக்கை) வந்த பின் மட்டுமே பதிவிறக்கி Drive இடத்தை தானாக விடுவிக்கலாம்.',
+                    'Download locked: Folder backup & auto-cleanup unlocks only after Google Drive remaining space drops to 5 GB or less (5GB Warning).'
+                  )}
+                </span>
+              </div>
+            )}
+
+            {canDownloadAndFreeDrive && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-3 text-[11px] text-amber-950 dark:border-amber-600/50 dark:bg-amber-950/40 dark:text-amber-100">
+                <p className="flex items-center gap-1.5 font-bold text-amber-900 dark:text-amber-200">
+                  <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  {pickLang(
+                    lang,
+                    '5GB අනතුරු ඇඟවීම සක්‍රියයි — බාගත කරන ගොනු ආරක්ෂිතව සුරැකීමේ උපදෙස්:',
+                    '5GB எச்சரிக்கை செயலில் — பதிவிறக்கிய கோப்புகளை பாதுகாக்கும் வழிமுறைகள்:',
+                    '5GB Warning Active — Backup Preservation & Auto-Space Recovery Guide:'
+                  )}
+                </p>
+                <ul className="mt-1.5 list-disc space-y-1 pl-4 leading-relaxed">
+                  <li>
+                    {pickLang(
+                      lang,
+                      'බාගත කළ පසු Drive හි එම ගොනු ස්වයංක්‍රීයව ඉවත් වී Google Drive ඉඩ නැවත නිදහස් වේ.',
+                      'பதிவிறக்கிய பின் அந்தக் கோப்புகள் Drive இலிருந்து தானாக நீக்கப்பட்டு இடம் விடுவிக்கப்படும்.',
+                      'Once downloaded, backed-up files are automatically cleared from Google Drive to restore free space.'
+                    )}
+                  </li>
+                  <li>
+                    {pickLang(
+                      lang,
+                      'බාගත වූ .zip ගොනුව විවෘත කර පිඹුරු, ඡායාරූප සහ ලේඛන නිවැරදිව ඇතුළත් දැයි පළමුව පරීක්ෂා කරන්න.',
+                      'பதிவிறக்கிய .zip கோப்பைத் திறந்து அனைத்து ஆவணங்களும் உள்ளதா எனச் சரிபார்க்கவும்.',
+                      'Open and verify the downloaded .zip archive contains all plans, photos, and documents.'
+                    )}
+                  </li>
+                  <li>
+                    {pickLang(
+                      lang,
+                      'පිටපත් 2ක් තබාගන්න: කාර්යාලීය පරිගණකයේ ආරක්ෂිත ෆෝල්ඩරයක සහ බාහිර Hard Drive / Pen Drive එකක වෙනම සුරක්ෂිත කරන්න.',
+                      'இரண்டு நகல்களைப் பாதுகாக்கவும்: அலுவலகக் கணினி மற்றும் வெளிப்புற Hard Drive / Pen Drive இல் சேமிக்கவும்.',
+                      'Keep 2 copies: save on the office computer and a separate external Hard Drive / Pen Drive.'
+                    )}
+                  </li>
+                  <li>
+                    {pickLang(
+                      lang,
+                      'Google Sheet දත්ත වගු (ව්‍යාපෘති, බිම් කොටස්, වන්දි, ගෙවීම්) කිසිවක් මැකෙන්නේ නැත — Drive ගොනු පමණක් ඉඩ නිදහස් කිරීමට ඉවත් කෙරේ.',
+                      'Google Sheet தரவுகள் எதுவும் நீக்கப்படாது — Drive கோப்புகள் மட்டுமே இடத்தை விடுவிக்க அகற்றப்படும்.',
+                      'Google Sheet tables remain untouched — only backed-up Drive files are cleared for space.'
+                    )}
+                  </li>
+                </ul>
+              </div>
+            )}
+
+            {driveDownloadProgress && (
+              <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-950 dark:border-amber-600/50 dark:bg-amber-950/50 dark:text-amber-200">
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-amber-600" />
+                <span>{driveDownloadProgress}</span>
+              </div>
+            )}
+
+            {driveCleanupSuccess && (
+              <div className="flex items-start gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-900 dark:border-emerald-700/50 dark:bg-emerald-950/50 dark:text-emerald-200">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                <span>{driveCleanupSuccess}</span>
+              </div>
+            )}
+
+            {driveFolderErr && (
+              <div className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-900 dark:border-rose-700/50 dark:bg-rose-950/60 dark:text-rose-200">
+                {driveFolderErr}
+              </div>
+            )}
+
+            {driveListing ? (
+              <div className="divide-y divide-violet-100 rounded-xl border border-violet-200/70 bg-white/60 dark:divide-violet-800/60 dark:border-violet-800 dark:bg-violet-950/40">
+                {driveListing.folders.map((folder) => {
+                  const isExpanded = expandedFolderKey === folder.key;
+                  return (
+                    <div key={folder.key} className="px-3 py-2 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedFolderKey(isExpanded ? null : folder.key)}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-semibold text-violet-950 hover:text-violet-700 dark:text-violet-100"
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                          )}
+                          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                          <span className="truncate">{folder.name}</span>
+                          <span className="ml-1 shrink-0 rounded-md bg-violet-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-violet-800 dark:bg-violet-900 dark:text-amber-200">
+                            {folder.fileCount} · {formatBytesShort(folder.totalBytes)}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={!canDownloadAndFreeDrive || folder.fileCount === 0 || Boolean(driveDownloadProgress)}
+                          onClick={() => {
+                            const stamp = new Date().toISOString().slice(0, 10);
+                            setPendingDownloadCleanup({
+                              kind: 'zip',
+                              folders: [folder],
+                              zipName: `${folder.name}_${stamp}.zip`,
+                              fileCount: folder.fileCount,
+                              totalBytes: folder.totalBytes,
+                            });
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-violet-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-violet-900 hover:bg-violet-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-violet-700 dark:bg-violet-900/60 dark:text-amber-200"
+                        >
+                          {canDownloadAndFreeDrive ? <Download className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+                          {pickLang(lang, 'බාගන්න (.zip)', 'பதிவிறக்கு (.zip)', 'Download (.zip)')}
+                        </button>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="mt-2 space-y-1 border-t border-violet-100 pt-2 pl-5 dark:border-violet-800/70">
+                          {folder.files.length === 0 ? (
+                            <p className="text-[10px] text-violet-600 dark:text-violet-400">
+                              {pickLang(lang, 'ගොනු නොමැත', 'கோப்புகள் இல்லை', 'No files in folder')}
+                            </p>
+                          ) : (
+                            folder.files.map((f) => {
+                              const statusTag = driveFileClassification.classifyFile(f, folder.key);
+                              return (
+                                <div key={f.id} className="flex items-center justify-between gap-2 py-0.5">
+                                  <span className="flex min-w-0 items-center gap-1.5 truncate text-[11px] text-violet-800 dark:text-violet-200" title={f.name}>
+                                    <span className="truncate">{f.name}</span>
+                                    <span className="shrink-0 font-mono text-[10px] text-violet-500">
+                                      ({formatBytesShort(f.size)})
+                                    </span>
+                                    <span
+                                      className={`shrink-0 rounded px-1.5 py-0.2 text-[9px] font-bold ${
+                                        statusTag === 'completed'
+                                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
+                                          : 'bg-violet-100 text-violet-800 dark:bg-violet-900/60 dark:text-violet-200'
+                                      }`}
+                                    >
+                                      {statusTag === 'completed'
+                                        ? pickLang(lang, 'සම්පූර්ණයි', 'நிறைவு', 'Completed')
+                                        : pickLang(lang, 'සක්‍රිය', 'செயலில்', 'Active')}
+                                    </span>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={!canDownloadAndFreeDrive || Boolean(driveDownloadProgress)}
+                                    onClick={() => setPendingDownloadCleanup({ kind: 'single', file: f, folderKey: folder.key })}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold text-violet-700 hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-amber-300 dark:hover:bg-violet-900"
+                                  >
+                                    {canDownloadAndFreeDrive ? <Download className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+                                    {pickLang(lang, 'බාගන්න', 'பதிவிறக்கு', 'Download')}
+                                  </button>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              driveFolders && (
+                <div className="space-y-1 text-[11px] text-violet-800 dark:text-violet-200">
                   <p className="flex items-center gap-1.5 font-medium">
                     <FolderOpen className="h-3.5 w-3.5 text-amber-600" /> Matara_LA_System / Survey_Plans
                   </p>
@@ -519,18 +1233,9 @@ export function DriveMediaAndStorageView({
                     <FolderOpen className="h-3.5 w-3.5 text-amber-600" /> Matara_LA_System / Monthly_Backups
                   </p>
                 </div>
-              )}
-            </div>
-          ) : (
-            <p className="text-xs text-violet-700/80 dark:text-violet-300">
-              {pickLang(
-                lang,
-                'Apps Script හෝ Google සම්බන්ධ කළ පසු Drive ෆෝල්ඩර (Survey_Plans, Parcel_Before_After_Photos, Monthly_Backups) සහ 5GB අනතුරු ඇඟවීම ස්වයංක්‍රීයව ක්‍රියාත්මක වේ.',
-                'Apps Script அல்லது Google இணைத்த பின் 5GB எச்சரிக்கை தானாக இயங்கும்.',
-                'Sync via Apps Script or Google Sign-In to automatically monitor the 5 GB storage alert and separate Drive folders.'
-              )}
-            </p>
-          )}
+              )
+            )}
+          </div>
         </div>
       </div>
 
@@ -743,22 +1448,35 @@ export function DriveMediaAndStorageView({
                               />
                             </button>
                           )}
-                          <div className="flex items-center justify-between gap-2 p-2 text-[11px]">
-                            <span className="truncate font-semibold text-violet-950 dark:text-white">{item.name}</span>
-                            <div className="flex shrink-0 items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setPreviewItem({ item, subtitle: selectedParcel?.parcel_number || '' })}
-                                className="inline-flex items-center gap-1 font-semibold text-violet-700 hover:underline dark:text-amber-300"
-                              >
-                                <Eye className="h-3 w-3" /> {pickLang(lang, 'බලන්න', 'பார்', 'View')}
-                              </button>
-                              {item.webViewLink && (
-                                <a href={item.webViewLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-violet-700 hover:underline dark:text-amber-300">
-                                  Drive <ExternalLink className="h-3 w-3" />
-                                </a>
-                              )}
+                          <div className="space-y-1 p-2 text-[11px]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-semibold text-violet-950 dark:text-white">{item.name}</span>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewItem({ item, subtitle: selectedParcel?.parcel_number || '' })}
+                                  className="inline-flex items-center gap-1 font-semibold text-violet-700 hover:underline dark:text-amber-300"
+                                >
+                                  <Eye className="h-3 w-3" /> {pickLang(lang, 'බලන්න', 'பார்', 'View')}
+                                </button>
+                                {item.webViewLink && (
+                                  <a href={item.webViewLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-violet-700 hover:underline dark:text-amber-300">
+                                    Drive <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                )}
+                              </div>
                             </div>
+                            {item.archivedToZipAt && (
+                              <p className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                                <FolderArchive className="h-3 w-3" />
+                                {pickLang(
+                                  lang,
+                                  `ZIP Backup ලෙස බාගත කර ඇත (${item.archiveZipName || item.archivedToZipAt})`,
+                                  `ZIP காப்பாகப் பதிவிறக்கப்பட்டது (${item.archiveZipName || item.archivedToZipAt})`,
+                                  `Archived in ZIP Backup (${item.archiveZipName || item.archivedToZipAt})`
+                                )}
+                              </p>
+                            )}
                           </div>
                         </div>
                       );
@@ -798,22 +1516,35 @@ export function DriveMediaAndStorageView({
                               />
                             </button>
                           )}
-                          <div className="flex items-center justify-between gap-2 p-2 text-[11px]">
-                            <span className="truncate font-semibold text-violet-950 dark:text-white">{item.name}</span>
-                            <div className="flex shrink-0 items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setPreviewItem({ item, subtitle: selectedParcel?.parcel_number || '' })}
-                                className="inline-flex items-center gap-1 font-semibold text-violet-700 hover:underline dark:text-amber-300"
-                              >
-                                <Eye className="h-3 w-3" /> {pickLang(lang, 'බලන්න', 'பார்', 'View')}
-                              </button>
-                              {item.webViewLink && (
-                                <a href={item.webViewLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-violet-700 hover:underline dark:text-amber-300">
-                                  Drive <ExternalLink className="h-3 w-3" />
-                                </a>
-                              )}
+                          <div className="space-y-1 p-2 text-[11px]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-semibold text-violet-950 dark:text-white">{item.name}</span>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewItem({ item, subtitle: selectedParcel?.parcel_number || '' })}
+                                  className="inline-flex items-center gap-1 font-semibold text-violet-700 hover:underline dark:text-amber-300"
+                                >
+                                  <Eye className="h-3 w-3" /> {pickLang(lang, 'බලන්න', 'பார்', 'View')}
+                                </button>
+                                {item.webViewLink && (
+                                  <a href={item.webViewLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-violet-700 hover:underline dark:text-amber-300">
+                                    Drive <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                )}
+                              </div>
                             </div>
+                            {item.archivedToZipAt && (
+                              <p className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                                <FolderArchive className="h-3 w-3" />
+                                {pickLang(
+                                  lang,
+                                  `ZIP Backup ලෙස බාගත කර ඇත (${item.archiveZipName || item.archivedToZipAt})`,
+                                  `ZIP காப்பாகப் பதிவிறக்கப்பட்டது (${item.archiveZipName || item.archivedToZipAt})`,
+                                  `Archived in ZIP Backup (${item.archiveZipName || item.archivedToZipAt})`
+                                )}
+                              </p>
+                            )}
                           </div>
                         </div>
                       );
@@ -961,6 +1692,17 @@ export function DriveMediaAndStorageView({
                               <p className="mt-0.5 text-[10px] text-violet-600/90 dark:text-violet-400">
                                 {sp.uploadedAt} · {sp.notes || 'Survey Plan'}
                               </p>
+                              {sp.archivedToZipAt && (
+                                <p className="mt-1 inline-flex items-center gap-1 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                                  <FolderArchive className="h-3 w-3" />
+                                  {pickLang(
+                                    lang,
+                                    `ZIP Backup ලෙස බාගත කර ඇත (${sp.archiveZipName || sp.archivedToZipAt})`,
+                                    `ZIP காப்பாகப் பதிவிறக்கப்பட்டது (${sp.archiveZipName || sp.archivedToZipAt})`,
+                                    `Archived in ZIP Backup (${sp.archiveZipName || sp.archivedToZipAt})`
+                                  )}
+                                </p>
+                              )}
                             </div>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
@@ -1031,6 +1773,17 @@ export function DriveMediaAndStorageView({
                           <p className="text-violet-700 dark:text-violet-300">
                             {sp.uploadedAt} · {sp.notes || 'Survey Plan'}
                           </p>
+                          {sp.archivedToZipAt && (
+                            <p className="mt-1 inline-flex items-center gap-1 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                              <FolderArchive className="h-3 w-3" />
+                              {pickLang(
+                                lang,
+                                `ZIP Backup ලෙස බාගත කර ඇත (${sp.archiveZipName || sp.archivedToZipAt})`,
+                                `ZIP காப்பாகப் பதிவிறக்கப்பட்டது (${sp.archiveZipName || sp.archivedToZipAt})`,
+                                `Archived in ZIP Backup (${sp.archiveZipName || sp.archivedToZipAt})`
+                              )}
+                            </p>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
@@ -1119,12 +1872,19 @@ export function DriveMediaAndStorageView({
                 <div className="p-8 text-center text-xs text-violet-800 dark:text-violet-200">
                   <FileText className="mx-auto mb-2 h-8 w-8 text-violet-500" />
                   <p>
-                    {pickLang(
-                      lang,
-                      'මෙම ගොනුවේ පෙරදසුන ලබාගැනීමට Google Drive සම්බන්ධතාව හෝ රූප ගොනුවක් (JPG/PNG) අවශ්‍ය වේ.',
-                      'இந்தக் கோப்பைப் பார்க்க Google Drive இணைப்பு அல்லது படக் கோப்பு (JPG/PNG) தேவை.',
-                      'Preview requires a linked Google Drive file or an image file (JPG/PNG).'
-                    )}
+                    {previewItem.item.archivedToZipAt
+                      ? pickLang(
+                          lang,
+                          `මෙම ගොනුව Google Drive ඉඩ නිදහස් කිරීම සඳහා ZIP Backup (${previewItem.item.archiveZipName || previewItem.item.archivedToZipAt}) ලෙස බාගත කර සුරක්ෂිත කර ඇත.`,
+                          `இந்தக் கோப்பு ZIP காப்பாக (${previewItem.item.archiveZipName || previewItem.item.archivedToZipAt}) பதிவிறக்கப்பட்டுள்ளது.`,
+                          `This file was archived to ZIP Backup (${previewItem.item.archiveZipName || previewItem.item.archivedToZipAt}) to free Google Drive space.`
+                        )
+                      : pickLang(
+                          lang,
+                          'මෙම ගොනුවේ පෙරදසුන ලබාගැනීමට Google Drive සම්බන්ධතාව හෝ රූප ගොනුවක් (JPG/PNG) අවශ්‍ය වේ.',
+                          'இந்தக் கோப்பைப் பார்க்க Google Drive இணைப்பு அல்லது படக் கோப்பு (JPG/PNG) தேவை.',
+                          'Preview requires a linked Google Drive file or an image file (JPG/PNG).'
+                        )}
                   </p>
                 </div>
               )}
@@ -1165,6 +1925,179 @@ export function DriveMediaAndStorageView({
           </div>
         </div>
       )}
+
+      {pendingDownloadCleanup && (() => {
+        const candidateFiles =
+          pendingDownloadCleanup.kind === 'zip'
+            ? pendingDownloadCleanup.folders.flatMap((fol) =>
+                fol.files.map((f) => ({
+                  file: f,
+                  status: driveFileClassification.classifyFile(f, fol.key),
+                }))
+              )
+            : [
+                {
+                  file: pendingDownloadCleanup.file,
+                  status: driveFileClassification.classifyFile(
+                    pendingDownloadCleanup.file,
+                    pendingDownloadCleanup.folderKey
+                  ),
+                },
+              ];
+        const completedFiles = candidateFiles.filter((c) => c.status === 'completed');
+        const activeFiles = candidateFiles.filter((c) => c.status !== 'completed');
+        const completedBytes = completedFiles.reduce((sum, c) => sum + (c.file.size || 0), 0);
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-violet-950/65 p-4 backdrop-blur-sm">
+            <div className="royal-glass w-full max-w-lg rounded-2xl p-5 shadow-2xl">
+              <div className="flex items-center gap-2 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+                <ShieldCheck className="h-5 w-5 text-amber-600 dark:text-amber-400" />
+                <h4 className="text-sm font-bold text-violet-950 dark:text-white">
+                  {pickLang(
+                    lang,
+                    'බාගත කිරීම සහ Google Drive ඉඩ නිදහස් කිරීම තෝරන්න',
+                    'பதிவிறக்கம் & Google Drive இடம் விடுவிப்பதைத் தேர்ந்தெடுக்கவும்',
+                    'Download & Selective Google Drive Space Recovery'
+                  )}
+                </h4>
+              </div>
+              <div className="mt-3 space-y-3 text-xs text-violet-900 dark:text-violet-100">
+                <p className="font-semibold">
+                  {pendingDownloadCleanup.kind === 'zip'
+                    ? `${pendingDownloadCleanup.zipName} (${pendingDownloadCleanup.fileCount} files · ${formatBytesShort(pendingDownloadCleanup.totalBytes)})`
+                    : `${pendingDownloadCleanup.file.name} (${formatBytesShort(pendingDownloadCleanup.file.size)})`}
+                </p>
+
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-violet-300 bg-white/80 p-3 dark:border-violet-700 dark:bg-violet-950/70">
+                  <input
+                    type="checkbox"
+                    checked={removeFromDriveAfterDownload}
+                    onChange={(e) => setRemoveFromDriveAfterDownload(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-violet-400 text-violet-700 focus:ring-amber-500"
+                  />
+                  <span className="font-semibold text-violet-950 dark:text-white">
+                    {pickLang(
+                      lang,
+                      'බාගත කළ පසු තෝරාගත් ගොනු Google Drive වෙතින් ඉවත් කර ඉඩ නිදහස් කරන්න',
+                      'பதிவிறக்கிய பின் தேர்ந்தெடுத்த கோப்புகளை Google Drive இலிருந்து நீக்கவும்',
+                      'Remove selected files from Google Drive after download to free space'
+                    )}
+                  </span>
+                </label>
+
+                {removeFromDriveAfterDownload && (
+                  <div className="space-y-2 rounded-xl border border-violet-200 bg-violet-50/70 p-3 text-[11px] dark:border-violet-800 dark:bg-violet-950/50">
+                    <label className="flex cursor-pointer items-start gap-2">
+                      <input
+                        type="radio"
+                        name="cleanupScopeMode"
+                        checked={cleanupScopeMode === 'completed_only'}
+                        onChange={() => setCleanupScopeMode('completed_only')}
+                        className="mt-0.5 h-3.5 w-3.5 text-violet-700"
+                      />
+                      <div>
+                        <p className="font-bold text-emerald-900 dark:text-emerald-300">
+                          {pickLang(
+                            lang,
+                            'සම්පූර්ණ වූ (Completed) ව්‍යාපෘති වල ගොනු පමණක් Drive වෙතින් ඉවත් කරන්න (නිර්දේශිතයි)',
+                            'நிறைவடைந்த (Completed) திட்டங்களின் கோப்புகளை மட்டும் Drive இலிருந்து நீக்கு (பரிந்துரை)',
+                            'Remove ONLY Completed project files from Drive (Recommended)'
+                          )}
+                        </p>
+                        <p className="mt-0.5 text-violet-700 dark:text-violet-300">
+                          {pickLang(
+                            lang,
+                            `ඉවත් වන ගොනු: ${completedFiles.length} (${formatBytesShort(completedBytes)}) · දැනට වැඩ කෙරෙන ව්‍යාපෘති ගොනු ${activeFiles.length}ක් Drive හි ආරක්ෂිතව තබාගැනේ.`,
+                            `நீக்கப்படுபவை: ${completedFiles.length} (${formatBytesShort(completedBytes)}) · செயலில் உள்ள ${activeFiles.length} கோப்புகள் Drive இல் பாதுகாக்கப்படும்.`,
+                            `Cleared: ${completedFiles.length} file(s) (${formatBytesShort(completedBytes)}) · Active files kept safely on Drive: ${activeFiles.length}`
+                          )}
+                        </p>
+                      </div>
+                    </label>
+
+                    <label className="flex cursor-pointer items-start gap-2 border-t border-violet-200/70 pt-2 dark:border-violet-800">
+                      <input
+                        type="radio"
+                        name="cleanupScopeMode"
+                        checked={cleanupScopeMode === 'all_downloaded'}
+                        onChange={() => setCleanupScopeMode('all_downloaded')}
+                        className="mt-0.5 h-3.5 w-3.5 text-violet-700"
+                      />
+                      <div>
+                        <p className="font-bold text-violet-950 dark:text-white">
+                          {pickLang(
+                            lang,
+                            `බාගත කළ සියලුම ගොනු (${candidateFiles.length}) Drive වෙතින් ඉවත් කරන්න`,
+                            `பதிவிறக்கிய அனைத்து கோப்புகளையும் (${candidateFiles.length}) Drive இலிருந்து நீக்கு`,
+                            `Remove ALL downloaded files (${candidateFiles.length}) from Drive`
+                          )}
+                        </p>
+                        <p className="mt-0.5 text-violet-700 dark:text-violet-300">
+                          {pickLang(
+                            lang,
+                            'කුඩා thumbnail රූප සහ "ZIP Backup ලෙස බාගත කර ඇත" සටහන් App තුළ ඉතිරි වේ.',
+                            'சிறிய preview படங்கள் & "ZIP Backup" குறிப்புகள் App இல் இருக்கும்.',
+                            'Small image thumbnails & "Archived in ZIP Backup" notes stay visible in the app.'
+                          )}
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-[11px] text-amber-950 dark:border-amber-600/50 dark:bg-amber-950/50 dark:text-amber-100">
+                  <p className="font-bold">
+                    {pickLang(
+                      lang,
+                      'ආරක්ෂිතව සුරැකීමේ උපදෙස්:',
+                      'பாதுகாப்பு வழிமுறைகள்:',
+                      'Important Preservation Instructions:'
+                    )}
+                  </p>
+                  <ul className="mt-1 list-disc space-y-1 pl-4">
+                    <li>
+                      {pickLang(
+                        lang,
+                        'රූප ගොනු සඳහා කුඩා preview රූප හා "ZIP Backup ලෙස බාගත කර ඇත" සටහන් Google Sheet තුළ සුරැකෙන අතර KML මායිම් නොවෙනස්ව පවතී.',
+                        'சிறிய preview படங்கள், "ZIP Backup" குறிப்புகள் மற்றும் KML எல்லைகள் மாறாமல் இருக்கும்.',
+                        'Small thumbnails, "Archived in ZIP Backup" notes, and KML polygons remain preserved in Google Sheets.'
+                      )}
+                    </li>
+                    <li>
+                      {pickLang(
+                        lang,
+                        'බාගත වූ ගොනුව විවෘත කර පරීක්ෂා කිරීමෙන් පසු කාර්යාල පරිගණකයේ සහ බාහිර Hard Drive / Pen Drive එකක ආරක්ෂිතව පිටපත් කර තබන්න.',
+                        'பதிவிறக்கிய கோப்பைச் சரிபார்த்த பின் அலுவலகக் கணினி மற்றும் வெளிப்புற Hard Drive இல் சேமிக்கவும்.',
+                        'Verify the downloaded archive and keep backup copies on both the office PC and an external drive.'
+                      )}
+                    </li>
+                  </ul>
+                </div>
+              </div>
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingDownloadCleanup(null)}
+                  className="rounded-xl border border-violet-300 px-3.5 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
+                >
+                  {pickLang(lang, 'අවලංගු කරන්න', 'ரத்து', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void executeConfirmedDownloadCleanup()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:opacity-95"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {removeFromDriveAfterDownload
+                    ? pickLang(lang, 'බාගත කර Drive ඉඩ නිදහස් කරන්න', 'பதிவிறக்கி இடத்தை விடுவி', 'Download & Free Space')
+                    : pickLang(lang, 'ZIP බාගත කරන්න', 'ZIP பதிவிறக்கு', 'Download ZIP Only')}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -616,7 +616,17 @@ export function PublicPortalView({
                         </span>
                       )}
                       {(project.gazette_files || []).map((gf) =>
-                        gf.url ? (
+                        gf.archivedToZipAt ? (
+                          <button
+                            key={gf.id}
+                            type="button"
+                            onClick={() => onPreviewGazette(gf, project)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            {gf.name} ({pickLang(lang, 'ZIP Backup ලෙස බාගත කර ඇත', 'ZIP காப்பு', 'Archived in ZIP')})
+                          </button>
+                        ) : gf.url ? (
                           <a
                             key={gf.id}
                             href={gf.url}

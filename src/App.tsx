@@ -2012,6 +2012,124 @@ export default function App() {
     );
   };
 
+  const handleArchiveDriveMediaAfterCleanup = (
+    archivedItems: Array<{ driveFileId: string; thumbnailDataUrl?: string }>,
+    zipFileName: string,
+    removedFromDrive: boolean
+  ) => {
+    if (archivedItems.length === 0) return;
+    const byId = new Map(archivedItems.map((it) => [it.driveFileId.trim(), it]));
+    const today = new Date().toISOString().slice(0, 10);
+
+    const extractIdFromUrl = (url?: string) => {
+      if (!url) return '';
+      const m1 = url.match(/\/d\/([a-zA-Z0-9_-]+)/);
+      if (m1?.[1]) return m1[1];
+      const m2 = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+      return m2?.[1] || '';
+    };
+
+    const changedParcelGis: Array<{ parcel?: LandParcel; meta: ParcelGisMeta }> = [];
+    const changedProjects: LandProject[] = [];
+
+    setDataset((prev) => {
+      const nextGis = { ...prev.parcel_gis_media };
+      for (const [parcelId, meta] of Object.entries(prev.parcel_gis_media)) {
+        let parcelChanged = false;
+        const nextMedia = (meta.media || []).map((m) => {
+          const idCandidate = (m.driveFileId || extractIdFromUrl(m.webViewLink)).trim();
+          const match = idCandidate ? byId.get(idCandidate) : undefined;
+          if (!match) return m;
+          const nextThumb = m.previewDataUrl || match.thumbnailDataUrl || undefined;
+          if (removedFromDrive) {
+            parcelChanged = true;
+            return {
+              ...m,
+              previewDataUrl: nextThumb,
+              archivedDriveFileId: idCandidate,
+              driveFileId: undefined,
+              webViewLink: undefined,
+              archivedToZipAt: today,
+              archiveZipName: zipFileName,
+            };
+          }
+          if (nextThumb && nextThumb !== m.previewDataUrl) {
+            parcelChanged = true;
+            return { ...m, previewDataUrl: nextThumb };
+          }
+          return m;
+        });
+
+        if (parcelChanged) {
+          const updatedMeta: ParcelGisMeta = { ...meta, media: nextMedia };
+          nextGis[parcelId] = updatedMeta;
+          const pcl = prev.land_parcel.find((p) => p.id === parcelId);
+          changedParcelGis.push({ parcel: pcl, meta: updatedMeta });
+        }
+      }
+
+      const nextProjects = prev.Land_projects.map((proj) => {
+        let projChanged = false;
+        const nextGazettes = (proj.gazette_files || []).map((gf) => {
+          const idCandidate = (gf.driveFileId || extractIdFromUrl(gf.url)).trim();
+          const match = idCandidate ? byId.get(idCandidate) : undefined;
+          if (!match) return gf;
+          const nextThumb = gf.previewDataUrl || match.thumbnailDataUrl || undefined;
+          if (removedFromDrive) {
+            projChanged = true;
+            return {
+              ...gf,
+              previewDataUrl: nextThumb,
+              archivedDriveFileId: idCandidate,
+              driveFileId: undefined,
+              url: '',
+              archivedToZipAt: today,
+              archiveZipName: zipFileName,
+            };
+          }
+          if (nextThumb && nextThumb !== gf.previewDataUrl) {
+            projChanged = true;
+            return { ...gf, previewDataUrl: nextThumb };
+          }
+          return gf;
+        });
+        if (!projChanged) return proj;
+        const updatedProj: LandProject = { ...proj, gazette_files: nextGazettes };
+        changedProjects.push(updatedProj);
+        return updatedProj;
+      });
+
+      return {
+        ...prev,
+        parcel_gis_media: nextGis,
+        Land_projects: nextProjects,
+      };
+    });
+
+    if (gasUrlInput.trim()) {
+      for (const item of changedParcelGis) {
+        const canonicalId = item.parcel?.parcel_id || item.meta.parcel_id;
+        void mutateRecordViaAppsScript(
+          gasUrlInput,
+          'updateRecord',
+          'parcel_gis_media',
+          serializeParcelGisForSheet(item.meta, item.parcel),
+          canonicalId
+        );
+      }
+      for (const proj of changedProjects) {
+        void mutateRecordViaAppsScript(
+          gasUrlInput,
+          'updateRecord',
+          'land-projects',
+          serializeProjectForSheet(proj),
+          proj.project_code || proj.id,
+          proj.sheet_row
+        );
+      }
+    }
+  };
+
   const handleCreateSubmission = async (
     payload: Omit<CitizenSubmission, 'id' | 'status' | 'created_at' | 'updated_at'>
   ): Promise<CitizenSubmission> => {
@@ -2528,18 +2646,34 @@ export default function App() {
           </div>
         </div>
         <div className="flex-1 overflow-auto rounded-xl bg-slate-100 p-2 dark:bg-violet-950">
-          {(gazettePreviewTarget.file.mimeType || '').startsWith('image/') ? (
+          {(gazettePreviewTarget.file.mimeType || '').startsWith('image/') &&
+          (gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url) ? (
             <img
               src={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
               alt={gazettePreviewTarget.file.name}
               className="mx-auto max-h-[70vh] rounded-lg object-contain"
             />
-          ) : (
+          ) : gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url ? (
             <iframe
               title={gazettePreviewTarget.file.name}
               src={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
               className="h-[70vh] w-full rounded-lg border-0 bg-white"
             />
+          ) : (
+            <div className="flex h-56 flex-col items-center justify-center p-6 text-center text-xs text-violet-900 dark:text-violet-100">
+              <FileText className="mb-2 h-8 w-8 text-amber-600 dark:text-amber-400" />
+              <p className="font-bold">
+                {pickLang(
+                  lang,
+                  'මෙම ගැසට් ගොනුව ZIP Backup ලෙස බාගත කර ඇත',
+                  'இந்த வர்த்தமானி கோப்பு ZIP காப்பாகப் பதிவிறக்கப்பட்டுள்ளது',
+                  'This Gazette file has been archived to an offline ZIP Backup'
+                )}
+              </p>
+              <p className="mt-1 text-violet-700 dark:text-violet-300">
+                {gazettePreviewTarget.file.archiveZipName || gazettePreviewTarget.file.archivedToZipAt || ''}
+              </p>
+            </div>
           )}
         </div>
       </div>
@@ -2660,7 +2794,7 @@ export default function App() {
           <div className="border-t border-violet-200/70 p-4 text-xs dark:border-amber-400/20">
             <p className="font-bold text-violet-950 dark:text-amber-200">{t(lang, 'dsFullName')}</p>
             <p className="mt-0.5 text-[11px] text-violet-700/80 dark:text-violet-300">
-              landacquisition.lk · {visibleProjects.length} {pickLang(lang, 'ව්‍යාපෘති', 'திட்டங்கள்', 'Projects')}
+              {visibleProjects.length} {pickLang(lang, 'ව්‍යාපෘති', 'திட்டங்கள்', 'Projects')}
             </p>
           </div>
         </aside>
@@ -3428,7 +3562,23 @@ export default function App() {
                                   <div>{proj.gazette_number || '—'}</div>
                                   <div className="mt-1 flex flex-wrap items-center gap-1.5 font-sans">
                                     {(proj.gazette_files || []).map((gf) =>
-                                      gf.url ? (
+                                      gf.archivedToZipAt ? (
+                                        <button
+                                          key={gf.id}
+                                          type="button"
+                                          onClick={() => setGazettePreviewTarget({ file: gf, project: proj })}
+                                          className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200"
+                                          title={gf.archiveZipName || gf.archivedToZipAt}
+                                        >
+                                          <FileText className="h-3 w-3" />
+                                          {pickLang(
+                                            lang,
+                                            `ZIP Backup (${gf.name})`,
+                                            `ZIP காப்பு (${gf.name})`,
+                                            `ZIP Backup (${gf.name})`
+                                          )}
+                                        </button>
+                                      ) : gf.url ? (
                                         <a
                                           key={gf.id}
                                           href={gf.url}
@@ -3603,7 +3753,17 @@ export default function App() {
                             )}
                             <div className="mt-2 flex flex-wrap items-center gap-2">
                               {(inspectedProject.gazette_files || []).map((gf) =>
-                                gf.url ? (
+                                gf.archivedToZipAt ? (
+                                  <button
+                                    key={gf.id}
+                                    type="button"
+                                    onClick={() => setGazettePreviewTarget({ file: gf, project: inspectedProject })}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200"
+                                  >
+                                    <FileText className="h-3.5 w-3.5" />
+                                    {gf.name} ({pickLang(lang, 'ZIP Backup ලෙස බාගත කර ඇත', 'ZIP காப்பு', 'Archived in ZIP')})
+                                  </button>
+                                ) : gf.url ? (
                                   <a
                                     key={gf.id}
                                     href={gf.url}
@@ -4462,7 +4622,9 @@ export default function App() {
                 onUpdateDriveQuota={setDriveQuota}
                 driveFolders={driveFolders}
                 onUpdateDriveFolders={setDriveFolders}
+                onArchiveDriveMedia={handleArchiveDriveMediaAfterCleanup}
                 canEdit={canMutateData}
+                isSuperAdmin={isSuperAdmin}
               />
             )}
 

@@ -162,6 +162,11 @@ function createZipUint8Array(files: { name: string; data: Uint8Array }[]): Uint8
   return out;
 }
 
+export function buildZipBlob(files: { name: string; data: Uint8Array }[]): Blob {
+  const bytes = createZipUint8Array(files);
+  return new Blob([bytes.buffer as ArrayBuffer], { type: 'application/zip' });
+}
+
 export function buildXlsxBytes(sheets: SheetInput[]): Uint8Array {
   const encoder = new TextEncoder();
   const safeSheets = sheets.map((s, idx) => ({

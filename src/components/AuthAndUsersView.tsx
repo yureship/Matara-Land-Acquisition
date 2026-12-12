@@ -1313,9 +1313,6 @@ export function LoginPortalPage({
                 'Matara Divisional Secretariat'
               )}
             </p>
-            <p className="text-[11px] text-violet-700/80 dark:text-violet-300">
-              landacquisition.lk
-            </p>
           </div>
         </div>
 

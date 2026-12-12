@@ -80,6 +80,8 @@ function doGet(e) {
   try {
     if (action === 'health') return jsonResponse({ ok: true, service: 'Matara DS Land Acquisition GAS API' });
     if (action === 'driveQuota') return jsonResponse(getDriveQuotaStatus_());
+    if (action === 'listDriveFolders') return jsonResponse(listAppDriveFolders_());
+    if (action === 'downloadDriveFile') return jsonResponse(downloadDriveFileBase64_(e && e.parameter && e.parameter.fileId));
     if (action === 'dataset') return jsonResponse(readAllSheetsNonDestructive_());
     return jsonResponse({ error: 'Unknown GET action' }, 400);
   } catch (err) {
@@ -108,6 +110,9 @@ function doPost(e) {
     if (action === 'updateRecord') return jsonResponse(updateRowById_(body.sheetName, body.recordId, body.rowObject, body.sheetRow));
     if (action === 'deleteRecord') return jsonResponse(deleteRowById_(body.sheetName, body.recordId, body.sheetRow));
     if (action === 'uploadMedia') return jsonResponse(uploadMediaToFolder_(body));
+    if (action === 'listDriveFolders') return jsonResponse(listAppDriveFolders_());
+    if (action === 'downloadDriveFile') return jsonResponse(downloadDriveFileBase64_(body.fileId));
+    if (action === 'cleanupDownloadedFiles') return jsonResponse(cleanupDownloadedDriveFiles_(body.fileIds));
     return jsonResponse({ error: 'Unknown POST action' }, 400);
   } catch (err) {
     return jsonResponse({ error: String(err) }, 500);
@@ -285,12 +290,226 @@ function getDriveQuotaStatus_() {
   const limit = DriveApp.getStorageLimit();
   const used = DriveApp.getStorageUsed();
   const remaining = Math.max(0, limit - used);
+  const gbDiv = 1024 * 1024 * 1024;
   return {
     limitBytes: limit,
     usedBytes: used,
+    usageBytes: used,
     remainingBytes: remaining,
-    remainingGb: Number((remaining / (1024 * 1024 * 1024)).toFixed(2)),
+    usedGb: Number((used / gbDiv).toFixed(2)),
+    totalGb: limit > 0 ? Number((limit / gbDiv).toFixed(2)) : 0,
+    remainingGb: Number((remaining / gbDiv).toFixed(2)),
+    isUnlimited: limit === 0,
     isLowSpaceWarning: limit > 0 && remaining <= CONFIG.LOW_DRIVE_THRESHOLD_BYTES
+  };
+}
+
+function getAppSubfolderSpecs_() {
+  return [
+    { key: 'survey_plans', name: CONFIG.PLANS_FOLDER_NAME },
+    { key: 'photos', name: CONFIG.PHOTOS_FOLDER_NAME },
+    { key: 'gazettes', name: CONFIG.GAZETTES_FOLDER_NAME },
+    { key: 'submissions', name: CONFIG.SUBMISSIONS_FOLDER_NAME },
+    { key: 'verifications', name: CONFIG.VERIFICATIONS_FOLDER_NAME },
+    { key: 'backups', name: CONFIG.BACKUPS_FOLDER_NAME }
+  ];
+}
+
+function listFilesInFolder_(folder) {
+  const files = [];
+  let totalBytes = 0;
+  const iter = folder.getFiles();
+  while (iter.hasNext()) {
+    const f = iter.next();
+    const size = Number(f.getSize() || 0);
+    totalBytes += size;
+    files.push({
+      id: f.getId(),
+      name: f.getName(),
+      mimeType: f.getMimeType(),
+      size: size,
+      updatedAt: f.getLastUpdated() ? f.getLastUpdated().toISOString() : '',
+      url: f.getUrl()
+    });
+  }
+  files.sort(function(a, b) { return String(b.updatedAt).localeCompare(String(a.updatedAt)); });
+  return { files: files, totalBytes: totalBytes };
+}
+
+function listAppDriveFolders_() {
+  const root = ensureFolder_(CONFIG.ROOT_FOLDER_NAME, null);
+  const specs = getAppSubfolderSpecs_();
+  const foldersOut = [];
+  for (var i = 0; i < specs.length; i++) {
+    var spec = specs[i];
+    var sub = ensureFolder_(spec.name, root);
+    var summary = listFilesInFolder_(sub);
+    foldersOut.push({
+      key: spec.key,
+      name: spec.name,
+      folderId: sub.getId(),
+      url: sub.getUrl(),
+      fileCount: summary.files.length,
+      totalBytes: summary.totalBytes,
+      files: summary.files
+    });
+  }
+  const rootSummary = listFilesInFolder_(root);
+  if (rootSummary.files.length > 0) {
+    foldersOut.unshift({
+      key: 'root_files',
+      name: CONFIG.ROOT_FOLDER_NAME + '_Root',
+      folderId: root.getId(),
+      url: root.getUrl(),
+      fileCount: rootSummary.files.length,
+      totalBytes: rootSummary.totalBytes,
+      files: rootSummary.files
+    });
+  }
+  return {
+    ok: true,
+    rootFolderId: root.getId(),
+    rootFolderName: CONFIG.ROOT_FOLDER_NAME,
+    rootFolderUrl: root.getUrl(),
+    quota: getDriveQuotaStatus_(),
+    folders: foldersOut
+  };
+}
+
+function isFileInsideAppRoot_(file, rootFolderId) {
+  const queue = [];
+  const pIter = file.getParents();
+  while (pIter.hasNext()) queue.push({ folder: pIter.next(), depth: 0 });
+  const visited = {};
+  while (queue.length > 0) {
+    const item = queue.shift();
+    const fid = item.folder.getId();
+    if (fid === rootFolderId) return true;
+    if (visited[fid] || item.depth >= 3) continue;
+    visited[fid] = true;
+    const up = item.folder.getParents();
+    while (up.hasNext()) queue.push({ folder: up.next(), depth: item.depth + 1 });
+  }
+  return false;
+}
+
+function downloadDriveFileBase64_(fileId) {
+  const cleanId = String(fileId || '').trim();
+  if (!cleanId) return { ok: false, error: 'Missing fileId' };
+  const root = ensureFolder_(CONFIG.ROOT_FOLDER_NAME, null);
+  const file = DriveApp.getFileById(cleanId);
+  if (!isFileInsideAppRoot_(file, root.getId())) {
+    return { ok: false, error: 'Access denied: file is outside ' + CONFIG.ROOT_FOLDER_NAME };
+  }
+  const size = Number(file.getSize() || 0);
+  if (size > 28 * 1024 * 1024) {
+    return {
+      ok: false,
+      tooLarge: true,
+      id: cleanId,
+      name: file.getName(),
+      size: size,
+      url: file.getUrl(),
+      error: 'File exceeds 28 MB direct transfer limit.'
+    };
+  }
+  const mime = String(file.getMimeType() || '');
+  var blob;
+  var outName = file.getName();
+  var outMime = mime || 'application/octet-stream';
+  if (mime === 'application/vnd.google-apps.spreadsheet') {
+    blob = file.getAs('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    if (outName.toLowerCase().indexOf('.xlsx') === -1) outName += '.xlsx';
+    outMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  } else if (mime.indexOf('application/vnd.google-apps.') === 0) {
+    blob = file.getAs('application/pdf');
+    if (outName.toLowerCase().indexOf('.pdf') === -1) outName += '.pdf';
+    outMime = 'application/pdf';
+  } else {
+    blob = file.getBlob();
+  }
+  return {
+    ok: true,
+    id: cleanId,
+    name: outName,
+    mimeType: outMime,
+    size: blob.getBytes().length,
+    base64Data: Utilities.base64Encode(blob.getBytes())
+  };
+}
+
+function cleanupDownloadedDriveFiles_(fileIds) {
+  if (!Array.isArray(fileIds) || fileIds.length === 0) {
+    return { ok: false, error: 'No downloaded file IDs provided.' };
+  }
+  const root = ensureFolder_(CONFIG.ROOT_FOLDER_NAME, null);
+  const rootId = root.getId();
+  const token = ScriptApp.getOAuthToken();
+  var deletedCount = 0;
+  var trashedCount = 0;
+  var freedBytes = 0;
+  var errors = [];
+
+  for (var i = 0; i < fileIds.length; i++) {
+    var cleanId = String(fileIds[i] || '').trim();
+    if (!cleanId) continue;
+    try {
+      var file = DriveApp.getFileById(cleanId);
+      if (!isFileInsideAppRoot_(file, rootId)) {
+        errors.push(cleanId + ': outside ' + CONFIG.ROOT_FOLDER_NAME);
+        continue;
+      }
+      var size = Number(file.getSize() || 0);
+      var removedPermanently = false;
+      try {
+        var delRes = UrlFetchApp.fetch(
+          'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(cleanId) + '?supportsAllDrives=true',
+          {
+            method: 'delete',
+            headers: { Authorization: 'Bearer ' + token },
+            muteHttpExceptions: true
+          }
+        );
+        var code = delRes.getResponseCode();
+        if (code === 200 || code === 204 || code === 404) {
+          removedPermanently = true;
+          deletedCount++;
+          freedBytes += size;
+        }
+      } catch (restErr) {
+        removedPermanently = false;
+      }
+
+      if (!removedPermanently) {
+        file.setTrashed(true);
+        if (typeof Drive !== 'undefined' && Drive.Files && typeof Drive.Files.remove === 'function') {
+          try {
+            Drive.Files.remove(cleanId);
+            deletedCount++;
+            freedBytes += size;
+            removedPermanently = true;
+          } catch (advErr) {
+            trashedCount++;
+          }
+        } else {
+          trashedCount++;
+        }
+      }
+    } catch (err) {
+      errors.push(cleanId + ': ' + String(err));
+    }
+  }
+
+  Utilities.sleep(400);
+  const listing = listAppDriveFolders_();
+  return {
+    ok: errors.length === 0 || deletedCount > 0 || trashedCount > 0,
+    deletedCount: deletedCount,
+    trashedCount: trashedCount,
+    freedBytes: freedBytes,
+    errors: errors,
+    quota: listing.quota,
+    listing: listing
   };
 }
 
