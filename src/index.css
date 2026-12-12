@@ -58,6 +58,9 @@
 }
 
 .royal-ambient-bg {
+  position: relative;
+  isolation: isolate;
+  background-color: #f6f3ff;
   background-image:
     radial-gradient(circle at 12% 10%, rgba(124, 58, 237, 0.14), transparent 36%),
     radial-gradient(circle at 88% 12%, rgba(245, 158, 11, 0.14), transparent 32%),
@@ -65,6 +68,7 @@
 }
 
 .dark .royal-ambient-bg {
+  background-color: #0b0618;
   background-image:
     radial-gradient(circle at 12% 10%, rgba(139, 92, 246, 0.22), transparent 38%),
     radial-gradient(circle at 88% 12%, rgba(245, 158, 11, 0.16), transparent 34%),

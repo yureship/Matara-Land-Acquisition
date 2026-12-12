@@ -57,6 +57,7 @@ import { PaymentVerificationView } from './components/PaymentVerificationView';
 import { PublicPortalView } from './components/PublicPortalView';
 import { CitizenSubmissionsView } from './components/CitizenSubmissionsView';
 import { LettersAndNoticesView, type LetterComposerSeed } from './components/LettersAndNoticesView';
+import { StateEmblemWatermark } from './components/StateEmblemWatermark';
 import { createMataraSeedDataset } from './data/mataraSeedData';
 import { pickLang, stageLabel, stageResponsible, t } from './i18n/labels';
 import {
@@ -2743,6 +2744,7 @@ export default function App() {
 
   return (
     <div className="royal-ambient-bg min-h-screen text-violet-950 dark:text-violet-50">
+      <StateEmblemWatermark />
       <div className="flex min-h-screen">
         {/* Desktop Colorful Royal Violet + Gold Glass Sidebar */}
         <aside className="no-print royal-glass hidden w-68 shrink-0 flex-col border-r border-violet-200/70 lg:flex dark:border-amber-400/20">

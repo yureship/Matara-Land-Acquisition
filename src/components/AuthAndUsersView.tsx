@@ -30,6 +30,7 @@ import {
 import { pickLang } from '../i18n/labels';
 import { isValidAppsScriptUrl, uploadMediaViaAppsScript } from '../services/googleWorkspace';
 import type { LandParcel, Language, ThemeMode } from '../types/landAcquisition';
+import { StateEmblemWatermark } from './StateEmblemWatermark';
 
 export type AuthUserRole =
   | 'super_admin'
@@ -1294,6 +1295,7 @@ export function LoginPortalPage({
 }: LoginPortalPageProps) {
   return (
     <div className="royal-ambient-bg relative flex min-h-screen flex-col justify-between overflow-x-hidden px-4 py-6 sm:px-8">
+      <StateEmblemWatermark />
       {/* Top Trilingual + Theme Bar */}
       <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4">
         <div className="flex items-center gap-3">

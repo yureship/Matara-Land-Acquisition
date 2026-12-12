@@ -18,6 +18,7 @@ import {
   categoryLabel,
   submissionStatusLabel,
 } from './CitizenSubmissionsView';
+import { StateEmblemWatermark } from './StateEmblemWatermark';
 import {
   ACQUISITION_STAGES,
   COMPENSATION_STATUS_OPTIONS,
@@ -200,6 +201,7 @@ export function PublicPortalView({
 
   return (
     <div className="royal-ambient-bg min-h-screen text-violet-950 dark:text-violet-50">
+      <StateEmblemWatermark />
       {/* Top Bar */}
       <header className="no-print royal-glass sticky top-0 z-30 border-b border-violet-200/70 px-4 py-3 sm:px-8 dark:border-amber-400/20">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4">
