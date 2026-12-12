@@ -19,6 +19,10 @@ import {
   resolveParcelPoduStatus,
   resolveSubStatusDef,
   type AuditLogEntry,
+  type CitizenSubmission,
+  type CitizenSubmissionAttachment,
+  type CitizenSubmissionCategory,
+  type CitizenSubmissionStatus,
   type LandAcquisitionDataset,
   type LandCompensation,
   type LandInterest,
@@ -322,6 +326,7 @@ function mapNormalizedDataset(
         audit_log: [],
         payment_verifications: fallbackBase.payment_verifications || [],
         parcel_gis_media: {},
+        citizen_submissions: fallbackBase.citizen_submissions || [],
         custom_gn_divisions: fallbackBase.custom_gn_divisions || [],
         custom_statuses: fallbackBase.custom_statuses || [],
       }
@@ -330,6 +335,7 @@ function mapNormalizedDataset(
   const next: LandAcquisitionDataset = {
     ...baseData,
     parcel_gis_media: { ...baseData.parcel_gis_media },
+    citizen_submissions: [...(baseData.citizen_submissions || [])],
     custom_gn_divisions: [...(baseData.custom_gn_divisions || [])],
     custom_statuses: [...(baseData.custom_statuses || [])],
   };
@@ -794,6 +800,73 @@ function mapNormalizedDataset(
     }
   }
 
+  const subRows = getTabRows(byTabNormalized, ['citizen_submissions', 'citizen-submissions']);
+  if (subRows.length) {
+    const parsedSubs: CitizenSubmission[] = subRows.map((r, idx): CitizenSubmission => {
+      let attachments: CitizenSubmissionAttachment[] = [];
+      try {
+        const rawAtt = getStr(r, ['attachments_json', 'attachments'], '[]');
+        const arr = JSON.parse(rawAtt);
+        if (Array.isArray(arr)) attachments = arr as CitizenSubmissionAttachment[];
+      } catch {
+        attachments = [];
+      }
+      const rawCat = getStr(r, ['category'], 'request') as CitizenSubmissionCategory;
+      const validCat: CitizenSubmissionCategory = ['idea', 'suggestion', 'objection', 'complaint', 'request'].includes(rawCat)
+        ? rawCat
+        : 'request';
+      const rawSt = getStr(r, ['status'], 'submitted') as CitizenSubmissionStatus;
+      const validSt: CitizenSubmissionStatus = [
+        'submitted',
+        'officer_reviewed',
+        'forwarded_to_ds',
+        'ds_action_taken',
+        'closed',
+      ].includes(rawSt)
+        ? rawSt
+        : 'submitted';
+      return {
+        id: getStr(r, ['id'], `SUB-SH-${idx + 1}`),
+        category: validCat,
+        source: getStr(r, ['source'], 'public') === 'landowner' ? 'landowner' : 'public',
+        submitter_name: getStr(r, ['submitter_name']),
+        submitter_nic: getStr(r, ['submitter_nic']),
+        submitter_phone: getStr(r, ['submitter_phone']),
+        submitter_email: getStr(r, ['submitter_email']),
+        submitter_address: getStr(r, ['submitter_address']),
+        project_code: getStr(r, ['project_code']),
+        project_name: getStr(r, ['project_name']),
+        parcel_id: getStr(r, ['parcel_id']),
+        parcel_number: getStr(r, ['parcel_number']),
+        subject: getStr(r, ['subject']),
+        description: getStr(r, ['description']),
+        attachments,
+        status: validSt,
+        officer_action_note: getStr(r, ['officer_action_note']),
+        officer_name: getStr(r, ['officer_name']),
+        officer_acted_at: getStr(r, ['officer_acted_at']),
+        forwarded_to_ds_at: getStr(r, ['forwarded_to_ds_at']),
+        ds_decision_note: getStr(r, ['ds_decision_note']),
+        ds_action_steps: getStr(r, ['ds_action_steps']),
+        ds_officer_name: getStr(r, ['ds_officer_name']),
+        ds_acted_at: getStr(r, ['ds_acted_at']),
+        email_sent_at: getStr(r, ['email_sent_at']),
+        email_sent_to: getStr(r, ['email_sent_to']),
+        letter_printed_at: getStr(r, ['letter_printed_at']),
+        created_at: getStr(r, ['created_at']) || new Date().toISOString(),
+        updated_at: getStr(r, ['updated_at']) || new Date().toISOString(),
+        sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2,
+      };
+    });
+    const seenSub = new Set(parsedSubs.map((s) => s.id));
+    const mergedSubs = [...parsedSubs];
+    for (const ls of fallbackBase.citizen_submissions || []) {
+      if (!seenSub.has(ls.id)) mergedSubs.push(ls);
+    }
+    mergedSubs.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    next.citizen_submissions = mergedSubs;
+  }
+
   // Ensure GIS coordinates resolve from real KML, GPS `location` column, or fallback Matara grid
   next.land_parcel.forEach((pcl, idx) => {
     const existing = next.parcel_gis_media[pcl.id];
@@ -982,6 +1055,53 @@ export async function mutateRecordInGoogleSheet(
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ values: [['id', 'parcel_id', 'json_payload', 'updated_at']] }),
+        }
+      );
+      if (!headerRes.ok) {
+        throw new Error(`Failed writing headers for "${tabName}" (${headerRes.status})`);
+      }
+    } else if (
+      normalizedTargets.includes('citizen_submissions') &&
+      (action === 'appendRecord' || action === 'updateRecord')
+    ) {
+      const addRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            requests: [{ addSheet: { properties: { title: 'citizen_submissions' } } }],
+          }),
+        }
+      );
+      if (!addRes.ok) {
+        throw new Error(`Failed creating "citizen_submissions" tab (${addRes.status}): ${await addRes.text()}`);
+      }
+      const addJson = (await addRes.json()) as {
+        replies?: Array<{ addSheet?: { properties?: { sheetId?: number; title?: string } } }>;
+      };
+      tabName = addJson.replies?.[0]?.addSheet?.properties?.title || 'citizen_submissions';
+      sheetId = addJson.replies?.[0]?.addSheet?.properties?.sheetId ?? 0;
+
+      const subHeaders = [
+        'id','category','source','submitter_name','submitter_nic','submitter_phone','submitter_email','submitter_address',
+        'project_code','project_name','parcel_id','parcel_number','subject','description','attachments_json','status',
+        'officer_action_note','officer_name','officer_acted_at','forwarded_to_ds_at','ds_decision_note','ds_action_steps',
+        'ds_officer_name','ds_acted_at','email_sent_at','email_sent_to','letter_printed_at','created_at','updated_at'
+      ];
+      const endCol = colLetter(subHeaders.length - 1);
+      const headerRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tabName}'!A1:${endCol}1`)}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ values: [subHeaders] }),
         }
       );
       if (!headerRes.ok) {
@@ -1388,6 +1508,44 @@ export function serializeParcelGisForSheet(
   };
 }
 
+export function serializeCitizenSubmissionForSheet(sub: CitizenSubmission): Record<string, unknown> {
+  const compactAttachments = (sub.attachments || []).map((a) => ({
+    ...a,
+    previewDataUrl: a.previewDataUrl && a.previewDataUrl.length > 500 ? '' : a.previewDataUrl,
+  }));
+  return {
+    id: sub.id,
+    category: sub.category,
+    source: sub.source,
+    submitter_name: sub.submitter_name,
+    submitter_nic: sub.submitter_nic,
+    submitter_phone: sub.submitter_phone,
+    submitter_email: sub.submitter_email,
+    submitter_address: sub.submitter_address || '',
+    project_code: sub.project_code || '',
+    project_name: sub.project_name || '',
+    parcel_id: sub.parcel_id || '',
+    parcel_number: sub.parcel_number || '',
+    subject: sub.subject,
+    description: sub.description,
+    attachments_json: JSON.stringify(compactAttachments),
+    status: sub.status,
+    officer_action_note: sub.officer_action_note || '',
+    officer_name: sub.officer_name || '',
+    officer_acted_at: sub.officer_acted_at || '',
+    forwarded_to_ds_at: sub.forwarded_to_ds_at || '',
+    ds_decision_note: sub.ds_decision_note || '',
+    ds_action_steps: sub.ds_action_steps || '',
+    ds_officer_name: sub.ds_officer_name || '',
+    ds_acted_at: sub.ds_acted_at || '',
+    email_sent_at: sub.email_sent_at || '',
+    email_sent_to: sub.email_sent_to || '',
+    letter_printed_at: sub.letter_printed_at || '',
+    created_at: sub.created_at,
+    updated_at: sub.updated_at,
+  };
+}
+
 export function isValidAppsScriptUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl.trim());
@@ -1481,7 +1639,13 @@ export async function mutateRecordViaAppsScript(
 
 export async function uploadMediaViaAppsScript(
   gasUrl: string,
-  category: 'survey_plan' | 'before_photo' | 'after_photo' | 'project_gazette',
+  category:
+    | 'survey_plan'
+    | 'before_photo'
+    | 'after_photo'
+    | 'project_gazette'
+    | 'citizen_submission'
+    | 'identity_verification',
   fileName: string,
   mimeType: string,
   file: File
@@ -1515,4 +1679,35 @@ export async function uploadMediaViaAppsScript(
     throw new Error(`Apps Script upload failed (${res.status})`);
   }
   return (await res.json()) as { id: string; url: string; folder: string };
+}
+
+export async function sendSubmissionEmailViaAppsScript(
+  gasUrl: string,
+  payload: {
+    to: string;
+    subject: string;
+    textBody: string;
+    htmlBody: string;
+    submissionId: string;
+  }
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isValidAppsScriptUrl(gasUrl)) {
+    return { ok: false, error: 'Apps Script Web App URL not configured.' };
+  }
+  const res = await fetch(gasUrl.trim(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'sendCitizenEmail',
+      to: payload.to,
+      subject: payload.subject,
+      textBody: payload.textBody,
+      htmlBody: payload.htmlBody,
+      submissionId: payload.submissionId,
+    }),
+  });
+  if (!res.ok) {
+    return { ok: false, error: `Email dispatch failed (${res.status})` };
+  }
+  return (await res.json()) as { ok: boolean; error?: string };
 }

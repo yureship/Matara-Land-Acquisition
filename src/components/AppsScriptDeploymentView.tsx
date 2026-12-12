@@ -15,6 +15,8 @@ const CONFIG = {
   PLANS_FOLDER_NAME: 'Survey_Plans',
   PHOTOS_FOLDER_NAME: 'Parcel_Before_After_Photos',
   GAZETTES_FOLDER_NAME: 'Project_Gazettes',
+  SUBMISSIONS_FOLDER_NAME: 'Citizen_Submissions',
+  VERIFICATIONS_FOLDER_NAME: 'Identity_Verifications',
   BACKUPS_FOLDER_NAME: 'Monthly_Backups',
   LOW_DRIVE_THRESHOLD_BYTES: 5 * 1024 * 1024 * 1024, // 5 GB
   ADMIN_ALERT_EMAIL: 'matara.ds.land@example.gov.lk'
@@ -38,7 +40,8 @@ const SCHEMA_HEADERS = {
   audit_log: ['id','user_id','username','action','module','record_id','project_code','landparcel_id','person_id','previous_value','new_value','created_at'],
   payment_verifications: ['id','nic_number','person_id','person_name','project_code','parcel_id','total_compensation','total_interest','total_paid','balance_due','verification_status','verification_note','verified_by','verified_at'],
   parcel_gis_media: ['id','parcel_id','json_payload','updated_at'],
-  Access_Requests: ['id','nic_number','full_name','parcel_number','contact_number','request_note','status','reviewed_by','created_at']
+  citizen_submissions: ['id','category','source','submitter_name','submitter_nic','submitter_phone','submitter_email','submitter_address','project_code','project_name','parcel_id','parcel_number','subject','description','attachments_json','status','officer_action_note','officer_name','officer_acted_at','forwarded_to_ds_at','ds_decision_note','ds_action_steps','ds_officer_name','ds_acted_at','email_sent_at','email_sent_to','letter_printed_at','created_at','updated_at'],
+  Access_Requests: ['id','nic_number','full_name','parcel_number','contact_number','request_note','verification_method','verification_ref','lawyer_name','verification_doc_name','verification_doc_url','identity_verified','verified_by','verified_at','verification_note','status','reviewed_by','created_at']
 };
 
 function normName_(s) {
@@ -94,7 +97,9 @@ function doPost(e) {
     if (action === 'toggleUser') return jsonResponse(handleToggleUser_(body.userId, body.is_active));
     if (action === 'submitAccessRequest') return jsonResponse(handleSubmitAccessRequest_(body));
     if (action === 'listAccessRequests') return jsonResponse(handleListAccessRequests_());
+    if (action === 'verifyAccessRequest') return jsonResponse(handleVerifyAccessRequest_(body));
     if (action === 'updateAccessRequest') return jsonResponse(handleUpdateAccessRequest_(body.requestId, body.status, body.reviewed_by));
+    if (action === 'sendCitizenEmail') return jsonResponse(handleSendCitizenEmail_(body));
     if (action === 'appendRecord') return jsonResponse(appendNonDestructive_(body.sheetName, body.rowObject));
     if (action === 'updateRecord') return jsonResponse(updateRowById_(body.sheetName, body.recordId, body.rowObject, body.sheetRow));
     if (action === 'deleteRecord') return jsonResponse(deleteRowById_(body.sheetName, body.recordId, body.sheetRow));
@@ -111,7 +116,7 @@ function readAllSheetsNonDestructive_() {
     'land-projects', 'land_parcel', 'land_person', 'land_compensation',
     'land-interest', 'land_payments', 'notifications', 'status_workflow_alerts',
     'land_status_history', 'land_parcel_person_stages',
-    'land_interest_status_history', 'Parcels_persons_deadlines', 'audit_logs', 'payment_verifications', 'parcel_gis_media'
+    'land_interest_status_history', 'Parcels_persons_deadlines', 'audit_logs', 'payment_verifications', 'parcel_gis_media', 'citizen_submissions'
   ];
   const result = {};
   tabNames.forEach(function(name) {
@@ -242,7 +247,11 @@ function uploadMediaToFolder_(payload) {
       ? CONFIG.PLANS_FOLDER_NAME
       : payload.category === 'project_gazette'
         ? CONFIG.GAZETTES_FOLDER_NAME
-        : CONFIG.PHOTOS_FOLDER_NAME;
+        : payload.category === 'citizen_submission'
+          ? CONFIG.SUBMISSIONS_FOLDER_NAME
+          : payload.category === 'identity_verification'
+            ? CONFIG.VERIFICATIONS_FOLDER_NAME
+            : CONFIG.PHOTOS_FOLDER_NAME;
   const targetFolder = ensureFolder_(subName, root);
   const bytes = Utilities.base64Decode(payload.base64Data);
   const blob = Utilities.newBlob(bytes, payload.mimeType, payload.fileName);
@@ -358,11 +367,34 @@ function handleSubmitAccessRequest_(payload) {
     parcel_number: payload.parcel_number || '',
     contact_number: payload.contact_number || '',
     request_note: payload.request_note || '',
+    verification_method: payload.verification_method || '',
+    verification_ref: payload.verification_ref || '',
+    lawyer_name: payload.lawyer_name || '',
+    verification_doc_name: payload.verification_doc_name || '',
+    verification_doc_url: payload.verification_doc_url || '',
+    identity_verified: false,
+    verified_by: '',
+    verified_at: '',
+    verification_note: '',
     status: 'pending',
     reviewed_by: '',
     created_at: new Date().toISOString()
   });
   return { ok: true, request: { id: reqId } };
+}
+
+function handleVerifyAccessRequest_(payload) {
+  return updateRowById_('Access_Requests', payload.requestId, {
+    verification_method: payload.verification_method || '',
+    verification_ref: payload.verification_ref || '',
+    lawyer_name: payload.lawyer_name || '',
+    verification_doc_name: payload.verification_doc_name || '',
+    verification_doc_url: payload.verification_doc_url || '',
+    verification_note: payload.verification_note || '',
+    identity_verified: payload.identity_verified !== false,
+    verified_by: payload.verified_by || '',
+    verified_at: new Date().toISOString()
+  });
 }
 
 function handleListAccessRequests_() {
@@ -374,7 +406,14 @@ function handleListAccessRequests_() {
   const headers = data[0];
   const requests = data.slice(1).map(function(r) {
     var obj = {};
-    headers.forEach(function(h, idx) { obj[h] = r[idx]; });
+    headers.forEach(function(h, idx) {
+      var val = r[idx];
+      if (normName_(h) === 'identity_verified') {
+        obj[h] = val === true || String(val).toLowerCase() === 'true';
+      } else {
+        obj[h] = val;
+      }
+    });
     return obj;
   });
   return { ok: true, requests: requests };
@@ -382,6 +421,24 @@ function handleListAccessRequests_() {
 
 function handleUpdateAccessRequest_(requestId, status, reviewedBy) {
   return updateRowById_('Access_Requests', requestId, { status: status, reviewed_by: reviewedBy || '' });
+}
+
+function handleSendCitizenEmail_(payload) {
+  const to = String(payload.to || '').trim();
+  if (!to) return { ok: false, error: 'Recipient email is required' };
+  MailApp.sendEmail({
+    to: to,
+    subject: String(payload.subject || 'Matara DS Land Acquisition Response'),
+    body: String(payload.textBody || ''),
+    htmlBody: String(payload.htmlBody || payload.textBody || '')
+  });
+  if (payload.submissionId) {
+    updateRowById_('citizen_submissions', payload.submissionId, {
+      email_sent_at: new Date().toISOString(),
+      email_sent_to: to
+    });
+  }
+  return { ok: true, sentTo: to };
 }
 
 function sha256Hex_(text) {

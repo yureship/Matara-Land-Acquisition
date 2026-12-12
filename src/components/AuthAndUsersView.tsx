@@ -2,20 +2,24 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Building2,
+  Download,
+  ExternalLink,
   Eye,
   EyeOff,
+  FileCheck2,
   KeyRound,
   Landmark,
   Lock,
   Moon,
   ShieldCheck,
   Sun,
+  Upload,
   UserCheck,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { pickLang } from '../i18n/labels';
-import { isValidAppsScriptUrl } from '../services/googleWorkspace';
+import { isValidAppsScriptUrl, uploadMediaViaAppsScript } from '../services/googleWorkspace';
 import type { LandParcel, Language, ThemeMode } from '../types/landAcquisition';
 
 export type AuthUserRole =
@@ -42,6 +46,16 @@ export function isSupervisoryRole(role?: AuthUserRole | string | null): boolean 
   return (SUPERVISORY_INSPECTION_ROLES as string[]).includes(role);
 }
 
+function safeMediaHref(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^data:(image\/(png|jpeg|jpg|webp|gif)|application\/pdf);base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
 export interface AuthSessionUser {
   id: string;
   username: string;
@@ -62,10 +76,53 @@ export interface AccessRequestItem {
   parcel_number: string;
   contact_number: string;
   request_note: string;
+  verification_method?: string;
+  verification_ref?: string;
+  lawyer_name?: string;
+  verification_doc_name?: string;
+  verification_doc_url?: string;
+  verification_doc_data_url?: string;
+  identity_verified?: boolean;
+  verified_by?: string;
+  verified_at?: string;
+  verification_note?: string;
   status: 'pending' | 'approved' | 'rejected';
   reviewed_by?: string;
   created_at: string;
 }
+
+export const LEGAL_VERIFICATION_METHODS: Array<{ value: string; si: string; ta: string; en: string }> = [
+  {
+    value: 'Lawyer Confirmation Letter',
+    si: 'නීතිඥ සහතික ලිපිය (Attorney-at-Law Confirmation)',
+    ta: 'சட்டத்தரணி உறுதிப்படுத்தல் கடிதம்',
+    en: 'Lawyer Confirmation Letter (Attorney-at-Law)',
+  },
+  {
+    value: 'Certified Deed Copy',
+    si: 'සහතික කළ ඔප්පු පිටපත (Certified Deed Copy)',
+    ta: 'சான்றளிக்கப்பட்ட உறுதிப் பிரதி',
+    en: 'Certified Deed Copy',
+  },
+  {
+    value: 'Sworn Affidavit',
+    si: 'දිවුරුම් ප්‍රකාශය (Sworn Affidavit)',
+    ta: 'சத்தியக்கடதாசி (Affidavit)',
+    en: 'Sworn Affidavit',
+  },
+  {
+    value: 'GN & Title Certificate',
+    si: 'ග්‍රාම නිලධාරී හා හිමිකම් සහතිකය',
+    ta: 'கிராம அலுவலர் & உரிமைச் சான்றிதழ்',
+    en: 'Grama Niladhari & Ownership Certificate',
+  },
+  {
+    value: 'NIC In-Person Verification',
+    si: 'කාර්යාලයේදී NIC සහ මුල් ලේඛන පරීක්ෂාව',
+    ta: 'நேரடி NIC & மூல ஆவணச் சரிபார்ப்பு',
+    en: 'In-Person NIC & Original Deed Check',
+  },
+];
 
 export function roleDisplayLabel(lang: Language, role: AuthUserRole): string {
   switch (role) {
@@ -157,6 +214,13 @@ function LoginFormPanel({
   const [reqParcel, setReqParcel] = useState('');
   const [reqPhone, setReqPhone] = useState('');
   const [reqNote, setReqNote] = useState('');
+  const [reqVerifyMethod, setReqVerifyMethod] = useState('Lawyer Confirmation Letter');
+  const [reqLawyerName, setReqLawyerName] = useState('');
+  const [reqVerifyRef, setReqVerifyRef] = useState('');
+  const [reqDocName, setReqDocName] = useState('');
+  const [reqDocUrl, setReqDocUrl] = useState('');
+  const [reqDocDataUrl, setReqDocDataUrl] = useState('');
+  const [reqDocUploading, setReqDocUploading] = useState(false);
   const [reqSuccess, setReqSuccess] = useState<string | null>(null);
 
   const [error, setError] = useState<string | null>(null);
@@ -276,6 +340,45 @@ function LoginFormPanel({
     }
   };
 
+  const handleReqDocUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    if (file.size > 4 * 1024 * 1024) {
+      setError(pickLang(lang, 'ලේඛනය 4MB ට වඩා කුඩා විය යුතුය.', 'கோப்பு 4MB க்குக் குறைவாக இருக்க வேண்டும்.', 'File must be smaller than 4 MB.'));
+      e.target.value = '';
+      return;
+    }
+    setReqDocUploading(true);
+    try {
+      setReqDocName(file.name);
+      if (file.size <= 1_400_000 && (file.type.startsWith('image/') || file.type === 'application/pdf')) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read file'));
+          reader.readAsDataURL(file);
+        });
+        setReqDocDataUrl(dataUrl);
+      }
+      if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
+        const uploaded = await uploadMediaViaAppsScript(
+          gasUrlInput,
+          'identity_verification',
+          file.name,
+          file.type || 'application/pdf',
+          file
+        );
+        setReqDocUrl(uploaded.url);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Document upload failed');
+    } finally {
+      setReqDocUploading(false);
+      e.target.value = '';
+    }
+  };
+
   const handleLandownerRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -288,6 +391,12 @@ function LoginFormPanel({
         parcel_number: reqParcel,
         contact_number: reqPhone,
         request_note: reqNote,
+        verification_method: reqVerifyMethod,
+        lawyer_name: reqLawyerName,
+        verification_ref: reqVerifyRef,
+        verification_doc_name: reqDocName,
+        verification_doc_url: reqDocUrl,
+        verification_doc_data_url: reqDocDataUrl,
       };
       const res = await fetch('/api/access-requests', {
         method: 'POST',
@@ -316,9 +425,9 @@ function LoginFormPanel({
       setReqSuccess(
         pickLang(
           lang,
-          `ඔබගේ ඉල්ලීම (${requestId}) සාර්ථකව යොමු කරන ලදී. ප්‍රාදේශීය ලේකම් අනුමැතියෙන් පසු ගිණුම සක්‍රිය වේ.`,
-          `உங்கள் கோரிக்கை (${requestId}) சமர்ப்பிக்கப்பட்டது. பிரதேச செயலாளர் அனுமதியின் பின் கணக்கு செயற்படுத்தப்படும்.`,
-          `Request (${requestId}) submitted for Divisional Secretary approval. Your NIC account activates once approved.`
+          `ඔබගේ ඉල්ලීම (${requestId}) සාර්ථකව යොමු කරන ලදී. නිලධාරීන් විසින් නීතිමය අනන්‍යතාව සනාථ කර ප්‍රාදේශීය ලේකම් අනුමැතියෙන් පසු ගිණුම සක්‍රිය වේ.`,
+          `உங்கள் கோரிக்கை (${requestId}) சமர்ப்பிக்கப்பட்டது. சட்டபூர்வ அடையாளச் சரிபார்ப்பு & அனுமதியின் பின் கணக்கு செயற்படுத்தப்படும்.`,
+          `Request (${requestId}) submitted. Your Landowner account activates once identity is legally verified and approved by the Divisional Secretary.`
         )
       );
       setReqNic('');
@@ -326,6 +435,11 @@ function LoginFormPanel({
       setReqParcel('');
       setReqPhone('');
       setReqNote('');
+      setReqLawyerName('');
+      setReqVerifyRef('');
+      setReqDocName('');
+      setReqDocUrl('');
+      setReqDocDataUrl('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Submission failed');
     } finally {
@@ -588,6 +702,58 @@ function LoginFormPanel({
             className="w-full rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
           />
 
+          <div className="space-y-2 rounded-xl border border-violet-200/80 bg-white/70 p-3 dark:border-violet-700/70 dark:bg-violet-950/50">
+            <p className="text-xs font-semibold text-violet-950 dark:text-amber-200">
+              {pickLang(
+                lang,
+                'නීත්‍යානුකූල අනන්‍යතා සනාථ කිරීම (නීතිඥ සහතික ලිපිය / ඔප්පු පිටපත - විකල්ප)',
+                'சட்டபூர்வ அடையாள உறுதிப்படுத்தல் (சட்டத்தரணி கடிதம் / உறுதிப் பிரதி)',
+                'Legal Identity Verification Proof (Lawyer Letter / Certified Deed - Optional)'
+              )}
+            </p>
+            <select
+              value={reqVerifyMethod}
+              onChange={(e) => setReqVerifyMethod(e.target.value)}
+              className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+            >
+              {LEGAL_VERIFICATION_METHODS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {pickLang(lang, m.si, m.ta, m.en)}
+                </option>
+              ))}
+            </select>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <input
+                type="text"
+                value={reqLawyerName}
+                onChange={(e) => setReqLawyerName(e.target.value)}
+                placeholder={pickLang(lang, 'නීතිඥ / සහතික කරන නිලධාරි නම', 'சட்டத்தரணி / அலுவலர் பெயர்', 'Lawyer / Certifying Officer Name')}
+                className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              />
+              <input
+                type="text"
+                value={reqVerifyRef}
+                onChange={(e) => setReqVerifyRef(e.target.value)}
+                placeholder={pickLang(lang, 'ලිපි යොමු / ඔප්පු අංකය', 'கடித குறிப்பு / உறுதி எண்', 'Letter Ref / Deed No.')}
+                className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/50 dark:text-amber-200">
+                <Upload className="h-3.5 w-3.5" />
+                {reqDocUploading
+                  ? pickLang(lang, 'උඩුගත වෙමින්...', 'பதிவேற்றுகிறது...', 'Uploading...')
+                  : pickLang(lang, 'සහතික ලිපිය / ඔප්පුව අමුණන්න (PDF/JPG)', 'ஆவணம் இணைக்கவும்', 'Attach Proof Letter (PDF/JPG)')}
+                <input type="file" accept=".pdf,image/*" onChange={handleReqDocUpload} className="hidden" />
+              </label>
+              {reqDocName && (
+                <span className="truncate text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
+                  {reqDocName}
+                </span>
+              )}
+            </div>
+          </div>
+
           {error && (
             <p className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-700/50 dark:bg-rose-950/60 dark:text-rose-200">
               {error}
@@ -601,7 +767,7 @@ function LoginFormPanel({
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || reqDocUploading}
             className="w-full rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 px-4 py-2.5 text-sm font-semibold text-violet-950 shadow-md hover:opacity-95 disabled:opacity-50"
           >
             {loading
@@ -911,46 +1077,73 @@ export function UserManagementView({
   const [approvalRef, setApprovalRef] = useState('');
   const [selectedParcelIds, setSelectedParcelIds] = useState<string[]>([]);
 
+  // Legal Identity Verification states for Landowner Requests
+  const [verifyingReqId, setVerifyingReqId] = useState<string | null>(null);
+  const [verifyMethod, setVerifyMethod] = useState('Lawyer Confirmation Letter');
+  const [verifyLawyerName, setVerifyLawyerName] = useState('');
+  const [verifyRef, setVerifyRef] = useState('');
+  const [verifyNote, setVerifyNote] = useState('');
+  const [verifyDocName, setVerifyDocName] = useState('');
+  const [verifyDocUrl, setVerifyDocUrl] = useState('');
+  const [verifyDocDataUrl, setVerifyDocDataUrl] = useState('');
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [proofPreviewTarget, setProofPreviewTarget] = useState<{ name: string; src: string; isPdf: boolean } | null>(null);
+
   const isRoleManager = Boolean(
     currentUser && (currentUser.role === 'super_admin' || currentUser.role === 'system_admin')
   );
   const canInspectDirectory = Boolean(
     currentUser && (isRoleManager || isSupervisoryRole(currentUser.role))
   );
+  const canVerifyRequests = Boolean(
+    currentUser && (canInspectDirectory || currentUser.role === 'subject_officer')
+  );
 
   const fetchAll = async () => {
-    if (!token || !canInspectDirectory) return;
+    if (!token || !canVerifyRequests) return;
     setLoading(true);
     setError(null);
     try {
       const [uRes, rRes] = await Promise.all([
-        fetch('/api/users', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
+        canInspectDirectory
+          ? fetch('/api/users', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+          : Promise.resolve(null),
         fetch('/api/access-requests', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
       ]);
 
-      if (uRes && uRes.headers.get('content-type')?.includes('application/json')) {
-        const uData = (await uRes.json()) as { users?: AuthSessionUser[]; error?: string };
-        const rData = rRes ? ((await rRes.json()) as { requests?: AccessRequestItem[] }) : { requests: [] };
-        if (!uRes.ok) throw new Error(uData.error || 'Failed to load users');
-        setUsers(uData.users || []);
-        setRequests(rData.requests || []);
+      if (
+        (uRes && uRes.headers.get('content-type')?.includes('application/json')) ||
+        (rRes && rRes.headers.get('content-type')?.includes('application/json'))
+      ) {
+        if (uRes && uRes.headers.get('content-type')?.includes('application/json')) {
+          const uData = (await uRes.json()) as { users?: AuthSessionUser[]; error?: string };
+          if (uRes.ok) setUsers(uData.users || []);
+        }
+        if (rRes && rRes.headers.get('content-type')?.includes('application/json')) {
+          const rData = (await rRes.json()) as { requests?: AccessRequestItem[]; error?: string };
+          if (!rRes.ok) throw new Error(rData.error || 'Failed to load access requests');
+          setRequests(rData.requests || []);
+        }
       } else if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
         const [gUsersRes, gReqRes] = await Promise.all([
-          fetch(gasUrlInput.trim(), {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({ action: 'listUsers', requesterRole: currentUser?.role }),
-          }),
+          canInspectDirectory
+            ? fetch(gasUrlInput.trim(), {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({ action: 'listUsers', requesterRole: currentUser?.role }),
+              })
+            : Promise.resolve(null),
           fetch(gasUrlInput.trim(), {
             method: 'POST',
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
             body: JSON.stringify({ action: 'listAccessRequests' }),
           }),
         ]);
-        const gu = (await gUsersRes.json()) as { users?: AuthSessionUser[]; error?: string };
+        if (gUsersRes) {
+          const gu = (await gUsersRes.json()) as { users?: AuthSessionUser[]; error?: string };
+          if (gUsersRes.ok) setUsers(gu.users || []);
+        }
         const gr = (await gReqRes.json()) as { requests?: AccessRequestItem[] };
-        if (!gUsersRes.ok) throw new Error(gu.error || 'Apps Script failed loading users');
-        setUsers(gu.users || []);
         setRequests(gr.requests || []);
       } else {
         throw new Error('Server unreachable and no Apps Script URL configured.');
@@ -966,7 +1159,7 @@ export function UserManagementView({
     void fetchAll();
   }, [token, currentUser?.id]);
 
-  if (!currentUser || !canInspectDirectory) {
+  if (!currentUser || !canVerifyRequests) {
     return (
       <div className="royal-glass rounded-2xl p-8 text-center">
         <ShieldCheck className="mx-auto mb-3 h-10 w-10 text-violet-600 dark:text-amber-400" />
@@ -1094,6 +1287,104 @@ export function UserManagementView({
     await fetchAll();
   };
 
+  const openVerifyForm = (reqItem: AccessRequestItem) => {
+    setVerifyingReqId(reqItem.id);
+    setVerifyMethod(reqItem.verification_method || 'Lawyer Confirmation Letter');
+    setVerifyLawyerName(reqItem.lawyer_name || '');
+    setVerifyRef(reqItem.verification_ref || '');
+    setVerifyNote(reqItem.verification_note || '');
+    setVerifyDocName(reqItem.verification_doc_name || '');
+    setVerifyDocUrl(reqItem.verification_doc_url || '');
+    setVerifyDocDataUrl(reqItem.verification_doc_data_url || '');
+  };
+
+  const handleOfficerVerifyDocUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setVerifyBusy(true);
+    try {
+      setVerifyDocName(file.name);
+      if (file.size <= 1_400_000 && (file.type.startsWith('image/') || file.type === 'application/pdf')) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read file'));
+          reader.readAsDataURL(file);
+        });
+        setVerifyDocDataUrl(dataUrl);
+      }
+      if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
+        const uploaded = await uploadMediaViaAppsScript(
+          gasUrlInput,
+          'identity_verification',
+          file.name,
+          file.type || 'application/pdf',
+          file
+        );
+        setVerifyDocUrl(uploaded.url);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Verification document upload failed');
+    } finally {
+      setVerifyBusy(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleConfirmLegalVerification = async (reqItem: AccessRequestItem) => {
+    if (!token) return;
+    setVerifyBusy(true);
+    setError(null);
+    try {
+      const payload = {
+        verification_method: verifyMethod,
+        lawyer_name: verifyLawyerName,
+        verification_ref: verifyRef,
+        verification_note: verifyNote,
+        verification_doc_name: verifyDocName,
+        verification_doc_url: verifyDocUrl,
+        verification_doc_data_url: verifyDocDataUrl,
+        identity_verified: true,
+      };
+      const res = await fetch(`/api/access-requests/${reqItem.id}/verify`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      }).catch(() => null);
+
+      if ((!res || !res.headers.get('content-type')?.includes('application/json')) && gasUrlInput?.trim()) {
+        await fetch(gasUrlInput.trim(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'verifyAccessRequest',
+            requestId: reqItem.id,
+            verified_by: currentUser?.full_name || 'Officer',
+            ...payload,
+          }),
+        });
+      }
+      setStatusMsg(
+        pickLang(
+          lang,
+          `${reqItem.full_name} (${reqItem.nic_number}) ගේ අනන්‍යතාව නීත්‍යානුකූලව සනාථ කරන ලදී (${verifyMethod}).`,
+          `${reqItem.full_name} (${reqItem.nic_number}) அடையாளம் சட்டபூர்வமாக உறுதிப்படுத்தப்பட்டது.`,
+          `Identity legally verified for ${reqItem.full_name} (${verifyMethod}).`
+        )
+      );
+      setVerifyingReqId(null);
+      await fetchAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Verification failed');
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
   const handleApproveRequest = async (reqItem: AccessRequestItem, decision: 'approved' | 'rejected') => {
     if (!token) return;
     const res = await fetch(`/api/access-requests/${reqItem.id}`, {
@@ -1126,7 +1417,11 @@ export function UserManagementView({
       setFullName(reqItem.full_name);
       setNicNumber(reqItem.nic_number);
       setDsApproved(true);
-      setApprovalRef(`DS-APPROVED-${reqItem.id}`);
+      setApprovalRef(
+        reqItem.verification_ref
+          ? `DS-APPROVED-${reqItem.id} (${reqItem.verification_ref})`
+          : `DS-APPROVED-${reqItem.id}`
+      );
       if (matchedParcel) setSelectedParcelIds([matchedParcel.id]);
       setStatusMsg(
         pickLang(
@@ -1318,6 +1613,7 @@ export function UserManagementView({
 
         {/* User Directory + Landowner Approval Queue */}
         <div className={`space-y-6 ${isRoleManager ? 'lg:col-span-7' : 'lg:col-span-12'}`}>
+          {canInspectDirectory && (
           <div className="royal-glass rounded-2xl p-5">
             <div className="mb-3 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
               <div className="flex items-center gap-2">
@@ -1388,6 +1684,7 @@ export function UserManagementView({
               </table>
             </div>
           </div>
+          )}
 
           <div className="royal-glass rounded-2xl p-5">
             <div className="mb-3 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
@@ -1416,41 +1713,242 @@ export function UserManagementView({
               </p>
             ) : (
               <div className="divide-y divide-violet-100 dark:divide-violet-800/60">
-                {requests.map((r) => (
-                  <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
-                    <div>
-                      <p className="font-semibold text-violet-950 dark:text-white">
-                        {r.full_name} · <span className="font-mono text-violet-700 dark:text-amber-300">{r.nic_number}</span>
-                      </p>
-                      <p className="mt-0.5 text-violet-700 dark:text-violet-300">
-                        Parcel: {r.parcel_number} · Phone: {r.contact_number || 'N/A'} · Status: {r.status}
-                      </p>
-                    </div>
-                    {isRoleManager && r.status === 'pending' && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleApproveRequest(r, 'approved')}
-                          className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
-                        >
-                          {pickLang(lang, 'අනුමත කර සාදන්න', 'அனுமதி & உருவாக்கு', 'Approve & Create')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleApproveRequest(r, 'rejected')}
-                          className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
-                        >
-                          {pickLang(lang, 'ප්‍රතික්ෂේප කරන්න', 'நிராகரி', 'Reject')}
-                        </button>
+                {requests.map((r) => {
+                  const docSrc = r.verification_doc_data_url || r.verification_doc_url || '';
+                  const isVerifyingThis = verifyingReqId === r.id;
+                  return (
+                    <div key={r.id} className="space-y-2.5 py-3 text-xs">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <p className="font-semibold text-violet-950 dark:text-white">
+                            {r.full_name} · <span className="font-mono text-violet-700 dark:text-amber-300">{r.nic_number}</span>
+                          </p>
+                          <p className="text-violet-700 dark:text-violet-300">
+                            Parcel: {r.parcel_number} · Phone: {r.contact_number || 'N/A'} · Status: {r.status}
+                          </p>
+                          {r.request_note && (
+                            <p className="text-[11px] text-violet-800/90 dark:text-violet-200">{r.request_note}</p>
+                          )}
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
+                            <span
+                              className={`font-bold ${
+                                r.identity_verified
+                                  ? 'text-emerald-700 dark:text-emerald-300'
+                                  : 'text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {r.identity_verified
+                                ? pickLang(
+                                    lang,
+                                    `නීත්‍යානුකූලව සනාථයි (${r.verification_method || 'Verified'}) · ${r.verified_by || ''}`,
+                                    `சட்டபூர்வமாக உறுதிப்படுத்தப்பட்டது (${r.verified_by || ''})`,
+                                    `Legally Verified (${r.verification_method || 'Verified'}) · ${r.verified_by || ''}`
+                                  )
+                                : pickLang(
+                                    lang,
+                                    'අනන්‍යතාව නීත්‍යානුකූලව සනාථ කිරීම අපේක්ෂිතයි',
+                                    'சட்டபூர்வ அடையாளச் சரிபார்ப்பு நிலுவையில் உள்ளது',
+                                    'Legal identity verification pending'
+                                  )}
+                            </span>
+                            {(r.lawyer_name || r.verification_ref) && (
+                              <span className="text-violet-700 dark:text-violet-300">
+                                · {r.lawyer_name || ''} {r.verification_ref ? `(${r.verification_ref})` : ''}
+                              </span>
+                            )}
+                            {docSrc && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setProofPreviewTarget({
+                                    name: r.verification_doc_name || `${r.full_name} Proof`,
+                                    src: docSrc,
+                                    isPdf:
+                                      docSrc.startsWith('data:application/pdf') ||
+                                      (r.verification_doc_name || '').toLowerCase().endsWith('.pdf'),
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 font-semibold text-violet-800 underline dark:text-amber-300"
+                              >
+                                <Eye className="h-3 w-3" />
+                                {r.verification_doc_name || pickLang(lang, 'සහතික ලේඛනය බලන්න', 'ஆவணத்தைப் பார்', 'View Proof')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {canVerifyRequests && r.status === 'pending' && (
+                            <button
+                              type="button"
+                              onClick={() => (isVerifyingThis ? setVerifyingReqId(null) : openVerifyForm(r))}
+                              className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-amber-400/30 dark:bg-violet-900/50 dark:text-amber-200"
+                            >
+                              <FileCheck2 className="h-3.5 w-3.5" />
+                              {pickLang(lang, 'අනන්‍යතාව සනාථ කරන්න', 'அடையாளம் உறுதி செய்', 'Verify Identity')}
+                            </button>
+                          )}
+                          {isRoleManager && r.status === 'pending' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleApproveRequest(r, 'approved')}
+                                className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                              >
+                                {pickLang(lang, 'අනුමත කර සාදන්න', 'அனுமதி & உருவாக்கு', 'Approve & Create')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleApproveRequest(r, 'rejected')}
+                                className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
+                              >
+                                {pickLang(lang, 'ප්‍රතික්ෂේප කරන්න', 'நிராகரி', 'Reject')}
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
-                    )}
-                  </div>
-                ))}
+
+                      {isVerifyingThis && (
+                        <div className="space-y-2.5 rounded-xl border border-violet-200 bg-white/80 p-3 dark:border-violet-700 dark:bg-violet-950/70">
+                          <p className="font-bold text-violet-950 dark:text-amber-200">
+                            {pickLang(
+                              lang,
+                              'නිලධාරි නීතිමය අනන්‍යතා සනාථ කිරීම (නීතිඥ ලිපිය / ඔප්පු / දිවුරුම් ප්‍රකාශය)',
+                              'அலுவலர் சட்டபூர்வ அடையாள உறுதிப்படுத்தல்',
+                              'Officer Legal Identity Verification (Lawyer Confirmation / Deed / Affidavit)'
+                            )}
+                          </p>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            <select
+                              value={verifyMethod}
+                              onChange={(e) => setVerifyMethod(e.target.value)}
+                              className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                            >
+                              {LEGAL_VERIFICATION_METHODS.map((m) => (
+                                <option key={m.value} value={m.value}>
+                                  {pickLang(lang, m.si, m.ta, m.en)}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="text"
+                              value={verifyLawyerName}
+                              onChange={(e) => setVerifyLawyerName(e.target.value)}
+                              placeholder={pickLang(lang, 'නීතිඥ / සහතික කරන නිලධාරි නම', 'சட்டத்தரணி பெயர்', 'Attorney / Certifier Name')}
+                              className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                            />
+                            <input
+                              type="text"
+                              value={verifyRef}
+                              onChange={(e) => setVerifyRef(e.target.value)}
+                              placeholder={pickLang(lang, 'ලිපි / ඔප්පු / ලියාපදිංචි අංකය', 'குறிப்பு / பதிவு எண்', 'Letter Ref / Bar / Deed No.')}
+                              className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            value={verifyNote}
+                            onChange={(e) => setVerifyNote(e.target.value)}
+                            placeholder={pickLang(lang, 'නීතිමය සනාථ කිරීමේ නිලධාරි සටහන...', 'சரிபார்ப்பு குறிப்பு...', 'Verification findings & confirmation note...')}
+                            className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                          />
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/50 dark:text-amber-200">
+                              <Upload className="h-3.5 w-3.5" />
+                              {verifyDocName || pickLang(lang, 'නීතිඥ ලිපිය / ලේඛනය උඩුගත කරන්න', 'ஆவணம் பதிவேற்றுக', 'Attach Scanned Lawyer Letter')}
+                              <input type="file" accept=".pdf,image/*" onChange={handleOfficerVerifyDocUpload} className="hidden" />
+                            </label>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setVerifyingReqId(null)}
+                                className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 dark:border-violet-700 dark:text-violet-200"
+                              >
+                                {pickLang(lang, 'අවලංගු කරන්න', 'ரத்து', 'Cancel')}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={verifyBusy}
+                                onClick={() => void handleConfirmLegalVerification(r)}
+                                className="rounded-lg bg-violet-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
+                              >
+                                {pickLang(lang, 'නීත්‍යානුකූලව සනාථ කරන්න', 'உறுதிப்படுத்துக', 'Confirm Legal Verification')}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
         </div>
       </div>
+
+      {/* Inline Legal Proof Preview Modal */}
+      {proofPreviewTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-violet-950/75 p-4 backdrop-blur-sm"
+          onClick={() => setProofPreviewTarget(null)}
+        >
+          <div
+            className="royal-glass flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+              <h4 className="truncate text-sm font-bold text-violet-950 dark:text-white">{proofPreviewTarget.name}</h4>
+              <div className="flex items-center gap-2">
+                {safeMediaHref(proofPreviewTarget.src) && proofPreviewTarget.src.startsWith('http') && (
+                  <a
+                    href={safeMediaHref(proofPreviewTarget.src)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Google Drive
+                  </a>
+                )}
+                {safeMediaHref(proofPreviewTarget.src) && (
+                  <a
+                    href={safeMediaHref(proofPreviewTarget.src)}
+                    download={proofPreviewTarget.name}
+                    className="inline-flex items-center gap-1 rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-900 dark:border-violet-700 dark:text-amber-200"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {pickLang(lang, 'බාගන්න', 'பதிவிறக்கு', 'Download')}
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setProofPreviewTarget(null)}
+                  className="rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 dark:border-violet-700 dark:text-violet-200"
+                >
+                  {pickLang(lang, 'වසන්න', 'மூடு', 'Close')}
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto rounded-xl bg-slate-100 p-2 dark:bg-violet-950">
+              {proofPreviewTarget.isPdf ? (
+                <iframe
+                  title={proofPreviewTarget.name}
+                  src={safeMediaHref(proofPreviewTarget.src)}
+                  className="h-[68vh] w-full rounded-lg border-0 bg-white"
+                />
+              ) : (
+                <img
+                  src={safeMediaHref(proofPreviewTarget.src)}
+                  alt={proofPreviewTarget.name}
+                  className="mx-auto max-h-[68vh] rounded-lg object-contain"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

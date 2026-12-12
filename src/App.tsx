@@ -17,6 +17,7 @@ import {
   LogOut,
   Map as MapIcon,
   Menu,
+  MessageSquarePlus,
   Moon,
   Plus,
   Printer,
@@ -53,6 +54,7 @@ import { QuarterlyReportAndAlertsView } from './components/QuarterlyReportAndAle
 import { AppsScriptDeploymentView } from './components/AppsScriptDeploymentView';
 import { PaymentVerificationView } from './components/PaymentVerificationView';
 import { PublicPortalView } from './components/PublicPortalView';
+import { CitizenSubmissionsView } from './components/CitizenSubmissionsView';
 import { createMataraSeedDataset } from './data/mataraSeedData';
 import { pickLang, stageLabel, stageResponsible, t } from './i18n/labels';
 import {
@@ -65,6 +67,7 @@ import {
   mutateRecordInGoogleSheet,
   mutateRecordViaAppsScript,
   serializeAuditLogForSheet,
+  serializeCitizenSubmissionForSheet,
   serializeCompensationForSheet,
   serializeInterestForSheet,
   serializeParcelForSheet,
@@ -100,6 +103,7 @@ import {
   type AcquisitionStageCode,
   type AuditLogEntry,
   type BI13StatusOption,
+  type CitizenSubmission,
   type DriveMediaItem,
   type LandAcquisitionDataset,
   type LandCompensation,
@@ -127,6 +131,7 @@ type NavTab =
   | 'alerts'
   | 'reports'
   | 'media'
+  | 'submissions'
   | 'users'
   | 'deploy';
 
@@ -330,6 +335,29 @@ export default function App() {
       setActiveTab('overview');
     }
   }, [activeTab, isSuperAdmin]);
+
+  useEffect(() => {
+    if (!authToken || !currentUser) return;
+    fetch('/api/submissions', {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((r) => (r.ok && r.headers.get('content-type')?.includes('application/json') ? r.json() : null))
+      .then((data: { submissions?: CitizenSubmission[] } | null) => {
+        if (!data?.submissions?.length) return;
+        setDataset((prev) => {
+          const existingMap = new Map<string, CitizenSubmission>();
+          for (const s of prev.citizen_submissions || []) existingMap.set(s.id, s);
+          for (const srv of data.submissions || []) existingMap.set(srv.id, srv);
+          const merged = Array.from(existingMap.values()).sort((a, b) =>
+            String(b.created_at || '').localeCompare(String(a.created_at || ''))
+          );
+          return { ...prev, citizen_submissions: merged };
+        });
+      })
+      .catch(() => {
+        // Ignore when running purely on static Cloudflare + GAS without Node backend
+      });
+  }, [authToken, currentUser?.id]);
 
   const makeAuditEntry = (
     action: string,
@@ -1893,6 +1921,164 @@ export default function App() {
     );
   };
 
+  const handleCreateSubmission = async (
+    payload: Omit<CitizenSubmission, 'id' | 'status' | 'created_at' | 'updated_at'>
+  ): Promise<CitizenSubmission> => {
+    let created: CitizenSubmission | null = null;
+    try {
+      const res = await fetch('/api/submissions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      }).catch(() => null);
+      if (res && res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as { submission?: CitizenSubmission };
+        if (data.submission) created = data.submission;
+      }
+    } catch {
+      // Fallback to GAS / local creation
+    }
+
+    if (!created) {
+      const now = new Date().toISOString();
+      created = {
+        ...payload,
+        id: `SUB-${Date.now()}`,
+        status: 'submitted',
+        created_at: now,
+        updated_at: now,
+      };
+    }
+
+    const finalSub = created;
+    setDataset((prev) => ({
+      ...prev,
+      citizen_submissions: [
+        finalSub,
+        ...(prev.citizen_submissions || []).filter((s) => s.id !== finalSub.id),
+      ],
+      ...(currentUser
+        ? {
+            audit_log: [
+              makeAuditEntry(
+                'SUBMIT_FEEDBACK',
+                'citizen_submissions',
+                finalSub.id,
+                `${finalSub.category}: ${finalSub.subject}`,
+                {
+                  project_code: finalSub.project_code,
+                  parcel_id: finalSub.parcel_id,
+                }
+              ),
+              ...prev.audit_log,
+            ],
+          }
+        : {}),
+    }));
+
+    const sheetPayload = serializeCitizenSubmissionForSheet(finalSub);
+    if (currentUser) {
+      syncSheetAndGas(
+        'appendRecord',
+        'citizen_submissions',
+        ['citizen_submissions', 'citizen-submissions'],
+        sheetPayload,
+        `Submission ${finalSub.id}`,
+        finalSub.id
+      );
+    } else if (gasUrlInput.trim()) {
+      void mutateRecordViaAppsScript(
+        gasUrlInput,
+        'appendRecord',
+        'citizen_submissions',
+        sheetPayload,
+        finalSub.id
+      );
+    }
+    return finalSub;
+  };
+
+  const handleUpdateSubmission = async (
+    id: string,
+    patch: Partial<CitizenSubmission>,
+    auditLabel: string
+  ): Promise<void> => {
+    const existing = (dataset.citizen_submissions || []).find((s) => s.id === id);
+    if (!existing) return;
+    let updated: CitizenSubmission = {
+      ...existing,
+      ...patch,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (authToken) {
+      try {
+        const res = await fetch(`/api/submissions/${id}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify(patch),
+        }).catch(() => null);
+        if (res && res.ok && res.headers.get('content-type')?.includes('application/json')) {
+          const data = (await res.json()) as { submission?: CitizenSubmission };
+          if (data.submission) updated = { ...existing, ...data.submission };
+        }
+      } catch {
+        // Ignore network errors if running static GAS mode
+      }
+    }
+
+    setDataset((prev) => ({
+      ...prev,
+      citizen_submissions: (prev.citizen_submissions || []).map((s) => (s.id === id ? updated : s)),
+      audit_log: [
+        makeAuditEntry('SUBMISSION_ACTION', 'citizen_submissions', id, auditLabel, {
+          project_code: updated.project_code,
+          parcel_id: updated.parcel_id,
+          previous_value: existing.status,
+        }),
+        ...prev.audit_log,
+      ],
+    }));
+
+    syncSheetAndGas(
+      'updateRecord',
+      'citizen_submissions',
+      ['citizen_submissions', 'citizen-submissions'],
+      serializeCitizenSubmissionForSheet(updated),
+      auditLabel,
+      id,
+      {
+        sheetRow: updated.sheet_row,
+        matchFields: [{ key: 'id', value: id }],
+      }
+    );
+  };
+
+  const handleLookupPublicSubmission = async (refId: string, nic: string): Promise<CitizenSubmission[]> => {
+    const cleanRef = refId.trim().toUpperCase();
+    const cleanNic = nic.trim().toUpperCase();
+    try {
+      const res = await fetch(
+        `/api/submissions?ref=${encodeURIComponent(cleanRef)}&nic=${encodeURIComponent(cleanNic)}`
+      ).catch(() => null);
+      if (res && res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as { submissions?: CitizenSubmission[] };
+        if (Array.isArray(data.submissions)) return data.submissions;
+      }
+    } catch {
+      // Fallback to local/GAS-synced dataset
+    }
+    return (dataset.citizen_submissions || []).filter(
+      (s) => s.id.toUpperCase() === cleanRef && (s.submitter_nic || '').toUpperCase() === cleanNic
+    );
+  };
+
   const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; chipClass: string }> = [
     {
       id: 'overview',
@@ -1939,6 +2125,12 @@ export default function App() {
       label: t(lang, 'navMedia'),
       icon: <HardDrive className="h-4 w-4" />,
       chipClass: 'from-fuchsia-500 to-purple-600 text-white',
+    },
+    {
+      id: 'submissions',
+      label: t(lang, 'navSubmissions'),
+      icon: <MessageSquarePlus className="h-4 w-4" />,
+      chipClass: 'from-amber-500 to-rose-500 text-white',
     },
     ...(!isLandowner
       ? [
@@ -2087,9 +2279,12 @@ export default function App() {
           onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
           dataset={dataset}
           initialParcelFilter={initialParcelFilter}
+          gasUrlInput={gasUrlInput}
           onOpenSignIn={() => setAuthModalOpen(true)}
           onBackToLogin={() => setPreviewMode(false)}
           onPreviewGazette={(file, project) => setGazettePreviewTarget({ file, project })}
+          onSubmitFeedback={handleCreateSubmission}
+          onLookupSubmissionStatus={handleLookupPublicSubmission}
         />
         <AuthModal
           isOpen={authModalOpen}
@@ -3780,6 +3975,21 @@ export default function App() {
                 driveFolders={driveFolders}
                 onUpdateDriveFolders={setDriveFolders}
                 canEdit={canMutateData}
+              />
+            )}
+
+            {activeTab === 'submissions' && (
+              <CitizenSubmissionsView
+                lang={lang}
+                currentUser={currentUser}
+                submissions={dataset.citizen_submissions || []}
+                projects={visibleProjects}
+                parcels={visibleParcels}
+                gasUrlInput={gasUrlInput}
+                workspaceToken={workspaceToken}
+                driveFolders={driveFolders}
+                onCreateSubmission={handleCreateSubmission}
+                onUpdateSubmission={handleUpdateSubmission}
               />
             )}
 

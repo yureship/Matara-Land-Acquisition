@@ -45,15 +45,71 @@ interface LandownerAccessRequest {
   parcel_number: string;
   contact_number: string;
   request_note: string;
+  verification_method?: string;
+  verification_ref?: string;
+  lawyer_name?: string;
+  verification_doc_name?: string;
+  verification_doc_url?: string;
+  verification_doc_data_url?: string;
+  identity_verified?: boolean;
+  verified_by?: string;
+  verified_at?: string;
+  verification_note?: string;
   status: 'pending' | 'approved' | 'rejected';
   reviewed_by?: string;
   reviewed_at?: string;
   created_at: string;
 }
 
+type SubmissionCategory = 'idea' | 'suggestion' | 'objection' | 'complaint' | 'request';
+type SubmissionStatus = 'submitted' | 'officer_reviewed' | 'forwarded_to_ds' | 'ds_action_taken' | 'closed';
+
+interface SubmissionAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  url?: string;
+  driveFileId?: string;
+  previewDataUrl?: string;
+  uploadedAt: string;
+}
+
+interface StoredSubmission {
+  id: string;
+  category: SubmissionCategory;
+  source: 'public' | 'landowner';
+  submitter_name: string;
+  submitter_nic: string;
+  submitter_phone: string;
+  submitter_email: string;
+  submitter_address?: string;
+  project_code?: string;
+  project_name?: string;
+  parcel_id?: string;
+  parcel_number?: string;
+  subject: string;
+  description: string;
+  attachments: SubmissionAttachment[];
+  status: SubmissionStatus;
+  officer_action_note?: string;
+  officer_name?: string;
+  officer_acted_at?: string;
+  forwarded_to_ds_at?: string;
+  ds_decision_note?: string;
+  ds_action_steps?: string;
+  ds_officer_name?: string;
+  ds_acted_at?: string;
+  email_sent_at?: string;
+  email_sent_to?: string;
+  letter_printed_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 interface AuthStore {
   users: StoredUser[];
   access_requests: LandownerAccessRequest[];
+  submissions: StoredSubmission[];
 }
 
 interface SessionPayload {
@@ -81,7 +137,7 @@ function ensureStoreDir(): void {
 function readStore(): AuthStore {
   ensureStoreDir();
   if (!fs.existsSync(STORE_PATH)) {
-    return { users: [], access_requests: [] };
+    return { users: [], access_requests: [], submissions: [] };
   }
   try {
     const raw = fs.readFileSync(STORE_PATH, 'utf8');
@@ -89,9 +145,10 @@ function readStore(): AuthStore {
     return {
       users: Array.isArray(parsed.users) ? parsed.users : [],
       access_requests: Array.isArray(parsed.access_requests) ? parsed.access_requests : [],
+      submissions: Array.isArray(parsed.submissions) ? parsed.submissions : [],
     };
   } catch {
-    return { users: [], access_requests: [] };
+    return { users: [], access_requests: [], submissions: [] };
   }
 }
 
@@ -203,9 +260,40 @@ function normalizeIdentifier(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
+function isSafeHttpUrl(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? s : '';
+  } catch {
+    return '';
+  }
+}
+
+function isSafeDataUrl(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 2_500_000) return '';
+  if (
+    s.startsWith('data:image/png;base64,') ||
+    s.startsWith('data:image/jpeg;base64,') ||
+    s.startsWith('data:image/webp;base64,') ||
+    s.startsWith('data:application/pdf;base64,')
+  ) {
+    return s;
+  }
+  return '';
+}
+
+function parseSessionFromAuthHeader(req: Request): SessionPayload | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  return verifyToken(authHeader.slice(7).trim());
+}
+
 async function createServer() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '5mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'matara-ds-land-acquisition' });
@@ -545,9 +633,21 @@ async function createServer() {
     res.json({ user: sanitizeUser(target) });
   });
 
-  // Landowner Access Requests (public submission -> System Admin / DS Approval Queue)
+  // Landowner Access Requests (public submission -> Officer Identity Verification -> Admin/DS Approval Queue)
   app.post('/api/access-requests', (req, res) => {
-    const { nic_number, full_name, parcel_number, contact_number, request_note } = req.body as Record<string, string>;
+    const {
+      nic_number,
+      full_name,
+      parcel_number,
+      contact_number,
+      request_note,
+      verification_method,
+      verification_ref,
+      lawyer_name,
+      verification_doc_name,
+      verification_doc_url,
+      verification_doc_data_url,
+    } = req.body as Record<string, string>;
     if (!nic_number?.trim() || !full_name?.trim() || !parcel_number?.trim()) {
       res.status(400).json({ error: 'NIC number, full name, and parcel number are required.' });
       return;
@@ -561,6 +661,13 @@ async function createServer() {
       parcel_number: parcel_number.trim(),
       contact_number: (contact_number || '').trim(),
       request_note: (request_note || '').trim(),
+      verification_method: (verification_method || '').trim(),
+      verification_ref: (verification_ref || '').trim(),
+      lawyer_name: (lawyer_name || '').trim(),
+      verification_doc_name: (verification_doc_name || '').trim(),
+      verification_doc_url: isSafeHttpUrl(verification_doc_url),
+      verification_doc_data_url: isSafeDataUrl(verification_doc_data_url),
+      identity_verified: false,
       status: 'pending',
       created_at: new Date().toISOString(),
     };
@@ -588,6 +695,65 @@ async function createServer() {
     }
   );
 
+  // Officers legally verify landowner identity (e.g. Lawyer Confirmation Letter, Deed, Affidavit, GN Cert)
+  app.patch(
+    '/api/access-requests/:id/verify',
+    requireAuth,
+    requireRole([
+      'super_admin',
+      'system_admin',
+      'divisional_secretary',
+      'assistant_divisional_secretary',
+      'land_officer',
+      'section_head',
+      'administrative_officer_2',
+      'subject_officer',
+    ]),
+    (req: AuthedRequest, res) => {
+      const store = readStore();
+      const idx = store.access_requests.findIndex((r) => r.id === req.params.id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Request not found.' });
+        return;
+      }
+      const {
+        verification_method,
+        verification_ref,
+        lawyer_name,
+        verification_note,
+        verification_doc_name,
+        verification_doc_url,
+        verification_doc_data_url,
+        identity_verified,
+      } = req.body as {
+        verification_method?: string;
+        verification_ref?: string;
+        lawyer_name?: string;
+        verification_note?: string;
+        verification_doc_name?: string;
+        verification_doc_url?: string;
+        verification_doc_data_url?: string;
+        identity_verified?: boolean;
+      };
+      const existing = store.access_requests[idx];
+      store.access_requests[idx] = {
+        ...existing,
+        verification_method: verification_method?.trim() || existing.verification_method || '',
+        verification_ref: verification_ref?.trim() || existing.verification_ref || '',
+        lawyer_name: lawyer_name?.trim() || existing.lawyer_name || '',
+        verification_note: verification_note?.trim() || existing.verification_note || '',
+        verification_doc_name: verification_doc_name?.trim() || existing.verification_doc_name || '',
+        verification_doc_url: isSafeHttpUrl(verification_doc_url) || existing.verification_doc_url || '',
+        verification_doc_data_url: isSafeDataUrl(verification_doc_data_url) || existing.verification_doc_data_url || '',
+        identity_verified: typeof identity_verified === 'boolean' ? identity_verified : true,
+        verified_by: req.sessionUser!.full_name,
+        verified_at: new Date().toISOString(),
+      };
+      writeStore(store);
+      res.json({ request: store.access_requests[idx] });
+    }
+  );
+
   app.patch('/api/access-requests/:id', requireAuth, requireRole(['super_admin', 'system_admin']), (req: AuthedRequest, res) => {
     const store = readStore();
     const idx = store.access_requests.findIndex((r) => r.id === req.params.id);
@@ -606,6 +772,166 @@ async function createServer() {
     writeStore(store);
     res.json({ request: store.access_requests[idx] });
   });
+
+  // Citizen & Landowner Submissions (Ideas, Suggestions, Objections, Complaints, Requests)
+  app.post('/api/submissions', (req, res) => {
+    const session = parseSessionFromAuthHeader(req);
+    const body = req.body as Record<string, unknown>;
+    const allowedCategories: SubmissionCategory[] = ['idea', 'suggestion', 'objection', 'complaint', 'request'];
+    const category = String(body.category || '') as SubmissionCategory;
+    if (!allowedCategories.includes(category)) {
+      res.status(400).json({ error: 'Valid submission category is required.' });
+      return;
+    }
+    const submitter_name = String(body.submitter_name || session?.full_name || '').trim();
+    const submitter_nic = String(body.submitter_nic || session?.nic_number || '').trim().toUpperCase();
+    const subject = String(body.subject || '').trim();
+    const description = String(body.description || '').trim();
+    if (!submitter_name || !subject || !description) {
+      res.status(400).json({ error: 'Name, subject, and description are required.' });
+      return;
+    }
+
+    const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
+    const attachments: SubmissionAttachment[] = rawAttachments
+      .map((a): SubmissionAttachment | null => {
+        if (!a || typeof a !== 'object') return null;
+        const item = a as Record<string, unknown>;
+        const safeUrl = isSafeHttpUrl(String(item.url || ''));
+        const safeData = isSafeDataUrl(String(item.previewDataUrl || ''));
+        if (!safeUrl && !safeData) return null;
+        return {
+          id: String(item.id || `ATT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`),
+          name: String(item.name || 'Document').slice(0, 140),
+          mimeType: String(item.mimeType || 'application/octet-stream').slice(0, 80),
+          ...(safeUrl ? { url: safeUrl } : {}),
+          ...(item.driveFileId ? { driveFileId: String(item.driveFileId) } : {}),
+          ...(safeData ? { previewDataUrl: safeData } : {}),
+          uploadedAt: String(item.uploadedAt || new Date().toISOString()),
+        };
+      })
+      .filter((x): x is SubmissionAttachment => x !== null);
+
+    const now = new Date().toISOString();
+    const sub: StoredSubmission = {
+      id: `SUB-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+      category,
+      source: session?.role === 'landowner' ? 'landowner' : body.source === 'landowner' ? 'landowner' : 'public',
+      submitter_name,
+      submitter_nic,
+      submitter_phone: String(body.submitter_phone || '').trim(),
+      submitter_email: String(body.submitter_email || '').trim(),
+      submitter_address: String(body.submitter_address || '').trim(),
+      project_code: String(body.project_code || '').trim(),
+      project_name: String(body.project_name || '').trim(),
+      parcel_id: String(body.parcel_id || '').trim(),
+      parcel_number: String(body.parcel_number || '').trim(),
+      subject,
+      description,
+      attachments,
+      status: 'submitted',
+      created_at: now,
+      updated_at: now,
+    };
+
+    const store = readStore();
+    store.submissions.unshift(sub);
+    writeStore(store);
+    res.status(201).json({ submission: sub });
+  });
+
+  app.get('/api/submissions', (req, res) => {
+    const session = parseSessionFromAuthHeader(req);
+    const store = readStore();
+
+    if (session) {
+      if (session.role === 'landowner') {
+        const myNic = (session.nic_number || '').trim().toUpperCase();
+        const mine = store.submissions.filter(
+          (s) =>
+            (myNic && s.submitter_nic.toUpperCase() === myNic) ||
+            (s.parcel_id && (session.linked_parcel_ids || []).includes(s.parcel_id))
+        );
+        res.json({ submissions: mine });
+        return;
+      }
+      res.json({ submissions: store.submissions });
+      return;
+    }
+
+    // Unauthenticated public lookup strictly requires both Reference ID and NIC to prevent enumeration
+    const refQ = String(req.query.ref || '').trim().toUpperCase();
+    const nicQ = String(req.query.nic || '').trim().toUpperCase();
+    if (!refQ || !nicQ) {
+      res.status(401).json({ error: 'Authentication or matching Reference ID + NIC required.' });
+      return;
+    }
+    const matched = store.submissions.filter(
+      (s) => s.id.toUpperCase() === refQ && s.submitter_nic.toUpperCase() === nicQ
+    );
+    res.json({ submissions: matched });
+  });
+
+  app.patch(
+    '/api/submissions/:id',
+    requireAuth,
+    requireRole([
+      'super_admin',
+      'system_admin',
+      'divisional_secretary',
+      'assistant_divisional_secretary',
+      'land_officer',
+      'section_head',
+      'administrative_officer_2',
+      'subject_officer',
+    ]),
+    (req: AuthedRequest, res) => {
+      const store = readStore();
+      const idx = store.submissions.findIndex((s) => s.id === req.params.id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Submission not found.' });
+        return;
+      }
+      const existing = store.submissions[idx];
+      const body = req.body as Partial<StoredSubmission>;
+      const allowedStatuses: SubmissionStatus[] = [
+        'submitted',
+        'officer_reviewed',
+        'forwarded_to_ds',
+        'ds_action_taken',
+        'closed',
+      ];
+      const nextStatus =
+        body.status && allowedStatuses.includes(body.status) ? body.status : existing.status;
+
+      const updated: StoredSubmission = {
+        ...existing,
+        status: nextStatus,
+        officer_action_note:
+          typeof body.officer_action_note === 'string' ? body.officer_action_note : existing.officer_action_note,
+        officer_name: typeof body.officer_name === 'string' ? body.officer_name : existing.officer_name,
+        officer_acted_at:
+          typeof body.officer_acted_at === 'string' ? body.officer_acted_at : existing.officer_acted_at,
+        forwarded_to_ds_at:
+          typeof body.forwarded_to_ds_at === 'string' ? body.forwarded_to_ds_at : existing.forwarded_to_ds_at,
+        ds_decision_note:
+          typeof body.ds_decision_note === 'string' ? body.ds_decision_note : existing.ds_decision_note,
+        ds_action_steps:
+          typeof body.ds_action_steps === 'string' ? body.ds_action_steps : existing.ds_action_steps,
+        ds_officer_name:
+          typeof body.ds_officer_name === 'string' ? body.ds_officer_name : existing.ds_officer_name,
+        ds_acted_at: typeof body.ds_acted_at === 'string' ? body.ds_acted_at : existing.ds_acted_at,
+        email_sent_at: typeof body.email_sent_at === 'string' ? body.email_sent_at : existing.email_sent_at,
+        email_sent_to: typeof body.email_sent_to === 'string' ? body.email_sent_to : existing.email_sent_to,
+        letter_printed_at:
+          typeof body.letter_printed_at === 'string' ? body.letter_printed_at : existing.letter_printed_at,
+        updated_at: new Date().toISOString(),
+      };
+      store.submissions[idx] = updated;
+      writeStore(store);
+      res.json({ submission: updated });
+    }
+  );
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

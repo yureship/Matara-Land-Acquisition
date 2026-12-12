@@ -632,6 +632,71 @@ export interface ParcelGisMeta {
   media: DriveMediaItem[];
 }
 
+export type CitizenSubmissionCategory = 'idea' | 'suggestion' | 'objection' | 'complaint' | 'request';
+
+export type CitizenSubmissionStatus =
+  | 'submitted'
+  | 'officer_reviewed'
+  | 'forwarded_to_ds'
+  | 'ds_action_taken'
+  | 'closed';
+
+export interface CitizenSubmissionAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  url?: string;
+  driveFileId?: string;
+  previewDataUrl?: string;
+  uploadedAt: string;
+}
+
+export interface CitizenSubmission {
+  id: string;
+  category: CitizenSubmissionCategory;
+  source: 'public' | 'landowner';
+  submitter_name: string;
+  submitter_nic: string;
+  submitter_phone: string;
+  submitter_email: string;
+  submitter_address?: string;
+  project_code?: string;
+  project_name?: string;
+  parcel_id?: string;
+  parcel_number?: string;
+  subject: string;
+  description: string;
+  attachments: CitizenSubmissionAttachment[];
+  status: CitizenSubmissionStatus;
+  officer_action_note?: string;
+  officer_name?: string;
+  officer_acted_at?: string;
+  forwarded_to_ds_at?: string;
+  ds_decision_note?: string;
+  ds_action_steps?: string;
+  ds_officer_name?: string;
+  ds_acted_at?: string;
+  email_sent_at?: string;
+  email_sent_to?: string;
+  letter_printed_at?: string;
+  created_at: string;
+  updated_at: string;
+  sheet_row?: number;
+}
+
+export const SUBMISSION_CATEGORY_OPTIONS: Array<{
+  value: CitizenSubmissionCategory;
+  labelSi: string;
+  labelTa: string;
+  labelEn: string;
+}> = [
+  { value: 'idea', labelSi: 'අදහස්', labelTa: 'கருத்துகள்', labelEn: 'Ideas' },
+  { value: 'suggestion', labelSi: 'යෝජනා', labelTa: 'பரிந்துரைகள்', labelEn: 'Suggestions' },
+  { value: 'objection', labelSi: 'විරෝධතා', labelTa: 'ஆட்சேபனைகள்', labelEn: 'Objections' },
+  { value: 'complaint', labelSi: 'පැමිණිලි', labelTa: 'முறைப்பாடுகள்', labelEn: 'Complaints' },
+  { value: 'request', labelSi: 'ඉල්ලීම්', labelTa: 'கோரிக்கைகள்', labelEn: 'Requests' },
+];
+
 export interface LandAcquisitionDataset {
   Land_projects: LandProject[];
   land_parcel: LandParcel[];
@@ -649,6 +714,7 @@ export interface LandAcquisitionDataset {
   audit_log: AuditLogEntry[];
   payment_verifications?: PaymentVerificationRecord[];
   parcel_gis_media: Record<string, ParcelGisMeta>;
+  citizen_submissions?: CitizenSubmission[];
   custom_gn_divisions?: string[];
   custom_statuses?: BI13StatusOption[];
 }
@@ -1592,6 +1658,7 @@ export function createEmptyDataset(): LandAcquisitionDataset {
     audit_log: [],
     payment_verifications: [],
     parcel_gis_media: {},
+    citizen_submissions: [],
     custom_gn_divisions: [],
     custom_statuses: [],
   };

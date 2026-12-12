@@ -6,6 +6,7 @@ import {
   FileText,
   Landmark,
   LogIn,
+  MessageSquarePlus,
   Moon,
   RotateCcw,
   Search,
@@ -14,6 +15,11 @@ import {
 } from 'lucide-react';
 import { pickLang, stageLabel } from '../i18n/labels';
 import {
+  CitizenSubmissionForm,
+  categoryLabel,
+  submissionStatusLabel,
+} from './CitizenSubmissionsView';
+import {
   ACQUISITION_STAGES,
   COMPENSATION_STATUS_OPTIONS,
   INTEREST_STATUS_OPTIONS,
@@ -21,6 +27,7 @@ import {
   PERSON_STATUS_OPTIONS,
   formatOptionByLang,
   resolveParcelPoduStatus,
+  type CitizenSubmission,
   type LandAcquisitionDataset,
   type LandParcel,
   type LandProject,
@@ -36,9 +43,14 @@ interface PublicPortalViewProps {
   onToggleTheme: () => void;
   dataset: LandAcquisitionDataset;
   initialParcelFilter?: string;
+  gasUrlInput?: string;
   onOpenSignIn: () => void;
   onBackToLogin: () => void;
   onPreviewGazette: (file: ProjectGazetteFile, project: LandProject) => void;
+  onSubmitFeedback: (
+    sub: Omit<CitizenSubmission, 'id' | 'status' | 'created_at' | 'updated_at'>
+  ) => Promise<CitizenSubmission>;
+  onLookupSubmissionStatus: (refId: string, nic: string) => Promise<CitizenSubmission[]>;
 }
 
 export function PublicPortalView({
@@ -48,10 +60,14 @@ export function PublicPortalView({
   onToggleTheme,
   dataset,
   initialParcelFilter,
+  gasUrlInput,
   onOpenSignIn,
   onBackToLogin,
   onPreviewGazette,
+  onSubmitFeedback,
+  onLookupSubmissionStatus,
 }: PublicPortalViewProps) {
+  const [portalTab, setPortalTab] = useState<'search' | 'submissions'>('search');
   const [personQuery, setPersonQuery] = useState('');
   const [projectQuery, setProjectQuery] = useState('');
   const [planQuery, setPlanQuery] = useState(initialParcelFilter || '');
@@ -60,6 +76,24 @@ export function PublicPortalView({
     project: LandProject;
     parcel: LandParcel;
   } | null>(null);
+
+  // Public status lookup for citizen submissions
+  const [lookupRef, setLookupRef] = useState('');
+  const [lookupNic, setLookupNic] = useState('');
+  const [lookupResults, setLookupResults] = useState<CitizenSubmission[] | null>(null);
+  const [lookupBusy, setLookupBusy] = useState(false);
+
+  const handleCheckSubmissionStatus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lookupRef.trim() || !lookupNic.trim()) return;
+    setLookupBusy(true);
+    try {
+      const res = await onLookupSubmissionStatus(lookupRef.trim(), lookupNic.trim());
+      setLookupResults(res);
+    } finally {
+      setLookupBusy(false);
+    }
+  };
 
   const matchesParcelRef = (pcl: LandParcel, refId?: string) => {
     const cleanRef = (refId || '').trim().toLowerCase();
@@ -243,6 +277,164 @@ export function PublicPortalView({
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-8">
+        {/* Public Portal Segmented Navigation */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPortalTab('search')}
+            className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold transition-colors ${
+              portalTab === 'search'
+                ? 'border-amber-500 bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-sm'
+                : 'border-violet-200 bg-white/80 text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-950/60 dark:text-violet-200'
+            }`}
+          >
+            <Search className="h-3.5 w-3.5" />
+            {pickLang(
+              lang,
+              'ව්‍යාපෘති, බිම් කොටස් හා දැන්වීම් සෙවුම',
+              'திட்டம், காணி & அறிவிப்புத் தேடல்',
+              'Projects, Parcels & Notices Search'
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPortalTab('submissions')}
+            className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold transition-colors ${
+              portalTab === 'submissions'
+                ? 'border-amber-500 bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-sm'
+                : 'border-violet-200 bg-white/80 text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-950/60 dark:text-violet-200'
+            }`}
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5" />
+            {pickLang(
+              lang,
+              'අදහස්, යෝජනා, විරෝධතා, පැමිණිලි හා ඉල්ලීම්',
+              'கருத்துகள், பரிந்துரைகள், ஆட்சேபனைகள், முறைப்பாடுகள் & கோரிக்கைகள்',
+              'Submit Ideas, Suggestions, Objections, Complaints & Requests'
+            )}
+          </button>
+        </div>
+
+        {portalTab === 'submissions' ? (
+          <div className="space-y-6">
+            <section className="royal-glass rounded-2xl p-5">
+              <div className="mb-4 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+                <h1 className="text-base font-extrabold text-violet-950 dark:text-white">
+                  {pickLang(
+                    lang,
+                    'මහජන අදහස්, යෝජනා, විරෝධතා, පැමිණිලි හා ඉල්ලීම් ඉදිරිපත් කිරීම',
+                    'பொதுமக்கள் கருத்துகள், பரிந்துரைகள், ஆட்சேபனைகள், முறைப்பாடுகள் மற்றும் கோரிக்கைகள்',
+                    'Public Ideas, Suggestions, Objections, Complaints & Requests Portal'
+                  )}
+                </h1>
+                <p className="mt-0.5 text-xs text-violet-700/85 dark:text-violet-300">
+                  {pickLang(
+                    lang,
+                    'ඔබගේ ඉදිරිපත් කිරීම් හා ලේඛන ඉඩම් අත්පත් නිලධාරියා මඟින් ප්‍රාදේශීය ලේකම් වෙත යොමු කර ගන්නා ක්‍රියාමාර්ග Email හෝ නිල ලිපි මඟින් දන්වනු ලැබේ.',
+                    'உங்கள் சமர்ப்பிப்புகளும் ஆவணங்களும் காணி அலுவலர் ஊடாக பிரதேச செயலாளருக்கு அனுப்பப்பட்டு நடவடிக்கை எடுக்கப்படும்.',
+                    'Your submission and documents are reviewed by the Land Acquisition Officer and forwarded to the Divisional Secretary for official action.'
+                  )}
+                </p>
+              </div>
+              <CitizenSubmissionForm
+                lang={lang}
+                source="public"
+                projects={dataset.Land_projects}
+                parcels={dataset.land_parcel}
+                gasUrlInput={gasUrlInput}
+                onSubmit={onSubmitFeedback}
+              />
+            </section>
+
+            {/* Status Tracking by Ref ID & NIC */}
+            <section className="royal-glass rounded-2xl p-5">
+              <h2 className="text-sm font-bold text-violet-950 dark:text-white">
+                {pickLang(
+                  lang,
+                  'ඔබගේ ඉදිරිපත් කිරීමේ තත්ත්වය හා ප්‍රාදේශීය ලේකම් තීරණය පරීක්ෂා කරන්න',
+                  'உங்கள் சமர்ப்பிப்பின் நிலை மற்றும் பிரதேச செயலாளரின் முடிவைப் பார்க்கவும்',
+                  'Check Your Submission Progress & Divisional Secretary Action'
+                )}
+              </h2>
+              <form onSubmit={handleCheckSubmissionStatus} className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <input
+                  type="text"
+                  required
+                  value={lookupRef}
+                  onChange={(e) => setLookupRef(e.target.value)}
+                  placeholder={pickLang(lang, 'යොමු අංකය (උදා: SUB-...)', 'குறிப்பு எண் (SUB-...)', 'Reference ID (e.g., SUB-...)')}
+                  className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+                <input
+                  type="text"
+                  required
+                  value={lookupNic}
+                  onChange={(e) => setLookupNic(e.target.value)}
+                  placeholder={pickLang(lang, 'NIC අංකය', 'NIC எண்', 'Your NIC Number')}
+                  className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={lookupBusy}
+                  className="rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-50"
+                >
+                  {lookupBusy
+                    ? pickLang(lang, 'සොයමින්...', 'தேடுகிறது...', 'Searching...')
+                    : pickLang(lang, 'තත්ත්වය බලන්න', 'நிலையைப் பார்', 'Check Status')}
+                </button>
+              </form>
+
+              {lookupResults !== null && (
+                <div className="mt-4 space-y-3">
+                  {lookupResults.length === 0 ? (
+                    <p className="text-xs text-violet-700 dark:text-violet-300">
+                      {pickLang(
+                        lang,
+                        'ඇතුළත් කළ යොමු අංකයට හා NIC අංකයට ගැළපෙන වාර්තා හමු නොවීය.',
+                        'பொருந்தும் பதிவுகள் எதுவும் இல்லை.',
+                        'No matching submission found for that Reference ID and NIC.'
+                      )}
+                    </p>
+                  ) : (
+                    lookupResults.map((sub) => (
+                      <div
+                        key={sub.id}
+                        className="rounded-xl border border-violet-200 bg-white/80 p-4 text-xs dark:border-violet-700 dark:bg-violet-950/60"
+                      >
+                        <p className="font-mono font-bold text-violet-800 dark:text-amber-300">
+                          {sub.id} · {categoryLabel(lang, sub.category)} · {submissionStatusLabel(lang, sub.status)}
+                        </p>
+                        <p className="mt-1 font-bold text-violet-950 dark:text-white">{sub.subject}</p>
+                        {sub.officer_action_note && (
+                          <p className="mt-2 text-violet-900 dark:text-violet-200">
+                            <span className="font-semibold">
+                              {pickLang(lang, 'ඉඩම් අත්පත් නිලධාරි සටහන:', 'அலுவலர் குறிப்பு:', 'Officer Review:')}{' '}
+                            </span>
+                            {sub.officer_action_note}
+                          </p>
+                        )}
+                        {sub.ds_decision_note && (
+                          <p className="mt-1.5 text-emerald-900 dark:text-emerald-300">
+                            <span className="font-semibold">
+                              {pickLang(lang, 'ප්‍රාදේශීය ලේකම් තීරණය:', 'பிரதேச செயலாளர் முடிவு:', 'DS Decision:')}{' '}
+                            </span>
+                            {sub.ds_decision_note}
+                          </p>
+                        )}
+                        {sub.ds_action_steps && (
+                          <p className="mt-1 whitespace-pre-wrap text-violet-800 dark:text-violet-200">
+                            {sub.ds_action_steps}
+                          </p>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </section>
+          </div>
+        ) : (
+        <>
         {/* Search Panel (Person Name partial, Project Name partial, Plan Number) */}
         <section className="royal-glass rounded-2xl p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
@@ -646,6 +838,8 @@ export function PublicPortalView({
               );
             })}
           </div>
+        )}
+        </>
         )}
       </main>
 
