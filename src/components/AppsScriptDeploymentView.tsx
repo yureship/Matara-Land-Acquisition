@@ -41,7 +41,7 @@ const SCHEMA_HEADERS = {
   payment_verifications: ['id','nic_number','person_id','person_name','project_code','parcel_id','total_compensation','total_interest','total_paid','balance_due','verification_status','verification_note','verified_by','verified_at'],
   parcel_gis_media: ['id','parcel_id','json_payload','updated_at'],
   citizen_submissions: ['id','category','source','submitter_name','submitter_nic','submitter_phone','submitter_email','submitter_address','project_code','project_name','parcel_id','parcel_number','subject','description','attachments_json','status','officer_action_note','officer_name','officer_acted_at','forwarded_to_ds_at','ds_decision_note','ds_action_steps','ds_officer_name','ds_acted_at','email_sent_at','email_sent_to','letter_printed_at','created_at','updated_at'],
-  Access_Requests: ['id','nic_number','full_name','parcel_number','contact_number','request_note','verification_method','verification_ref','lawyer_name','verification_doc_name','verification_doc_url','identity_verified','verified_by','verified_at','verification_note','status','reviewed_by','created_at']
+  Access_Requests: ['id','registration_type','nic_number','passport_number','full_name','parcel_number','contact_number','email','residential_address','request_note','otp_verified','otp_channel','otp_verified_at','nic_front_name','nic_front_url','nic_back_name','nic_back_url','passport_doc_name','passport_doc_url','embassy_doc_name','embassy_doc_url','deed_doc_name','deed_doc_url','survey_plan_doc_name','survey_plan_doc_url','verification_method','verification_ref','lawyer_name','verification_doc_name','verification_doc_url','identity_verified','verified_by','verified_at','verification_note','video_check_status','video_check_date','video_check_platform','video_check_note','video_verified_by','workflow_stage','initial_verified','initial_verified_by','initial_verified_role','initial_verified_at','initial_verification_report','land_officer_recommended','land_officer_name','land_officer_role','land_officer_at','land_officer_recommendation','ds_final_approved','ds_final_by','ds_final_role','ds_final_at','ds_final_note','activated_user_id','activated_by','activated_at','notification_sent_at','notification_channel','audit_log_json','status','reviewed_by','reviewed_at','created_at']
 };
 
 function normName_(s) {
@@ -96,8 +96,11 @@ function doPost(e) {
     if (action === 'listUsers') return jsonResponse(handleListUsers_(body.requesterRole));
     if (action === 'toggleUser') return jsonResponse(handleToggleUser_(body.userId, body.is_active));
     if (action === 'submitAccessRequest') return jsonResponse(handleSubmitAccessRequest_(body));
+    if (action === 'sendOtp') return jsonResponse(handleSendOtp_(body));
+    if (action === 'verifyOtp') return jsonResponse(handleVerifyOtp_(body));
     if (action === 'listAccessRequests') return jsonResponse(handleListAccessRequests_());
     if (action === 'verifyAccessRequest') return jsonResponse(handleVerifyAccessRequest_(body));
+    if (action === 'workflowAccessRequest') return jsonResponse(handleWorkflowAccessRequest_(body));
     if (action === 'updateAccessRequest') return jsonResponse(handleUpdateAccessRequest_(body.requestId, body.status, body.reviewed_by));
     if (action === 'sendCitizenEmail') return jsonResponse(handleSendCitizenEmail_(body));
     if (action === 'appendRecord') return jsonResponse(appendNonDestructive_(body.sheetName, body.rowObject));
@@ -202,10 +205,26 @@ function findMatchingRowIndex_(data, headers, recordId, rowObject, sheetRow) {
   return -1;
 }
 
+function ensureSheetColumns_(sheet, expectedHeaders) {
+  if (!sheet || !expectedHeaders || expectedHeaders.length === 0) return;
+  const lastCol = Math.max(1, sheet.getLastColumn());
+  const currentHeaders = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  const existingNorm = currentHeaders.map(function(h) { return normName_(h); });
+  expectedHeaders.forEach(function(eh) {
+    if (existingNorm.indexOf(normName_(eh)) === -1) {
+      sheet.getRange(1, sheet.getLastColumn() + 1).setValue(eh);
+      existingNorm.push(normName_(eh));
+    }
+  });
+}
+
 function updateRowById_(sheetName, recordId, rowObject, sheetRow) {
   const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
   const sheet = findSheetFlexible_(ss, sheetName);
   if (!sheet) return appendNonDestructive_(sheetName, rowObject);
+  if (SCHEMA_HEADERS[sheetName]) {
+    ensureSheetColumns_(sheet, SCHEMA_HEADERS[sheetName]);
+  }
   const data = sheet.getDataRange().getValues();
   const headers = data[0];
   const matchIdx = findMatchingRowIndex_(data, headers, recordId, rowObject, sheetRow);
@@ -358,15 +377,95 @@ function handleToggleUser_(userId, isActive) {
   return updateRowById_('Users', userId, { is_active: Boolean(isActive), updated_at: new Date().toISOString() });
 }
 
+function handleSendOtp_(payload) {
+  const target = String(payload.target || '').trim();
+  const channel = payload.channel === 'Email' ? 'Email' : 'SMS';
+  if (!target) return { ok: false, error: 'Target mobile or email required' };
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const challengeId = 'OTP-' + Date.now();
+  CacheService.getScriptCache().put('OTP_' + challengeId, JSON.stringify({ code: code, target: target, channel: channel }), 600);
+  if (channel === 'Email' && target.indexOf('@') > 0) {
+    MailApp.sendEmail({
+      to: target,
+      subject: 'Matara DS Land Acquisition Portal - Registration OTP',
+      body: 'Your verification code is: ' + code + '\\n\\nNote: OTP verification only confirms contact reachability and does NOT establish land ownership or legal entitlement under the Land Acquisition Act No. 9 of 1950.'
+    });
+    return { ok: true, challenge_id: challengeId, channel: channel, delivered_externally: true };
+  }
+  return { ok: true, challenge_id: challengeId, channel: channel, delivered_externally: false, preview_otp: code };
+}
+
+function handleVerifyOtp_(payload) {
+  const cachedRaw = CacheService.getScriptCache().get('OTP_' + String(payload.challenge_id || ''));
+  if (!cachedRaw) return { ok: false, error: 'OTP expired or not found' };
+  const parsed = JSON.parse(cachedRaw);
+  if (String(payload.code || '').trim() !== String(parsed.code)) {
+    return { ok: false, error: 'Invalid OTP code' };
+  }
+  return { ok: true, verified: true, target: parsed.target, channel: parsed.channel, otp_proof: 'GAS_OTP_VERIFIED' };
+}
+
+function readAccessRequestRowById_(requestId) {
+  const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  const sheet = ss.getSheetByName('Access_Requests');
+  if (!sheet) return null;
+  const data = sheet.getDataRange().getValues();
+  if (data.length < 2) return null;
+  const headers = data[0];
+  for (var i = 1; i < data.length; i++) {
+    var obj = {};
+    headers.forEach(function(h, idx) { obj[h] = data[i][idx]; });
+    if (String(obj.id).trim() === String(requestId).trim()) return obj;
+  }
+  return null;
+}
+
+function parseAuditJson_(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw;
+  try { return JSON.parse(String(raw)); } catch (e) { return []; }
+}
+
 function handleSubmitAccessRequest_(payload) {
   const reqId = 'REQ-' + Date.now();
+  const now = new Date().toISOString();
+  const regType = payload.registration_type === 'foreign' ? 'foreign' : 'local';
+  const otpVerified = Boolean(payload.otp_verified || payload.otp_proof === 'GAS_OTP_VERIFIED');
+  const audit = [{
+    id: 'AUD-' + Date.now(),
+    stage: 'submitted',
+    action: regType === 'foreign' ? 'Foreign Landowner Application Submitted' : 'Local Landowner Application Submitted',
+    actor_name: payload.full_name || '',
+    actor_role: 'Applicant',
+    timestamp: now,
+    note: 'Parcel: ' + (payload.parcel_number || '') + (otpVerified ? ' · Contact OTP verified' : '')
+  }];
   appendNonDestructive_('Access_Requests', {
     id: reqId,
+    registration_type: regType,
     nic_number: payload.nic_number || '',
+    passport_number: payload.passport_number || '',
     full_name: payload.full_name || '',
     parcel_number: payload.parcel_number || '',
     contact_number: payload.contact_number || '',
+    email: payload.email || '',
+    residential_address: payload.residential_address || '',
     request_note: payload.request_note || '',
+    otp_verified: otpVerified,
+    otp_channel: otpVerified ? (payload.otp_channel || 'Email / SMS') : '',
+    otp_verified_at: otpVerified ? now : '',
+    nic_front_name: payload.nic_front_name || '',
+    nic_front_url: payload.nic_front_url || '',
+    nic_back_name: payload.nic_back_name || '',
+    nic_back_url: payload.nic_back_url || '',
+    passport_doc_name: payload.passport_doc_name || '',
+    passport_doc_url: payload.passport_doc_url || '',
+    embassy_doc_name: payload.embassy_doc_name || '',
+    embassy_doc_url: payload.embassy_doc_url || '',
+    deed_doc_name: payload.deed_doc_name || '',
+    deed_doc_url: payload.deed_doc_url || '',
+    survey_plan_doc_name: payload.survey_plan_doc_name || '',
+    survey_plan_doc_url: payload.survey_plan_doc_url || '',
     verification_method: payload.verification_method || '',
     verification_ref: payload.verification_ref || '',
     lawyer_name: payload.lawyer_name || '',
@@ -376,14 +475,37 @@ function handleSubmitAccessRequest_(payload) {
     verified_by: '',
     verified_at: '',
     verification_note: '',
+    video_check_status: regType === 'foreign' ? 'pending' : (payload.video_check_date ? 'scheduled' : 'not_required'),
+    video_check_date: payload.video_check_date || '',
+    video_check_platform: payload.video_check_platform || '',
+    video_check_note: '',
+    video_verified_by: '',
+    workflow_stage: 'submitted',
+    initial_verified: false,
+    land_officer_recommended: false,
+    ds_final_approved: false,
+    audit_log_json: JSON.stringify(audit),
     status: 'pending',
     reviewed_by: '',
-    created_at: new Date().toISOString()
+    reviewed_at: '',
+    created_at: now
   });
   return { ok: true, request: { id: reqId } };
 }
 
 function handleVerifyAccessRequest_(payload) {
+  const existing = readAccessRequestRowById_(payload.requestId) || {};
+  const now = new Date().toISOString();
+  const audit = parseAuditJson_(existing.audit_log_json);
+  audit.push({
+    id: 'AUD-' + Date.now(),
+    stage: 'identity_verified',
+    action: 'Legal Proof Verified (' + (payload.verification_method || 'Legal Proof') + ')',
+    actor_name: payload.verified_by || 'Officer',
+    actor_role: 'Officer',
+    timestamp: now,
+    note: payload.verification_note || ''
+  });
   return updateRowById_('Access_Requests', payload.requestId, {
     verification_method: payload.verification_method || '',
     verification_ref: payload.verification_ref || '',
@@ -393,8 +515,111 @@ function handleVerifyAccessRequest_(payload) {
     verification_note: payload.verification_note || '',
     identity_verified: payload.identity_verified !== false,
     verified_by: payload.verified_by || '',
-    verified_at: new Date().toISOString()
+    verified_at: now,
+    audit_log_json: JSON.stringify(audit)
   });
+}
+
+function handleWorkflowAccessRequest_(payload) {
+  const existing = readAccessRequestRowById_(payload.requestId) || {};
+  const now = new Date().toISOString();
+  const audit = parseAuditJson_(existing.audit_log_json);
+  const step = payload.step_action;
+  const actorName = payload.actor_name || 'Officer';
+  const actorRole = payload.actor_role || 'Officer';
+
+  if (step === 'initial_verify') {
+    audit.push({ id: 'AUD-' + Date.now(), stage: 'initial_verified', action: 'Stage 2: Initial Verification Completed', actor_name: actorName, actor_role: actorRole, timestamp: now, note: 'Video: ' + (payload.video_check_status || 'not_required') + ' · ' + (payload.initial_verification_report || '') });
+    return updateRowById_('Access_Requests', payload.requestId, {
+      video_check_status: payload.video_check_status || existing.video_check_status || 'not_required',
+      video_check_date: payload.video_check_date || existing.video_check_date || '',
+      video_check_platform: payload.video_check_platform || existing.video_check_platform || '',
+      video_check_note: payload.video_check_note || existing.video_check_note || '',
+      video_verified_by: payload.video_check_status === 'passed' ? actorName : existing.video_verified_by || '',
+      initial_verified: true,
+      identity_verified: true,
+      verified_by: existing.verified_by || actorName,
+      verified_at: existing.verified_at || now,
+      initial_verified_by: actorName,
+      initial_verified_role: actorRole,
+      initial_verified_at: now,
+      initial_verification_report: payload.initial_verification_report || '',
+      workflow_stage: 'initial_verified',
+      audit_log_json: JSON.stringify(audit)
+    });
+  }
+
+  if (step === 'recommend') {
+    audit.push({ id: 'AUD-' + Date.now(), stage: 'recommended', action: 'Stage 3: Land Officer Recommendation Submitted', actor_name: actorName, actor_role: actorRole, timestamp: now, note: payload.land_officer_recommendation || '' });
+    return updateRowById_('Access_Requests', payload.requestId, {
+      land_officer_recommended: true,
+      land_officer_name: actorName,
+      land_officer_role: actorRole,
+      land_officer_at: now,
+      land_officer_recommendation: payload.land_officer_recommendation || '',
+      workflow_stage: 'recommended',
+      audit_log_json: JSON.stringify(audit)
+    });
+  }
+
+  if (step === 'ds_approve') {
+    audit.push({ id: 'AUD-' + Date.now(), stage: 'ds_approved', action: 'Stage 4: Divisional Secretary Final Administrative Approval', actor_name: actorName, actor_role: actorRole, timestamp: now, note: payload.ds_final_note || '' });
+    return updateRowById_('Access_Requests', payload.requestId, {
+      ds_final_approved: true,
+      ds_final_by: actorName,
+      ds_final_role: actorRole,
+      ds_final_at: now,
+      ds_final_note: payload.ds_final_note || '',
+      status: 'approved',
+      reviewed_by: actorName,
+      reviewed_at: now,
+      workflow_stage: 'ds_approved',
+      audit_log_json: JSON.stringify(audit)
+    });
+  }
+
+  if (step === 'activate') {
+    const userRes = handleCreateUser_({
+      username: existing.nic_number || existing.passport_number || existing.email || payload.requestId,
+      nic_number: existing.nic_number || existing.passport_number || '',
+      full_name: existing.full_name || '',
+      role: 'landowner',
+      password: payload.password || '',
+      ds_approved: true,
+      linked_parcel_ids: payload.linked_parcel_ids || []
+    });
+    if (existing.email && String(existing.email).indexOf('@') > 0) {
+      MailApp.sendEmail({
+        to: String(existing.email).trim(),
+        subject: 'Matara DS Land Acquisition - User Account Activated',
+        body: 'Dear ' + (existing.full_name || 'Landowner') + ',\\n\\nYour administrative Landowner portal account (' + (existing.nic_number || existing.passport_number) + ') has been approved and activated by the Matara Divisional Secretariat.\\n\\nImportant Legal Notice: Account registration is an administrative facility only and does NOT confirm legal ownership or lawful inheritance under the Land Acquisition Act No. 9 of 1950 (Sections 9 & 10).'
+      });
+    }
+    audit.push({ id: 'AUD-' + Date.now(), stage: 'account_activated', action: 'Stage 5: Landowner Account Activated', actor_name: actorName, actor_role: actorRole, timestamp: now, note: 'Ref: ' + (payload.approval_ref || payload.requestId) });
+    return updateRowById_('Access_Requests', payload.requestId, {
+      workflow_stage: 'account_activated',
+      activated_user_id: userRes.id || '',
+      activated_by: actorName,
+      activated_at: now,
+      notification_sent_at: now,
+      notification_channel: existing.email ? 'Email' : 'SMS / Office Dispatch',
+      audit_log_json: JSON.stringify(audit)
+    });
+  }
+
+  if (step === 'reject') {
+    audit.push({ id: 'AUD-' + Date.now(), stage: 'rejected', action: 'Application Rejected', actor_name: actorName, actor_role: actorRole, timestamp: now, note: payload.note || '' });
+    return updateRowById_('Access_Requests', payload.requestId, {
+      status: 'rejected',
+      workflow_stage: 'rejected',
+      reviewed_by: actorName,
+      reviewed_at: now,
+      ds_final_note: payload.note || '',
+      audit_log_json: JSON.stringify(audit)
+    });
+  }
+
+  return { ok: false, error: 'Unknown workflow action' };
 }
 
 function handleListAccessRequests_() {
@@ -404,23 +629,29 @@ function handleListAccessRequests_() {
   const data = sheet.getDataRange().getValues();
   if (data.length < 2) return { ok: true, requests: [] };
   const headers = data[0];
+  const boolFields = ['identity_verified','otp_verified','initial_verified','land_officer_recommended','ds_final_approved'];
   const requests = data.slice(1).map(function(r) {
     var obj = {};
     headers.forEach(function(h, idx) {
       var val = r[idx];
-      if (normName_(h) === 'identity_verified') {
+      var nh = normName_(h);
+      if (boolFields.indexOf(nh) !== -1) {
         obj[h] = val === true || String(val).toLowerCase() === 'true';
+      } else if (nh === 'audit_log_json') {
+        obj.audit_log = parseAuditJson_(val);
       } else {
         obj[h] = val;
       }
     });
+    if (!obj.registration_type) obj.registration_type = 'local';
+    if (!obj.workflow_stage) obj.workflow_stage = obj.status === 'approved' ? 'ds_approved' : (obj.status === 'rejected' ? 'rejected' : 'submitted');
     return obj;
   });
   return { ok: true, requests: requests };
 }
 
 function handleUpdateAccessRequest_(requestId, status, reviewedBy) {
-  return updateRowById_('Access_Requests', requestId, { status: status, reviewed_by: reviewedBy || '' });
+  return updateRowById_('Access_Requests', requestId, { status: status, reviewed_by: reviewedBy || '', reviewed_at: new Date().toISOString() });
 }
 
 function handleSendCitizenEmail_(payload) {

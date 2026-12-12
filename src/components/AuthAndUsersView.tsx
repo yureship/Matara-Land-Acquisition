@@ -2,21 +2,30 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Building2,
+  CheckCircle2,
+  Clock,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   FileCheck2,
+  FileText,
+  Globe2,
+  History,
   KeyRound,
   Landmark,
   Lock,
+  Mail,
   Moon,
+  Scale,
   ShieldCheck,
   Sun,
   Upload,
   UserCheck,
   UserPlus,
   Users,
+  Video,
+  XCircle,
 } from 'lucide-react';
 import { pickLang } from '../i18n/labels';
 import { isValidAppsScriptUrl, uploadMediaViaAppsScript } from '../services/googleWorkspace';
@@ -69,13 +78,58 @@ export interface AuthSessionUser {
   created_at?: string;
 }
 
+export type RegistrationType = 'local' | 'foreign';
+export type VideoCheckStatus = 'not_required' | 'pending' | 'scheduled' | 'passed' | 'failed';
+export type AccessWorkflowStage =
+  | 'submitted'
+  | 'initial_verified'
+  | 'recommended'
+  | 'ds_approved'
+  | 'account_activated'
+  | 'rejected';
+
+export interface AccessRequestAuditEntry {
+  id: string;
+  stage: AccessWorkflowStage | 'otp_verified' | 'identity_verified' | 'notification';
+  action: string;
+  actor_name: string;
+  actor_role: string;
+  timestamp: string;
+  note?: string;
+}
+
 export interface AccessRequestItem {
   id: string;
+  registration_type?: RegistrationType;
   nic_number: string;
+  passport_number?: string;
   full_name: string;
   parcel_number: string;
   contact_number: string;
+  email?: string;
+  residential_address?: string;
   request_note: string;
+  otp_verified?: boolean;
+  otp_channel?: string;
+  otp_verified_at?: string;
+  nic_front_name?: string;
+  nic_front_url?: string;
+  nic_front_data_url?: string;
+  nic_back_name?: string;
+  nic_back_url?: string;
+  nic_back_data_url?: string;
+  passport_doc_name?: string;
+  passport_doc_url?: string;
+  passport_doc_data_url?: string;
+  embassy_doc_name?: string;
+  embassy_doc_url?: string;
+  embassy_doc_data_url?: string;
+  deed_doc_name?: string;
+  deed_doc_url?: string;
+  deed_doc_data_url?: string;
+  survey_plan_doc_name?: string;
+  survey_plan_doc_url?: string;
+  survey_plan_doc_data_url?: string;
   verification_method?: string;
   verification_ref?: string;
   lawyer_name?: string;
@@ -86,9 +140,70 @@ export interface AccessRequestItem {
   verified_by?: string;
   verified_at?: string;
   verification_note?: string;
+  video_check_status?: VideoCheckStatus;
+  video_check_date?: string;
+  video_check_platform?: string;
+  video_check_note?: string;
+  video_verified_by?: string;
+  workflow_stage?: AccessWorkflowStage;
+  initial_verified?: boolean;
+  initial_verified_by?: string;
+  initial_verified_role?: string;
+  initial_verified_at?: string;
+  initial_verification_report?: string;
+  land_officer_recommended?: boolean;
+  land_officer_name?: string;
+  land_officer_role?: string;
+  land_officer_at?: string;
+  land_officer_recommendation?: string;
+  ds_final_approved?: boolean;
+  ds_final_by?: string;
+  ds_final_role?: string;
+  ds_final_at?: string;
+  ds_final_note?: string;
+  activated_user_id?: string;
+  activated_by?: string;
+  activated_at?: string;
+  notification_sent_at?: string;
+  notification_channel?: string;
+  audit_log?: AccessRequestAuditEntry[];
   status: 'pending' | 'approved' | 'rejected';
   reviewed_by?: string;
+  reviewed_at?: string;
   created_at: string;
+}
+
+interface UploadedDocPayload {
+  name: string;
+  url: string;
+  dataUrl: string;
+}
+
+async function processProofFile(file: File, gasUrlInput?: string): Promise<UploadedDocPayload> {
+  if (file.size > 4 * 1024 * 1024) {
+    throw new Error('File must be smaller than 4 MB.');
+  }
+  let dataUrl = '';
+  if (file.size <= 1_400_000 && (file.type.startsWith('image/') || file.type === 'application/pdf')) {
+    dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read file'));
+      reader.readAsDataURL(file);
+    });
+  }
+  let url = '';
+  if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
+    const uploaded = await uploadMediaViaAppsScript(
+      gasUrlInput,
+      'identity_verification',
+      file.name,
+      file.type || 'application/pdf',
+      file
+    );
+    url = uploaded.url;
+  }
+  return { name: file.name, url, dataUrl };
 }
 
 export const LEGAL_VERIFICATION_METHODS: Array<{ value: string; si: string; ta: string; en: string }> = [
@@ -208,12 +323,37 @@ function LoginFormPanel({
   const [sysName, setSysName] = useState('Matara DS System Admin');
   const [sysPassword, setSysPassword] = useState('');
 
-  // Landowner public access request fields
+  // Landowner public access request fields (Local vs Foreign Registration)
+  const [regType, setRegType] = useState<RegistrationType>('local');
   const [reqNic, setReqNic] = useState('');
+  const [reqPassport, setReqPassport] = useState('');
   const [reqName, setReqName] = useState('');
   const [reqParcel, setReqParcel] = useState('');
   const [reqPhone, setReqPhone] = useState('');
+  const [reqEmail, setReqEmail] = useState('');
+  const [reqAddress, setReqAddress] = useState('');
   const [reqNote, setReqNote] = useState('');
+  const [reqVideoDate, setReqVideoDate] = useState('');
+  const [reqVideoPlatform, setReqVideoPlatform] = useState('Google Meet');
+
+  // OTP Verification states
+  const [otpChallengeId, setOtpChallengeId] = useState('');
+  const [otpCodeInput, setOtpCodeInput] = useState('');
+  const [otpPreviewHint, setOtpPreviewHint] = useState<string | null>(null);
+  const [otpProof, setOtpProof] = useState('');
+  const [otpVerifiedTarget, setOtpVerifiedTarget] = useState('');
+  const [otpVerifiedChannel, setOtpVerifiedChannel] = useState('');
+  const [otpBusy, setOtpBusy] = useState(false);
+
+  // Required & Optional Scanned Document uploads
+  const [nicFrontDoc, setNicFrontDoc] = useState<UploadedDocPayload>({ name: '', url: '', dataUrl: '' });
+  const [nicBackDoc, setNicBackDoc] = useState<UploadedDocPayload>({ name: '', url: '', dataUrl: '' });
+  const [passportDoc, setPassportDoc] = useState<UploadedDocPayload>({ name: '', url: '', dataUrl: '' });
+  const [embassyDoc, setEmbassyDoc] = useState<UploadedDocPayload>({ name: '', url: '', dataUrl: '' });
+  const [deedDoc, setDeedDoc] = useState<UploadedDocPayload>({ name: '', url: '', dataUrl: '' });
+  const [surveyDoc, setSurveyDoc] = useState<UploadedDocPayload>({ name: '', url: '', dataUrl: '' });
+
+  // Supplemental legal proof
   const [reqVerifyMethod, setReqVerifyMethod] = useState('Lawyer Confirmation Letter');
   const [reqLawyerName, setReqLawyerName] = useState('');
   const [reqVerifyRef, setReqVerifyRef] = useState('');
@@ -221,6 +361,7 @@ function LoginFormPanel({
   const [reqDocUrl, setReqDocUrl] = useState('');
   const [reqDocDataUrl, setReqDocDataUrl] = useState('');
   const [reqDocUploading, setReqDocUploading] = useState(false);
+  const [reqLegalAck, setReqLegalAck] = useState(false);
   const [reqSuccess, setReqSuccess] = useState<string | null>(null);
 
   const [error, setError] = useState<string | null>(null);
@@ -340,37 +481,17 @@ function LoginFormPanel({
     }
   };
 
-  const handleReqDocUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleNamedDocUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    setter: React.Dispatch<React.SetStateAction<UploadedDocPayload>>
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setError(null);
-    if (file.size > 4 * 1024 * 1024) {
-      setError(pickLang(lang, 'ලේඛනය 4MB ට වඩා කුඩා විය යුතුය.', 'கோப்பு 4MB க்குக் குறைவாக இருக்க வேண்டும்.', 'File must be smaller than 4 MB.'));
-      e.target.value = '';
-      return;
-    }
     setReqDocUploading(true);
     try {
-      setReqDocName(file.name);
-      if (file.size <= 1_400_000 && (file.type.startsWith('image/') || file.type === 'application/pdf')) {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('Failed to read file'));
-          reader.readAsDataURL(file);
-        });
-        setReqDocDataUrl(dataUrl);
-      }
-      if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
-        const uploaded = await uploadMediaViaAppsScript(
-          gasUrlInput,
-          'identity_verification',
-          file.name,
-          file.type || 'application/pdf',
-          file
-        );
-        setReqDocUrl(uploaded.url);
-      }
+      const processed = await processProofFile(file, gasUrlInput);
+      setter(processed);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Document upload failed');
     } finally {
@@ -379,18 +500,205 @@ function LoginFormPanel({
     }
   };
 
+  const handleReqDocUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setReqDocUploading(true);
+    try {
+      const processed = await processProofFile(file, gasUrlInput);
+      setReqDocName(processed.name);
+      setReqDocUrl(processed.url);
+      setReqDocDataUrl(processed.dataUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Document upload failed');
+    } finally {
+      setReqDocUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSendOtp = async () => {
+    setError(null);
+    setOtpPreviewHint(null);
+    const channel: 'SMS' | 'Email' = regType === 'foreign' && reqEmail.trim() ? 'Email' : (reqPhone.trim() ? 'SMS' : 'Email');
+    const target = channel === 'Email' ? reqEmail.trim() : reqPhone.trim();
+    if (!target) {
+      setError(
+        pickLang(
+          lang,
+          'OTP යැවීමට ජංගම දුරකථන අංකය හෝ Email ලිපිනය ඇතුළත් කරන්න.',
+          'OTP அனுப்ப கைபேசி எண் அல்லது மின்னஞ்சலை உள்ளிடவும்.',
+          'Enter a valid mobile number or email address to send OTP.'
+        )
+      );
+      return;
+    }
+
+    setOtpBusy(true);
+    try {
+      const res = await fetch('/api/access-requests/otp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, channel }),
+      }).catch(() => null);
+
+      if (res && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as {
+          challenge_id?: string;
+          channel?: string;
+          delivered_externally?: boolean;
+          preview_otp?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.challenge_id) throw new Error(data.error || 'OTP dispatch failed');
+        setOtpChallengeId(data.challenge_id);
+        setOtpVerifiedChannel(data.channel || channel);
+        setOtpPreviewHint(data.preview_otp || null);
+      } else if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
+        const gRes = await fetch(gasUrlInput.trim(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'sendOtp', target, channel }),
+        });
+        const gData = (await gRes.json()) as {
+          ok?: boolean;
+          challenge_id?: string;
+          channel?: string;
+          preview_otp?: string;
+          error?: string;
+        };
+        if (!gRes.ok || !gData.ok || !gData.challenge_id) throw new Error(gData.error || 'Apps Script OTP failed');
+        setOtpChallengeId(gData.challenge_id);
+        setOtpVerifiedChannel(gData.channel || channel);
+        setOtpPreviewHint(gData.preview_otp || null);
+      } else {
+        throw new Error('Server connection not configured.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send OTP');
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleVerifyOtp = async () => {
+    if (!otpChallengeId || !otpCodeInput.trim()) return;
+    setError(null);
+    setOtpBusy(true);
+    try {
+      const res = await fetch('/api/access-requests/otp/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challenge_id: otpChallengeId, code: otpCodeInput.trim() }),
+      }).catch(() => null);
+
+      if (res && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as { verified?: boolean; otp_proof?: string; target?: string; channel?: string; error?: string };
+        if (!res.ok || !data.verified || !data.otp_proof) throw new Error(data.error || 'Invalid OTP code');
+        setOtpProof(data.otp_proof);
+        setOtpVerifiedTarget(data.target || reqPhone || reqEmail);
+        setOtpVerifiedChannel(data.channel || 'SMS');
+        setOtpPreviewHint(null);
+      } else if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
+        const gRes = await fetch(gasUrlInput.trim(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'verifyOtp', challenge_id: otpChallengeId, code: otpCodeInput.trim() }),
+        });
+        const gData = (await gRes.json()) as { ok?: boolean; verified?: boolean; otp_proof?: string; target?: string; channel?: string; error?: string };
+        if (!gRes.ok || !gData.ok || !gData.verified) throw new Error(gData.error || 'Invalid OTP code');
+        setOtpProof(gData.otp_proof || 'GAS_OTP_VERIFIED');
+        setOtpVerifiedTarget(gData.target || reqPhone || reqEmail);
+        setOtpVerifiedChannel(gData.channel || 'Email');
+        setOtpPreviewHint(null);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'OTP verification failed');
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
   const handleLandownerRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setReqSuccess(null);
+
+    if (!reqLegalAck) {
+      setError(
+        pickLang(
+          lang,
+          'ගිණුමක් සෑදූ පමණින් ඉඩම් හිමිකම හෝ නීත්‍යානුකූල උරුමය සනාථ නොවන බවට වන නීතිමය දැනුම්දීම පිළිගන්න.',
+          'கணக்கு உருவாக்குவதால் காணி உரிமை உறுதி செய்யப்படாது என்ற சட்ட அறிவிப்பை ஏற்கவும்.',
+          'Please acknowledge that account registration does not establish land ownership or lawful inheritance.'
+        )
+      );
+      return;
+    }
+
+    if (regType === 'local') {
+      if (!nicFrontDoc.name || !nicBackDoc.name || !deedDoc.name || !surveyDoc.name) {
+        setError(
+          pickLang(
+            lang,
+            'දේශීය ඉඩම් හිමියන් සඳහා NIC (ඉදිරිපස හා පිටුපස), ඉඩම් ඔප්පු පිටපත සහ මිනින්දෝරු සැලැස්ම අනිවාර්ය වේ.',
+            'உள்ளூர் விண்ணப்பதாரருக்கு NIC (முன்/பின்), உறுதிப் பிரதி மற்றும் அளவைத் திட்டம் அவசியம்.',
+            'For Local Registration, NIC (Front & Back), Land Deed Copy, and Survey Plan are required.'
+          )
+        );
+        return;
+      }
+    } else {
+      if (!reqPassport.trim() || !passportDoc.name || !embassyDoc.name || !deedDoc.name) {
+        setError(
+          pickLang(
+            lang,
+            'විදේශගත ඉඩම් හිමියන් සඳහා විදේශ ගමන් බලපත්‍ර අංකය, Passport පිටපත, තානාපති කාර්යාල සහතික කළ ලේඛන සහ ඔප්පු පිටපත අනිවාර්ය වේ.',
+            'வெளிநாட்டு விண்ணப்பதாரருக்கு கடவுச்சீட்டு எண், பிரதி, தூதரக சான்றளித்த ஆவணங்கள் மற்றும் உறுதிப் பிரதி அவசியம்.',
+            'For Foreign Registration, Passport No & Copy, Sri Lankan Embassy Attested Documents, and Land Deed Copy are required.'
+          )
+        );
+        return;
+      }
+    }
+
     setLoading(true);
     try {
       const reqPayload = {
+        registration_type: regType,
         nic_number: reqNic,
+        passport_number: reqPassport,
         full_name: reqName,
         parcel_number: reqParcel,
         contact_number: reqPhone,
+        email: reqEmail,
+        residential_address: reqAddress,
         request_note: reqNote,
+        otp_proof: otpProof,
+        otp_target: otpVerifiedTarget,
+        otp_channel: otpVerifiedChannel,
+        otp_verified: Boolean(otpProof),
+        nic_front_name: nicFrontDoc.name,
+        nic_front_url: nicFrontDoc.url,
+        nic_front_data_url: nicFrontDoc.dataUrl,
+        nic_back_name: nicBackDoc.name,
+        nic_back_url: nicBackDoc.url,
+        nic_back_data_url: nicBackDoc.dataUrl,
+        passport_doc_name: passportDoc.name,
+        passport_doc_url: passportDoc.url,
+        passport_doc_data_url: passportDoc.dataUrl,
+        embassy_doc_name: embassyDoc.name,
+        embassy_doc_url: embassyDoc.url,
+        embassy_doc_data_url: embassyDoc.dataUrl,
+        deed_doc_name: deedDoc.name,
+        deed_doc_url: deedDoc.url,
+        deed_doc_data_url: deedDoc.dataUrl,
+        survey_plan_doc_name: surveyDoc.name,
+        survey_plan_doc_url: surveyDoc.url,
+        survey_plan_doc_data_url: surveyDoc.dataUrl,
+        video_check_date: reqVideoDate,
+        video_check_platform: reqVideoPlatform,
         verification_method: reqVerifyMethod,
         lawyer_name: reqLawyerName,
         verification_ref: reqVerifyRef,
@@ -425,21 +733,37 @@ function LoginFormPanel({
       setReqSuccess(
         pickLang(
           lang,
-          `ඔබගේ ඉල්ලීම (${requestId}) සාර්ථකව යොමු කරන ලදී. නිලධාරීන් විසින් නීතිමය අනන්‍යතාව සනාථ කර ප්‍රාදේශීය ලේකම් අනුමැතියෙන් පසු ගිණුම සක්‍රිය වේ.`,
-          `உங்கள் கோரிக்கை (${requestId}) சமர்ப்பிக்கப்பட்டது. சட்டபூர்வ அடையாளச் சரிபார்ப்பு & அனுமதியின் பின் கணக்கு செயற்படுத்தப்படும்.`,
-          `Request (${requestId}) submitted. Your Landowner account activates once identity is legally verified and approved by the Divisional Secretary.`
+          `ඔබගේ ලියාපදිංචි ඉල්ලීම (${requestId}) සාර්ථකව යොමු කෙරිණි. ඉඩම් අත්පත් කරගැනීමේ නිලධාරී පරීක්ෂාව -> ඉඩම් නිලධාරී නිර්දේශය -> ප්‍රාදේශීය ලේකම් අනුමැතියෙන් පසු ගිණුම සක්‍රීය වේ. (සටහන: ගිණුමක් සෑදීමෙන් හිමිකම හෝ උරුමය නීත්‍යානුකූලව සනාථ නොවේ.)`,
+          `உங்கள் பதிவுக் கோரிக்கை (${requestId}) சமர்ப்பிக்கப்பட்டது. அலுவலர் சரிபார்ப்பு -> காணி அலுவலர் பரிந்துரை -> பிரதேச செயலாளர் அனுமதியின் பின் கணக்கு செயற்படுத்தப்படும். (குறிப்பு: கணக்கு உரிமையை உறுதிப்படுத்தாது.)`,
+          `Application (${requestId}) submitted into the 4-stage approval workflow (Initial Verification -> Land Officer Recommendation -> Divisional Secretary Approval -> Account Activation). Note: Account creation does not confirm land title or lawful inheritance.`
         )
       );
       setReqNic('');
+      setReqPassport('');
       setReqName('');
       setReqParcel('');
       setReqPhone('');
+      setReqEmail('');
+      setReqAddress('');
       setReqNote('');
+      setReqVideoDate('');
+      setOtpChallengeId('');
+      setOtpCodeInput('');
+      setOtpPreviewHint(null);
+      setOtpProof('');
+      setOtpVerifiedTarget('');
+      setNicFrontDoc({ name: '', url: '', dataUrl: '' });
+      setNicBackDoc({ name: '', url: '', dataUrl: '' });
+      setPassportDoc({ name: '', url: '', dataUrl: '' });
+      setEmbassyDoc({ name: '', url: '', dataUrl: '' });
+      setDeedDoc({ name: '', url: '', dataUrl: '' });
+      setSurveyDoc({ name: '', url: '', dataUrl: '' });
       setReqLawyerName('');
       setReqVerifyRef('');
       setReqDocName('');
       setReqDocUrl('');
       setReqDocDataUrl('');
+      setReqLegalAck(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Submission failed');
     } finally {
@@ -650,109 +974,429 @@ function LoginFormPanel({
           )}
         </form>
       ) : (
-        <form onSubmit={handleLandownerRequest} className="space-y-3">
-          <p className="text-xs text-violet-800 dark:text-violet-200">
-            {pickLang(
-              lang,
-              'ඔබගේ ඉඩමට අදාළ අත්පත් කර ගැනීමේ තොරතුරු බැලීමට ප්‍රාදේශීය ලේකම් අනුමැතිය සඳහා ඉල්ලීමක් යොමු කරන්න.',
-              'உங்கள் காணி சுவீகரிப்பு விவரங்களைப் பார்க்க பிரதேச செயலாளர் அனுமதிக்கு விண்ணப்பிக்கவும்.',
-              'Submit your NIC and Parcel Reference to request a Landowner account upon Divisional Secretary approval.'
-            )}
-          </p>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <form onSubmit={handleLandownerRequest} className="max-h-[72vh] space-y-3 overflow-y-auto pr-1">
+          {/* Registration Type Switcher: Local vs Foreign */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-violet-950 dark:text-amber-200">
+              {pickLang(
+                lang,
+                'ලියාපදිංචි වර්ගය තෝරන්න (Registration Type)',
+                'பதிவு வகையைத் தேர்ந்தெடுக்கவும்',
+                'Select Landowner Registration Type'
+              )}
+            </label>
+            <div className="flex gap-1 rounded-xl border border-violet-200/80 bg-violet-100/70 p-1 dark:border-violet-700/60 dark:bg-violet-950/60">
+              <button
+                type="button"
+                onClick={() => {
+                  setRegType('local');
+                  setError(null);
+                }}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-semibold transition-all ${
+                  regType === 'local'
+                    ? 'bg-gradient-to-r from-violet-700 to-purple-700 text-white shadow-sm dark:from-amber-500 dark:to-amber-600 dark:text-violet-950'
+                    : 'text-violet-800 hover:text-violet-950 dark:text-violet-200'
+                }`}
+              >
+                <Landmark className="h-3.5 w-3.5 shrink-0" />
+                <span>{pickLang(lang, 'දේශීය ඉඩම් හිමියා', 'உள்ளூர் உரிமையாளர்', 'Local Landowner')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRegType('foreign');
+                  setError(null);
+                }}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-semibold transition-all ${
+                  regType === 'foreign'
+                    ? 'bg-gradient-to-r from-violet-700 to-purple-700 text-white shadow-sm dark:from-amber-500 dark:to-amber-600 dark:text-violet-950'
+                    : 'text-violet-800 hover:text-violet-950 dark:text-violet-200'
+                }`}
+              >
+                <Globe2 className="h-3.5 w-3.5 shrink-0" />
+                <span>{pickLang(lang, 'විදේශගත ඉඩම් හිමියා', 'வெளிநாட்டு உரிமையாளர்', 'Foreign Landowner')}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Mandatory Land Acquisition Act No. 9 of 1950 Sec 9 & 10 Notice */}
+          <div className="rounded-xl border border-amber-300/80 bg-amber-50/90 p-2.5 text-[11px] leading-relaxed text-amber-950 dark:border-amber-400/30 dark:bg-amber-950/40 dark:text-amber-100">
+            <p className="font-bold">
+              {pickLang(
+                lang,
+                'වැදගත් නීතිමය දැනුම්දීම (1950 අංක 9 ඉඩම් අත්පත් කර ගැනීමේ පනත - 9 හා 10 වගන්ති)',
+                'முக்கிய சட்ட அறிவிப்பு (1950 ஆம் ஆண்டின் 9 ஆம் இலக்க காணி சுவீகரிப்புச் சட்டம்)',
+                'Important Legal Notice (Land Acquisition Act No. 9 of 1950 · Sections 9 & 10)'
+              )}
+            </p>
+            <p className="mt-0.5">
+              {pickLang(
+                lang,
+                'මෙමඟින් ගිණුමක් සෑදූ පමණින්ම හෝ ලේඛන / තානාපති සහතික / OTP ඉදිරිපත් කළ පමණින්ම එම ඉඩමේ හිමිකම හෝ නීත්‍යානුකූල උරුමය සනාථ නොවේ. මෙම අනුමැතිය පරිපාලන ගිණුම් පිවිසුමක් සඳහා පමණක් වන අතර, අවසන් හිමිකම් පරීක්ෂණය 9 සහ 10 වගන්ති යටතේ ප්‍රාදේශීය ලේකම්වරයා විසින් වෙනම සිදු කෙරේ.',
+                'இதன் மூலம் கணக்கு உருவாக்குவதாலோ ஆவணங்கள்/தூதரக சான்றிதழ்/OTP சமர்ப்பிப்பதாலோ காணியின் உரிமை அல்லது சட்டபூர்வ வாரிசுரிமை உறுதி செய்யப்படாது. இறுதி உரிமை விசாரணை பிரிவுகள் 9 & 10 இன் கீழ் தனியாக நடைபெறும்.',
+                'Creating an account, submitting documents, Embassy certification, or OTP verification does NOT confirm land ownership or lawful inheritance. Portal approval is strictly administrative; statutory title inquiry is conducted separately by the Divisional Secretary under Sections 9 & 10.'
+              )}
+            </p>
+          </div>
+
+          {/* Core Identity & Land Reference Fields */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <input
               type="text"
-              required
+              required={regType === 'local'}
               value={reqNic}
               onChange={(e) => setReqNic(e.target.value)}
-              placeholder={pickLang(lang, 'NIC අංකය', 'NIC எண்', 'NIC Number')}
-              className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
+              placeholder={
+                regType === 'local'
+                  ? pickLang(lang, 'NIC අංකය * (අනිවාර්යයි)', 'NIC எண் *', 'Sri Lankan NIC No. *')
+                  : pickLang(lang, 'NIC අංකය (තිබේ නම්)', 'NIC எண் (இருப்பின்)', 'Sri Lankan NIC (if available)')
+              }
+              className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
             />
+            {regType === 'foreign' ? (
+              <input
+                type="text"
+                required
+                value={reqPassport}
+                onChange={(e) => setReqPassport(e.target.value)}
+                placeholder={pickLang(lang, 'විදේශ ගමන් බලපත්‍ර අංකය *', 'கடவுச்சீட்டு எண் *', 'Passport Number *')}
+                className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
+              />
+            ) : (
+              <input
+                type="text"
+                value={reqPassport}
+                onChange={(e) => setReqPassport(e.target.value)}
+                placeholder={pickLang(lang, 'Passport අංකය (විකල්ප)', 'கடவுச்சீட்டு எண் (விருப்பம்)', 'Passport No. (Optional)')}
+                className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
+              />
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <input
               type="text"
               required
               value={reqName}
               onChange={(e) => setReqName(e.target.value)}
-              placeholder={pickLang(lang, 'සම්පූර්ණ නම', 'முழுப் பெயர்', 'Full Name')}
-              className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
+              placeholder={pickLang(lang, 'සම්පූර්ණ නම *', 'முழுப் பெயர் *', 'Full Name *')}
+              className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
             />
-          </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <input
               type="text"
               required
               value={reqParcel}
               onChange={(e) => setReqParcel(e.target.value)}
-              placeholder={pickLang(lang, 'බිම් කොටස් අංකය', 'காணித் துண்டு எண்', 'Parcel / Lot No')}
-              className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
-            />
-            <input
-              type="text"
-              value={reqPhone}
-              onChange={(e) => setReqPhone(e.target.value)}
-              placeholder={pickLang(lang, 'දුරකථන අංකය', 'தொலைபேசி எண்', 'Contact Phone')}
-              className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
+              placeholder={pickLang(lang, 'බිම් කොටස් අංකය / Lot No *', 'காணித் துண்டு எண் *', 'Parcel / Lot No. *')}
+              className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
             />
           </div>
-          <textarea
-            rows={2}
-            value={reqNote}
-            onChange={(e) => setReqNote(e.target.value)}
-            placeholder={pickLang(lang, 'ඔප්පු / විමසීම් විස්තර', 'உறுதி / விசாரணை விவரம்', 'Deed / Inquiry details for DS review')}
-            className="w-full rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <input
+              type="text"
+              required
+              value={reqPhone}
+              onChange={(e) => setReqPhone(e.target.value)}
+              placeholder={
+                regType === 'local'
+                  ? pickLang(lang, 'ජංගම දුරකථන අංකය * (SMS OTP)', 'கைபேசி எண் *', 'Mobile Number * (SMS OTP)')
+                  : pickLang(lang, 'විදේශ / සම්බන්ධීකරණ දුරකථන *', 'தொலைபேசி எண் *', 'Overseas Contact Number *')
+              }
+              className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
+            />
+            <input
+              type="email"
+              required={regType === 'foreign'}
+              value={reqEmail}
+              onChange={(e) => setReqEmail(e.target.value)}
+              placeholder={
+                regType === 'foreign'
+                  ? pickLang(lang, 'විද්‍යුත් තැපෑල * (Email OTP & දැනුම්දීම්)', 'மின்னஞ்சல் *', 'Email Address * (OTP & Notice)')
+                  : pickLang(lang, 'විද්‍යුත් තැපෑල (විකල්ප)', 'மின்னஞ்சல் (விருப்பம்)', 'Email Address (Optional)')
+              }
+              className="rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
+            />
+          </div>
+
+          <input
+            type="text"
+            required
+            value={reqAddress}
+            onChange={(e) => setReqAddress(e.target.value)}
+            placeholder={
+              regType === 'local'
+                ? pickLang(lang, 'පදිංචි ලිපිනය *', 'வசிப்பிட முகவரி *', 'Residential Address in Sri Lanka *')
+                : pickLang(lang, 'විදේශ පදිංචි ලිපිනය හා රට *', 'வெளிநாட்டு முகவரி *', 'Overseas Residential Address & Country *')
+            }
+            className="w-full rounded-xl border border-violet-200 bg-white/90 px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950/70 dark:text-white"
           />
 
-          <div className="space-y-2 rounded-xl border border-violet-200/80 bg-white/70 p-3 dark:border-violet-700/70 dark:bg-violet-950/50">
-            <p className="text-xs font-semibold text-violet-950 dark:text-amber-200">
+          {/* OTP Verification Box */}
+          <div className="space-y-2 rounded-xl border border-violet-200/80 bg-white/75 p-2.5 dark:border-violet-700/70 dark:bg-violet-950/50">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-violet-950 dark:text-amber-200">
+                {regType === 'foreign'
+                  ? pickLang(lang, 'Email / SMS OTP සන්නිවේදන තහවුරුව', 'Email / SMS OTP சரிபார்ப்பு', 'Email / SMS OTP Contact Verification')
+                  : pickLang(lang, 'SMS OTP ජංගම දුරකථන තහවුරුව', 'SMS OTP கைபேசி சரிபார்ப்பு', 'SMS OTP Mobile Verification')}
+              </span>
+              {otpProof ? (
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {pickLang(lang, 'OTP තහවුරු විය', 'OTP உறுதி', 'OTP Verified')}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={otpBusy}
+                  onClick={() => void handleSendOtp()}
+                  className="rounded-lg bg-violet-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
+                >
+                  {otpBusy
+                    ? pickLang(lang, 'යවමින්...', 'அனுப்புகிறது...', 'Sending...')
+                    : pickLang(lang, 'OTP කේතය යවන්න', 'OTP அனுப்பு', 'Send OTP')}
+                </button>
+              )}
+            </div>
+            {otpChallengeId && !otpProof && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={otpCodeInput}
+                  onChange={(e) => setOtpCodeInput(e.target.value)}
+                  placeholder={pickLang(lang, 'ඉලක්කම් 6 OTP කේතය', '6 இலக்க OTP', 'Enter 6-digit OTP')}
+                  className="flex-1 rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+                <button
+                  type="button"
+                  disabled={otpBusy || !otpCodeInput.trim()}
+                  onClick={() => void handleVerifyOtp()}
+                  className="rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                >
+                  {pickLang(lang, 'තහවුරු කරන්න', 'சரிபார்', 'Verify OTP')}
+                </button>
+              </div>
+            )}
+            {otpPreviewHint && (
+              <p className="font-mono text-[10px] text-violet-800 dark:text-amber-300">
+                {pickLang(
+                  lang,
+                  `පෙරදසුන් / SMS ද්වාරය රහිත පරීක්ෂණ කේතය: ${otpPreviewHint}`,
+                  `முன்னோட்ட OTP குறியீடு: ${otpPreviewHint}`,
+                  `Preview Test OTP (no external SMS gateway set): ${otpPreviewHint}`
+                )}
+              </p>
+            )}
+            <p className="text-[10px] text-violet-700/90 dark:text-violet-300">
               {pickLang(
                 lang,
-                'නීත්‍යානුකූල අනන්‍යතා සනාථ කිරීම (නීතිඥ සහතික ලිපිය / ඔප්පු පිටපත - විකල්ප)',
-                'சட்டபூர்வ அடையாள உறுதிப்படுத்தல் (சட்டத்தரணி கடிதம் / உறுதிப் பிரதி)',
-                'Legal Identity Verification Proof (Lawyer Letter / Certified Deed - Optional)'
+                'OTP කේතය සන්නිවේදන අංකය පරීක්ෂා කිරීමට පමණි; එය පුද්ගල අනන්‍යතාව හෝ ඉඩම් හිමිකම තහවුරු කිරීමක් නොවේ.',
+                'OTP என்பது தொடர்பு சரிபார்ப்பு மட்டுமே; இது அடையாளம் அல்லது காணி உரிமையை உறுதிப்படுத்தாது.',
+                'Note: Receiving an OTP verifies contact reachability only — never identity or land title.'
               )}
             </p>
-            <select
-              value={reqVerifyMethod}
-              onChange={(e) => setReqVerifyMethod(e.target.value)}
-              className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-            >
-              {LEGAL_VERIFICATION_METHODS.map((m) => (
-                <option key={m.value} value={m.value}>
-                  {pickLang(lang, m.si, m.ta, m.en)}
-                </option>
-              ))}
-            </select>
+          </div>
+
+          {/* Required Identity & Land Documents Grid */}
+          <div className="space-y-2 rounded-xl border border-violet-200/80 bg-white/75 p-2.5 dark:border-violet-700/70 dark:bg-violet-950/50">
+            <p className="text-[11px] font-bold text-violet-950 dark:text-amber-200">
+              {regType === 'local'
+                ? pickLang(
+                    lang,
+                    'අවශ්‍ය ලේඛන (දේශීය ඉඩම් හිමියා) — බලයලත් නිලධාරීන්ට පමණක් දෘශ්‍යමාන වේ',
+                    'தேவையான ஆவணங்கள் (உள்ளூர் உரிமையாளர்)',
+                    'Required Documents (Local) — Restricted to Authorized Officers Only'
+                  )
+                : pickLang(
+                    lang,
+                    'අවශ්‍ය ලේඛන (විදේශගත ඉඩම් හිමියා) — බලයලත් නිලධාරීන්ට පමණක් දෘශ්‍යමාන වේ',
+                    'தேவையான ஆவணங்கள் (வெளிநாட்டு உரிமையாளர்)',
+                    'Required Documents (Foreign) — Restricted to Authorized Officers Only'
+                  )}
+            </p>
+
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {regType === 'local' ? (
+                <>
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/40 dark:text-violet-100">
+                    <span className="truncate font-medium">
+                      {nicFrontDoc.name || pickLang(lang, 'NIC ඉදිරිපස *', 'NIC முன்பக்கம் *', 'NIC Front Copy *')}
+                    </span>
+                    <Upload className="h-3.5 w-3.5 shrink-0 text-violet-700 dark:text-amber-300" />
+                    <input type="file" accept=".pdf,image/*" onChange={(e) => void handleNamedDocUpload(e, setNicFrontDoc)} className="hidden" />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/40 dark:text-violet-100">
+                    <span className="truncate font-medium">
+                      {nicBackDoc.name || pickLang(lang, 'NIC පිටුපස *', 'NIC பின்பக்கம் *', 'NIC Back Copy *')}
+                    </span>
+                    <Upload className="h-3.5 w-3.5 shrink-0 text-violet-700 dark:text-amber-300" />
+                    <input type="file" accept=".pdf,image/*" onChange={(e) => void handleNamedDocUpload(e, setNicBackDoc)} className="hidden" />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/40 dark:text-violet-100">
+                    <span className="truncate font-medium">
+                      {deedDoc.name || pickLang(lang, 'ඉඩම් ඔප්පුවේ පිටපත *', 'காணி உறுதிப் பிரதி *', 'Land Deed Copy *')}
+                    </span>
+                    <Upload className="h-3.5 w-3.5 shrink-0 text-violet-700 dark:text-amber-300" />
+                    <input type="file" accept=".pdf,image/*" onChange={(e) => void handleNamedDocUpload(e, setDeedDoc)} className="hidden" />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/40 dark:text-violet-100">
+                    <span className="truncate font-medium">
+                      {surveyDoc.name || pickLang(lang, 'මිනින්දෝරු සැලැස්ම *', 'அளவைத் திட்டம் *', 'Survey Plan Copy *')}
+                    </span>
+                    <Upload className="h-3.5 w-3.5 shrink-0 text-violet-700 dark:text-amber-300" />
+                    <input type="file" accept=".pdf,image/*" onChange={(e) => void handleNamedDocUpload(e, setSurveyDoc)} className="hidden" />
+                  </label>
+                </>
+              ) : (
+                <>
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/40 dark:text-violet-100">
+                    <span className="truncate font-medium">
+                      {passportDoc.name || pickLang(lang, 'විදේශ ගමන් බලපත්‍ර පිටපත *', 'கடவுச்சீட்டுப் பிரதி *', 'Passport Copy *')}
+                    </span>
+                    <Upload className="h-3.5 w-3.5 shrink-0 text-violet-700 dark:text-amber-300" />
+                    <input type="file" accept=".pdf,image/*" onChange={(e) => void handleNamedDocUpload(e, setPassportDoc)} className="hidden" />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/40 dark:text-violet-100">
+                    <span className="truncate font-medium">
+                      {embassyDoc.name || pickLang(lang, 'තානාපති කාර්යාල සහතික ලේඛන *', 'தூதரக சான்றளித்த ஆவணம் *', 'SL Embassy Attested Docs *')}
+                    </span>
+                    <Upload className="h-3.5 w-3.5 shrink-0 text-violet-700 dark:text-amber-300" />
+                    <input type="file" accept=".pdf,image/*" onChange={(e) => void handleNamedDocUpload(e, setEmbassyDoc)} className="hidden" />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/40 dark:text-violet-100">
+                    <span className="truncate font-medium">
+                      {nicFrontDoc.name || pickLang(lang, 'NIC පිටපත (තිබේ නම්)', 'NIC பிரதி (இருப்பின்)', 'NIC Copy (If available)')}
+                    </span>
+                    <Upload className="h-3.5 w-3.5 shrink-0 text-violet-700 dark:text-amber-300" />
+                    <input type="file" accept=".pdf,image/*" onChange={(e) => void handleNamedDocUpload(e, setNicFrontDoc)} className="hidden" />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/40 dark:text-violet-100">
+                    <span className="truncate font-medium">
+                      {deedDoc.name || pickLang(lang, 'ඉඩම් ඔප්පුවේ පිටපත *', 'காணி உறுதிப் பிரதி *', 'Land Deed Copy *')}
+                    </span>
+                    <Upload className="h-3.5 w-3.5 shrink-0 text-violet-700 dark:text-amber-300" />
+                    <input type="file" accept=".pdf,image/*" onChange={(e) => void handleNamedDocUpload(e, setDeedDoc)} className="hidden" />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] hover:bg-violet-50 sm:col-span-2 dark:border-violet-700 dark:bg-violet-900/40 dark:text-violet-100">
+                    <span className="truncate font-medium">
+                      {surveyDoc.name || pickLang(lang, 'මිනින්දෝරු සැලැස්ම / ඉඩම් විස්තර (විකල්ප)', 'அளவைத் திட்டம் (விருப்பம்)', 'Survey Plan / Land Details (Optional)')}
+                    </span>
+                    <Upload className="h-3.5 w-3.5 shrink-0 text-violet-700 dark:text-amber-300" />
+                    <input type="file" accept=".pdf,image/*" onChange={(e) => void handleNamedDocUpload(e, setSurveyDoc)} className="hidden" />
+                  </label>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Video Conference Preference (Mandatory check for Foreign, Optional as-needed for Local) */}
+          <div className="space-y-2 rounded-xl border border-violet-200/80 bg-white/75 p-2.5 dark:border-violet-700/70 dark:bg-violet-950/50">
+            <p className="text-[11px] font-bold text-violet-950 dark:text-amber-200">
+              {regType === 'foreign'
+                ? pickLang(
+                    lang,
+                    'වීඩියෝ සම්මන්ත්‍රණ අනන්‍යතා පරීක්ෂණය (විදේශගත හිමියන් සඳහා අනිවාර්යයි)',
+                    'காணொளி நேர்காணல் சரிபார்ப்பு (வெளிநாட்டவருக்கு அவசியம்)',
+                    'Video Conference Identity Check (Required for Foreign Landowners)'
+                  )
+                : pickLang(
+                    lang,
+                    'වීඩියෝ පරීක්ෂණ වේලාව (අවශ්‍ය අවස්ථාවලදී පමණි - විකල්ප)',
+                    'காணொளி சரிபார்ப்பு (தேவையானபோது மட்டும் - விருப்பம்)',
+                    'Video Conference Preference (Only if requested by Officer - Optional)'
+                  )}
+            </p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <select
+                value={reqVideoPlatform}
+                onChange={(e) => setReqVideoPlatform(e.target.value)}
+                className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              >
+                <option value="Google Meet">Google Meet</option>
+                <option value="Zoom">Zoom</option>
+                <option value="WhatsApp Video">WhatsApp Video</option>
+              </select>
+              <input
+                type="text"
+                value={reqVideoDate}
+                onChange={(e) => setReqVideoDate(e.target.value)}
+                placeholder={pickLang(lang, 'කැමති දිනය හා වේලාව (SL Time)', 'விரும்பிய திகதி / நேரம்', 'Preferred Date & Time (SLST)')}
+                className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              />
+            </div>
+          </div>
+
+          {/* Supplemental Legal Proof (Lawyer Confirmation Letter etc.) */}
+          <div className="space-y-2 rounded-xl border border-violet-200/80 bg-white/70 p-2.5 dark:border-violet-700/70 dark:bg-violet-950/50">
+            <p className="text-[11px] font-semibold text-violet-950 dark:text-amber-200">
+              {pickLang(
+                lang,
+                'අමතර නීතිමය සනාථ ලේඛන (නීතිඥ සහතික ලිපිය / දිවුරුම් ප්‍රකාශය - විකල්ප)',
+                'கூடுதல் சட்ட ஆவணங்கள் (சட்டத்தரணி கடிதம் / சத்தியக்கடதாசி)',
+                'Additional Legal Proof (Lawyer Confirmation Letter / Affidavit - Optional)'
+              )}
+            </p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <select
+                value={reqVerifyMethod}
+                onChange={(e) => setReqVerifyMethod(e.target.value)}
+                className="rounded-lg border border-violet-200 bg-white px-2 py-1.5 text-[11px] text-slate-900 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              >
+                {LEGAL_VERIFICATION_METHODS.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {pickLang(lang, m.si, m.ta, m.en)}
+                  </option>
+                ))}
+              </select>
               <input
                 type="text"
                 value={reqLawyerName}
                 onChange={(e) => setReqLawyerName(e.target.value)}
-                placeholder={pickLang(lang, 'නීතිඥ / සහතික කරන නිලධාරි නම', 'சட்டத்தரணி / அலுவலர் பெயர்', 'Lawyer / Certifying Officer Name')}
-                className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                placeholder={pickLang(lang, 'නීතිඥ / සහතික නිලධාරි නම', 'சட்டத்தரணி பெயர்', 'Attorney / Certifier Name')}
+                className="rounded-lg border border-violet-200 bg-white px-2 py-1.5 text-[11px] text-slate-900 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
               />
               <input
                 type="text"
                 value={reqVerifyRef}
                 onChange={(e) => setReqVerifyRef(e.target.value)}
-                placeholder={pickLang(lang, 'ලිපි යොමු / ඔප්පු අංකය', 'கடித குறிப்பு / உறுதி எண்', 'Letter Ref / Deed No.')}
-                className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                placeholder={pickLang(lang, 'ලිපි යොමු / ඔප්පු අංකය', 'குறிப்பு / உறுதி எண்', 'Letter Ref / Deed No.')}
+                className="rounded-lg border border-violet-200 bg-white px-2 py-1.5 text-[11px] text-slate-900 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
               />
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/50 dark:text-amber-200">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-violet-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/50 dark:text-amber-200">
                 <Upload className="h-3.5 w-3.5" />
                 {reqDocUploading
                   ? pickLang(lang, 'උඩුගත වෙමින්...', 'பதிவேற்றுகிறது...', 'Uploading...')
-                  : pickLang(lang, 'සහතික ලිපිය / ඔප්පුව අමුණන්න (PDF/JPG)', 'ஆவணம் இணைக்கவும்', 'Attach Proof Letter (PDF/JPG)')}
+                  : reqDocName || pickLang(lang, 'නීතිඥ ලිපිය / අමතර ලේඛනය', 'சட்ட ஆவணம் இணைக்கவும்', 'Attach Lawyer Letter / Extra Proof')}
                 <input type="file" accept=".pdf,image/*" onChange={handleReqDocUpload} className="hidden" />
               </label>
-              {reqDocName && (
-                <span className="truncate text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
-                  {reqDocName}
-                </span>
-              )}
+              <input
+                type="text"
+                value={reqNote}
+                onChange={(e) => setReqNote(e.target.value)}
+                placeholder={pickLang(lang, 'ඔප්පු / ඉඩම් විස්තර සටහන', 'உறுதி விவரக் குறிப்பு', 'Deed / Parcel Inquiry Note')}
+                className="flex-1 rounded-lg border border-violet-200 bg-white px-2.5 py-1 text-[11px] text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              />
             </div>
           </div>
+
+          <label className="flex items-start gap-2 rounded-xl border border-violet-200 bg-white/85 p-2.5 text-[11px] leading-snug text-violet-950 dark:border-violet-700 dark:bg-violet-950/60 dark:text-violet-100">
+            <input
+              type="checkbox"
+              checked={reqLegalAck}
+              onChange={(e) => setReqLegalAck(e.target.checked)}
+              className="mt-0.5 rounded border-violet-300"
+            />
+            <span>
+              {pickLang(
+                lang,
+                'මෙම පද්ධතියේ ගිණුමක් සෑදූ පමණින්ම හෝ ලේඛන ඉදිරිපත් කළ පමණින්ම එම ඉඩමේ හිමිකම හෝ නීත්‍යානුකූල උරුමය සනාථ නොවන බවත්, 1950 අංක 9 ඉඩම් අත්පත් කර ගැනීමේ පනතේ 9 හා 10 වගන්ති යටතේ අවසන් හිමිකම් පරීක්ෂණය වෙනම සිදුවන බවත් මම පිළිගනිමි.',
+                'இதன் மூலம் கணக்கு உருவாக்குவதால் காணி உரிமை அல்லது சட்டபூர்வ வாரிசுரிமை உறுதி செய்யப்படாது என்பதையும், 1950/9 சட்டத்தின் பிரிவு 9 & 10 இன் கீழ் இறுதி விசாரணை தனியாக நடைபெறும் என்பதையும் ஏற்கிறேன்.',
+                'I acknowledge that creating a portal account or submitting documents does NOT legally confirm land ownership or lawful inheritance, and statutory title inquiry under Sections 9 & 10 of the Land Acquisition Act No. 9 of 1950 is conducted separately.'
+              )}
+            </span>
+          </label>
 
           {error && (
             <p className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-700/50 dark:bg-rose-950/60 dark:text-rose-200">
@@ -772,7 +1416,7 @@ function LoginFormPanel({
           >
             {loading
               ? pickLang(lang, 'යොමු කරමින්...', 'சமர்ப்பிக்கிறது...', 'Submitting...')
-              : pickLang(lang, 'අනුමැතිය සඳහා යොමු කරන්න', 'அனுமதிக்குச் சமர்ப்பிக்கவும்', 'Submit Access Request')}
+              : pickLang(lang, 'ලියාපදිංචි අයදුම්පත යොමු කරන්න', 'பதிவு விண்ணப்பத்தைச் சமர்ப்பி', 'Submit Registration Application')}
           </button>
         </form>
       )}
@@ -1089,6 +1733,23 @@ export function UserManagementView({
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [proofPreviewTarget, setProofPreviewTarget] = useState<{ name: string; src: string; isPdf: boolean } | null>(null);
 
+  // 4-Stage Registration & Approval Workflow states
+  const [reqFilter, setReqFilter] = useState<'all' | 'local' | 'foreign' | 'pending' | 'activated'>('all');
+  const [activeWorkflowReqId, setActiveWorkflowReqId] = useState<string | null>(null);
+  const [auditOpenReqId, setAuditOpenReqId] = useState<string | null>(null);
+  const [wfVideoStatus, setWfVideoStatus] = useState<VideoCheckStatus>('passed');
+  const [wfVideoDate, setWfVideoDate] = useState('');
+  const [wfVideoPlatform, setWfVideoPlatform] = useState('Google Meet');
+  const [wfVideoNote, setWfVideoNote] = useState('');
+  const [wfInitialReport, setWfInitialReport] = useState('');
+  const [wfLandOfficerRec, setWfLandOfficerRec] = useState('');
+  const [wfDsNote, setWfDsNote] = useState('');
+  const [wfRejectNote, setWfRejectNote] = useState('');
+  const [actPassword, setActPassword] = useState('');
+  const [actApprovalRef, setActApprovalRef] = useState('');
+  const [actParcelIds, setActParcelIds] = useState<string[]>([]);
+  const [wfBusy, setWfBusy] = useState(false);
+
   const isRoleManager = Boolean(
     currentUser && (currentUser.role === 'super_admin' || currentUser.role === 'system_admin')
   );
@@ -1097,6 +1758,18 @@ export function UserManagementView({
   );
   const canVerifyRequests = Boolean(
     currentUser && (canInspectDirectory || currentUser.role === 'subject_officer')
+  );
+  const canStage2InitialVerify = Boolean(
+    currentUser && ['subject_officer', 'super_admin', 'system_admin'].includes(currentUser.role)
+  );
+  const canStage3Recommend = Boolean(
+    currentUser && ['land_officer', 'section_head', 'super_admin', 'system_admin'].includes(currentUser.role)
+  );
+  const canStage4DsApprove = Boolean(
+    currentUser && ['divisional_secretary', 'assistant_divisional_secretary', 'super_admin', 'system_admin'].includes(currentUser.role)
+  );
+  const canStage5Activate = Boolean(
+    currentUser && ['divisional_secretary', 'super_admin', 'system_admin'].includes(currentUser.role)
   );
 
   const fetchAll = async () => {
@@ -1435,6 +2108,124 @@ export function UserManagementView({
     await fetchAll();
   };
 
+  const openWorkflowPanel = (r: AccessRequestItem) => {
+    setActiveWorkflowReqId(r.id);
+    setWfVideoStatus(r.video_check_status || (r.registration_type === 'foreign' ? 'passed' : 'not_required'));
+    setWfVideoDate(r.video_check_date || '');
+    setWfVideoPlatform(r.video_check_platform || 'Google Meet');
+    setWfVideoNote(r.video_check_note || '');
+    setWfInitialReport(r.initial_verification_report || '');
+    setWfLandOfficerRec(r.land_officer_recommendation || '');
+    setWfDsNote(r.ds_final_note || '');
+    setWfRejectNote('');
+    setActPassword('');
+    setActApprovalRef(
+      r.verification_ref ? `DS-ADMIN-${r.id} (${r.verification_ref})` : `DS-ADMIN-${r.id}`
+    );
+    const matchedParcel = parcels.find(
+      (p) => p.parcel_number.toLowerCase() === r.parcel_number.toLowerCase() || p.id === r.parcel_number
+    );
+    setActParcelIds(matchedParcel ? [matchedParcel.id] : []);
+  };
+
+  const handleWorkflowAction = async (
+    reqItem: AccessRequestItem,
+    stepAction: 'initial_verify' | 'recommend' | 'ds_approve' | 'activate' | 'reject'
+  ) => {
+    if (!token || !currentUser) return;
+    setWfBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const payload: Record<string, unknown> = { step_action: stepAction };
+      if (stepAction === 'initial_verify') {
+        payload.video_check_status = wfVideoStatus;
+        payload.video_check_date = wfVideoDate;
+        payload.video_check_platform = wfVideoPlatform;
+        payload.video_check_note = wfVideoNote;
+        payload.initial_verification_report = wfInitialReport;
+      } else if (stepAction === 'recommend') {
+        payload.land_officer_recommendation = wfLandOfficerRec;
+      } else if (stepAction === 'ds_approve') {
+        payload.ds_final_note = wfDsNote;
+      } else if (stepAction === 'activate') {
+        payload.password = actPassword;
+        payload.approval_ref = actApprovalRef;
+        payload.linked_parcel_ids = actParcelIds;
+      } else if (stepAction === 'reject') {
+        payload.note = wfRejectNote;
+      }
+
+      const res = await fetch(`/api/access-requests/${reqItem.id}/workflow`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      }).catch(() => null);
+
+      if (res && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as { request?: AccessRequestItem; error?: string };
+        if (!res.ok) throw new Error(data.error || 'Workflow update failed');
+      } else if (gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
+        const gRes = await fetch(gasUrlInput.trim(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'workflowAccessRequest',
+            requestId: reqItem.id,
+            actor_name: currentUser.full_name,
+            actor_role: currentUser.role,
+            ...payload,
+          }),
+        });
+        const gData = (await gRes.json()) as { ok?: boolean; error?: string };
+        if (!gRes.ok || !gData.ok) throw new Error(gData.error || 'Apps Script workflow update failed');
+      } else {
+        throw new Error('Server unreachable and no Apps Script URL configured.');
+      }
+
+      // If activating and applicant has email + GAS URL, dispatch confirmation email via Apps Script as well
+      if (stepAction === 'activate' && reqItem.email && gasUrlInput?.trim() && isValidAppsScriptUrl(gasUrlInput)) {
+        try {
+          await fetch(gasUrlInput.trim(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'sendCitizenEmail',
+              to: reqItem.email,
+              subject: 'Matara DS Land Acquisition Portal - Landowner Account Activated',
+              textBody: `Dear ${reqItem.full_name},\n\nYour Landowner account (Login ID: ${reqItem.nic_number || reqItem.passport_number}) has been approved and activated by the Matara Divisional Secretariat.\n\nImportant Legal Notice: Account creation is an administrative portal approval only and does NOT confirm legal ownership or lawful inheritance under Sections 9 & 10 of the Land Acquisition Act No. 9 of 1950.`,
+            }),
+          });
+        } catch {
+          // Non-blocking if MailApp email quota is unavailable
+        }
+      }
+
+      setStatusMsg(
+        stepAction === 'initial_verify'
+          ? pickLang(lang, `අදියර 2: ${reqItem.full_name} ගේ මූලික පරීක්ෂාව සහ වාර්තාව සුරැකිණි.`, 'படி 2: ஆரம்ப சரிபார்ப்பு முடிந்தது.', `Stage 2 Initial Verification recorded for ${reqItem.full_name}.`)
+          : stepAction === 'recommend'
+          ? pickLang(lang, `අදියර 3: ඉඩම් නිලධාරී නිර්දේශය සුරැකිණි.`, 'படி 3: காணி அலுவலர் பரிந்துரை பதிவு செய்யப்பட்டது.', `Stage 3 Land Officer Recommendation submitted for ${reqItem.full_name}.`)
+          : stepAction === 'ds_approve'
+          ? pickLang(lang, `අදියර 4: ප්‍රාදේශීය ලේකම් පරිපාලන අනුමැතිය ලබා දෙන ලදී.`, 'படி 4: பிரதேச செயலாளர் இறுதி அனுமதி வழங்கப்பட்டது.', `Stage 4 Divisional Secretary Administrative Approval granted for ${reqItem.full_name}.`)
+          : stepAction === 'activate'
+          ? pickLang(lang, `අදියර 5: ${reqItem.full_name} ගේ ඉඩම් හිමි ගිණුම සක්‍රීය කර දැනුම්දීම සටහන් කෙරිණි.`, 'படி 5: கணக்கு செயற்படுத்தப்பட்டது.', `Stage 5 Landowner account activated & notification logged for ${reqItem.full_name}.`)
+          : pickLang(lang, `ඉල්ලීම ${reqItem.id} ප්‍රතික්ෂේප කරන ලදී.`, 'கோரிக்கை நிராகரிக்கப்பட்டது.', `Application ${reqItem.id} rejected.`)
+      );
+      if (stepAction === 'activate' || stepAction === 'reject') {
+        setActiveWorkflowReqId(null);
+      }
+      await fetchAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Workflow action failed');
+    } finally {
+      setWfBusy(false);
+    }
+  };
+
   const allowedRoleChoices: Array<{ value: AuthUserRole; label: string }> =
     currentUser.role === 'super_admin'
       ? [
@@ -1687,203 +2478,656 @@ export function UserManagementView({
           )}
 
           <div className="royal-glass rounded-2xl p-5">
-            <div className="mb-3 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
               <div className="flex items-center gap-2">
                 <UserCheck className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-                <h3 className="text-sm font-bold text-violet-950 dark:text-white">
-                  {pickLang(
-                    lang,
-                    'ඉඩම් හිමියන්ගේ ගිණුම් ඉල්ලීම් (ප්‍රාදේශීය ලේකම් අනුමැතිය)',
-                    'காணி உரிமையாளர் கோரிக்கைகள் (பிரதேச செயலாளர் அனுமதி)',
-                    'Landowner Portal Access Requests (DS Approval Queue)'
-                  )}
-                </h3>
+                <div>
+                  <h3 className="text-sm font-bold text-violet-950 dark:text-white">
+                    {pickLang(
+                      lang,
+                      'දේශීය හා විදේශීය ඉඩම් හිමි ලියාපදිංචි හා 4-අදියර අනුමැති පද්ධතිය',
+                      'உள்ளூர் & வெளிநாட்டு காணி உரிமையாளர் பதிவு மற்றும் 4-நிலை அனுமதி',
+                      'Local & Foreign Landowner Registration · 4-Stage Approval & Audit Log'
+                    )}
+                  </h3>
+                  <p className="text-[11px] text-violet-700 dark:text-violet-300">
+                    {pickLang(
+                      lang,
+                      'පියවර: ඉල්ලීම -> ඉඩම් අත්පත් නිලධාරී පරීක්ෂාව -> ඉඩම් නිලධාරී නිර්දේශය -> ප්‍රාදේශීය ලේකම් අනුමැතිය -> ගිණුම සක්‍රීය කිරීම',
+                      'விண்ணப்பம் -> ஆரம்ப சரிபார்ப்பு -> காணி அலுவலர் பரிந்துரை -> பிரதேச செயலாளர் அனுமதி -> கணக்கு செயற்பாடு',
+                      'Submitted -> Land Acquisition Officer Verification -> Land Officer Recommendation -> DS Approval -> Account Activated'
+                    )}
+                  </p>
+                </div>
               </div>
-              <span className="font-mono text-xs text-violet-700 tabular-nums dark:text-amber-300">{requests.length}</span>
+              <span className="font-mono text-xs text-violet-700 tabular-nums dark:text-amber-300">
+                {requests.length} {pickLang(lang, 'ඉල්ලීම්', 'கோரிக்கைகள்', 'total')}
+              </span>
             </div>
 
-            {requests.length === 0 ? (
-              <p className="py-4 text-center text-xs text-violet-600 dark:text-violet-300">
-                {pickLang(
-                  lang,
-                  'තවම ඉඩම් හිමි ඉල්ලීම් ලැබී නැත.',
-                  'இன்னும் கோரிக்கைகள் சமர்ப்பிக்கப்படவில்லை.',
-                  'No landowner access requests submitted yet.'
-                )}
-              </p>
-            ) : (
-              <div className="divide-y divide-violet-100 dark:divide-violet-800/60">
-                {requests.map((r) => {
-                  const docSrc = r.verification_doc_data_url || r.verification_doc_url || '';
-                  const isVerifyingThis = verifyingReqId === r.id;
-                  return (
-                    <div key={r.id} className="space-y-2.5 py-3 text-xs">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1">
-                          <p className="font-semibold text-violet-950 dark:text-white">
-                            {r.full_name} · <span className="font-mono text-violet-700 dark:text-amber-300">{r.nic_number}</span>
-                          </p>
-                          <p className="text-violet-700 dark:text-violet-300">
-                            Parcel: {r.parcel_number} · Phone: {r.contact_number || 'N/A'} · Status: {r.status}
-                          </p>
-                          {r.request_note && (
-                            <p className="text-[11px] text-violet-800/90 dark:text-violet-200">{r.request_note}</p>
-                          )}
-                          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
-                            <span
-                              className={`font-bold ${
-                                r.identity_verified
-                                  ? 'text-emerald-700 dark:text-emerald-300'
-                                  : 'text-amber-700 dark:text-amber-300'
-                              }`}
-                            >
-                              {r.identity_verified
-                                ? pickLang(
-                                    lang,
-                                    `නීත්‍යානුකූලව සනාථයි (${r.verification_method || 'Verified'}) · ${r.verified_by || ''}`,
-                                    `சட்டபூர்வமாக உறுதிப்படுத்தப்பட்டது (${r.verified_by || ''})`,
-                                    `Legally Verified (${r.verification_method || 'Verified'}) · ${r.verified_by || ''}`
-                                  )
-                                : pickLang(
-                                    lang,
-                                    'අනන්‍යතාව නීත්‍යානුකූලව සනාථ කිරීම අපේක්ෂිතයි',
-                                    'சட்டபூர்வ அடையாளச் சரிபார்ப்பு நிலுவையில் உள்ளது',
-                                    'Legal identity verification pending'
-                                  )}
-                            </span>
-                            {(r.lawyer_name || r.verification_ref) && (
-                              <span className="text-violet-700 dark:text-violet-300">
-                                · {r.lawyer_name || ''} {r.verification_ref ? `(${r.verification_ref})` : ''}
+            {/* Legal Notice + Approval Authority Matrix */}
+            <div className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <div className="rounded-xl border border-amber-300/80 bg-amber-50/85 p-3 text-[11px] leading-relaxed text-amber-950 lg:col-span-6 dark:border-amber-400/30 dark:bg-amber-950/35 dark:text-amber-100">
+                <p className="flex items-center gap-1.5 font-bold">
+                  <Scale className="h-3.5 w-3.5 shrink-0" />
+                  {pickLang(
+                    lang,
+                    'නීතිමය සටහන: 1950 අංක 9 ඉඩම් අත්පත් කර ගැනීමේ පනත (9 හා 10 වගන්ති)',
+                    'சட்ட குறிப்பு: 1950/9 காணி சுவீகரிப்புச் சட்டம் (பிரிவுகள் 9 & 10)',
+                    'Statutory Notice: Land Acquisition Act No. 9 of 1950 (Sec 9 & 10)'
+                  )}
+                </p>
+                <p className="mt-1">
+                  {pickLang(
+                    lang,
+                    'මෙම අනුමැතිය ගිණුම් ලියාපදිංචි කිරීමේ පරිපාලන අනුමැතියක් පමණි. මෙමඟින් ගිණුමක් සෑදූ පමණින්ම හෝ තානාපති කාර්යාල සහතික / OTP සනාථ කළ පමණින්ම එම ඉඩමේ හිමිකම හෝ නීත්‍යානුකූල උරුමය සනාථ නොවේ. නීතිමය හිමිකම් පරීක්ෂණය 9 සහ 10 වගන්ති යටතේ වෙනම පවත්වාගත යුතුය.',
+                    'இந்த அனுமதி நிர்வாகக் கணக்குப் பதிவு மட்டுமே. இதனால் காணி உரிமை அல்லது வாரிசுரிமை உறுதி செய்யப்படாது. பிரிவு 9 & 10 உரிமை விசாரணை தனியாக நடத்தப்பட வேண்டும்.',
+                    'This workflow grants administrative portal access ONLY. Account creation, Embassy attestation, or OTP check never establishes ownership or lawful inheritance; statutory title inquiry is maintained separately under Sections 9 & 10.'
+                  )}
+                </p>
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-violet-200/80 bg-white/75 p-2.5 lg:col-span-6 dark:border-violet-700/70 dark:bg-violet-950/50">
+                <table className="w-full text-left text-[11px]">
+                  <thead>
+                    <tr className="border-b border-violet-200/70 text-violet-700 dark:border-violet-800 dark:text-amber-300">
+                      <th className="py-1 pr-3 font-bold">{pickLang(lang, 'නිලධාරියා', 'அலுவலர்', 'Official Role')}</th>
+                      <th className="py-1 font-bold">{pickLang(lang, 'බලය / අදියර', 'அதிகாரம் / நிலை', 'Authority / Workflow Stage')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-violet-100 text-violet-950 dark:divide-violet-800/50 dark:text-violet-100">
+                    <tr>
+                      <td className="py-1.5 pr-3 font-semibold">{pickLang(lang, 'ඉඩම් අත්පත් කරගැනීමේ නිලධාරී', 'காணி சுவீகரிப்பு அலுவலர்', 'Land Acquisition Officer')}</td>
+                      <td className="py-1.5">{pickLang(lang, 'පරීක්ෂා කිරීම (ලේඛන + වීඩියෝ පරීක්ෂණය)', 'ஆரம்ப சரிபார்ப்பு + காணொளி', 'Initial Verification & Video Check')}</td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 pr-3 font-semibold">{pickLang(lang, 'ඉඩම් නිලධාරී (ජනපද නිලධාරී)', 'காணி அலுவலர் (குடியேற்றம்)', 'Land Officer (Colonization)')}</td>
+                      <td className="py-1.5">{pickLang(lang, 'නිර්දේශ කිරීම (හිමිකම් තොරතුරු සමාලෝචනය)', 'பரிந்துரை செய்தல்', 'Title Record Review & Recommendation')}</td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 pr-3 font-semibold">{pickLang(lang, 'ප්‍රාදේශීය ලේකම්', 'பிரதேச செயலாளர்', 'Divisional Secretary')}</td>
+                      <td className="py-1.5">{pickLang(lang, 'අවසන් අනුමැතිය හා ගිණුම සක්‍රීය කිරීම', 'இறுதி அனுமதி & செயற்பாடு', 'Final Administrative Approval & Activation')}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Segmented Filter Bar */}
+            <div className="mb-4 flex flex-wrap items-center gap-1 rounded-xl border border-violet-200/80 bg-violet-100/60 p-1 dark:border-violet-700/60 dark:bg-violet-950/60">
+              {(
+                [
+                  { id: 'all', si: 'සියල්ල', ta: 'அனைத்தும்', en: 'All' },
+                  { id: 'local', si: 'දේශීය හිමියන්', ta: 'உள்ளூர்', en: 'Local' },
+                  { id: 'foreign', si: 'විදේශගත හිමියන්', ta: 'வெளிநாட்டு', en: 'Foreign' },
+                  { id: 'pending', si: 'ක්‍රියාමාර්ග අපේක්ෂිත', ta: 'நிலுவையில்', en: 'In Progress' },
+                  { id: 'activated', si: 'සක්‍රීය කළ ගිණුම්', ta: 'செயற்படுத்தப்பட்டது', en: 'Activated' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setReqFilter(tab.id)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    reqFilter === tab.id
+                      ? 'bg-white text-violet-950 shadow-sm dark:bg-amber-500 dark:text-violet-950'
+                      : 'text-violet-800 hover:text-violet-950 dark:text-violet-200'
+                  }`}
+                >
+                  {pickLang(lang, tab.si, tab.ta, tab.en)}
+                </button>
+              ))}
+            </div>
+
+            {(() => {
+              const filteredReqs = requests.filter((r) => {
+                const rType = r.registration_type || 'local';
+                const stage = r.workflow_stage || (r.status === 'approved' ? 'ds_approved' : r.status === 'rejected' ? 'rejected' : 'submitted');
+                if (reqFilter === 'local') return rType === 'local';
+                if (reqFilter === 'foreign') return rType === 'foreign';
+                if (reqFilter === 'pending') return r.status === 'pending' || stage === 'ds_approved';
+                if (reqFilter === 'activated') return stage === 'account_activated';
+                return true;
+              });
+
+              if (filteredReqs.length === 0) {
+                return (
+                  <p className="py-6 text-center text-xs text-violet-600 dark:text-violet-300">
+                    {pickLang(
+                      lang,
+                      'තෝරාගත් කාණ්ඩය යටතේ ඉල්ලීම් නොමැත.',
+                      'தேர்ந்தெடுத்த பிரிவில் கோரிக்கைகள் இல்லை.',
+                      'No landowner applications in this filter.'
+                    )}
+                  </p>
+                );
+              }
+
+              return (
+                <div className="divide-y divide-violet-200/70 dark:divide-violet-800/70">
+                  {filteredReqs.map((r) => {
+                    const rType = r.registration_type || 'local';
+                    const stage: AccessWorkflowStage =
+                      r.workflow_stage ||
+                      (r.status === 'approved' ? 'ds_approved' : r.status === 'rejected' ? 'rejected' : 'submitted');
+                    const isWorkflowOpen = activeWorkflowReqId === r.id;
+                    const isAuditOpen = auditOpenReqId === r.id;
+                    const isVerifyingThis = verifyingReqId === r.id;
+
+                    const docEntries = [
+                      { label: 'NIC Front', name: r.nic_front_name, src: r.nic_front_data_url || r.nic_front_url },
+                      { label: 'NIC Back', name: r.nic_back_name, src: r.nic_back_data_url || r.nic_back_url },
+                      { label: 'Passport', name: r.passport_doc_name, src: r.passport_doc_data_url || r.passport_doc_url },
+                      { label: 'SL Embassy Cert', name: r.embassy_doc_name, src: r.embassy_doc_data_url || r.embassy_doc_url },
+                      { label: 'Land Deed', name: r.deed_doc_name, src: r.deed_doc_data_url || r.deed_doc_url },
+                      { label: 'Survey Plan', name: r.survey_plan_doc_name, src: r.survey_plan_doc_data_url || r.survey_plan_doc_url },
+                      { label: r.verification_method || 'Legal Proof', name: r.verification_doc_name, src: r.verification_doc_data_url || r.verification_doc_url },
+                    ].filter((d) => Boolean(d.src || d.name));
+
+                    return (
+                      <div key={r.id} className="space-y-3 py-4 text-xs">
+                        {/* Top Metadata Header (Zero-Pill Clean Inline Text) */}
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-bold text-violet-950 dark:text-white">{r.full_name}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-semibold text-violet-700 dark:text-amber-300">
+                                {rType === 'foreign'
+                                  ? pickLang(lang, 'විදේශගත ඉඩම් හිමියා', 'வெளிநாட்டு உரிமையாளர்', 'Foreign Registration')
+                                  : pickLang(lang, 'දේශීය ඉඩම් හිමියා', 'உள்ளூர் உரிமையாளர்', 'Local Registration')}
                               </span>
-                            )}
-                            {docSrc && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setProofPreviewTarget({
-                                    name: r.verification_doc_name || `${r.full_name} Proof`,
-                                    src: docSrc,
-                                    isPdf:
-                                      docSrc.startsWith('data:application/pdf') ||
-                                      (r.verification_doc_name || '').toLowerCase().endsWith('.pdf'),
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 font-semibold text-violet-800 underline dark:text-amber-300"
-                              >
-                                <Eye className="h-3 w-3" />
-                                {r.verification_doc_name || pickLang(lang, 'සහතික ලේඛනය බලන්න', 'ஆவணத்தைப் பார்', 'View Proof')}
-                              </button>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono text-violet-700 tabular-nums dark:text-violet-200">{r.id}</span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-violet-800/90 dark:text-violet-200">
+                              {r.nic_number && <span>NIC: <strong className="font-mono">{r.nic_number}</strong></span>}
+                              {r.passport_number && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>Passport: <strong className="font-mono">{r.passport_number}</strong></span>
+                                </>
+                              )}
+                              <span aria-hidden="true">·</span>
+                              <span>Parcel: <strong>{r.parcel_number}</strong></span>
+                              <span aria-hidden="true">·</span>
+                              <span>Tel: {r.contact_number || 'N/A'}</span>
+                              {r.email && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{r.email}</span>
+                                </>
+                              )}
+                              <span aria-hidden="true">·</span>
+                              <span className={r.otp_verified ? 'font-semibold text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}>
+                                {r.otp_verified
+                                  ? pickLang(lang, `OTP තහවුරුයි (${r.otp_channel || 'Contact'})`, 'OTP உறுதி', `OTP Verified (${r.otp_channel || 'Contact'})`)
+                                  : pickLang(lang, 'OTP අපේක්ෂිතයි', 'OTP இல்லை', 'No OTP Verified')}
+                              </span>
+                            </div>
+
+                            {(r.residential_address || r.request_note) && (
+                              <p className="text-[11px] text-violet-800/80 dark:text-violet-300">
+                                {r.residential_address ? `${r.residential_address}` : ''}
+                                {r.residential_address && r.request_note ? ' · ' : ''}
+                                {r.request_note || ''}
+                              </p>
                             )}
                           </div>
-                        </div>
 
-                        <div className="flex flex-wrap items-center gap-2">
-                          {canVerifyRequests && r.status === 'pending' && (
+                          {/* Top Action Buttons */}
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => (isVerifyingThis ? setVerifyingReqId(null) : openVerifyForm(r))}
-                              className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-amber-400/30 dark:bg-violet-900/50 dark:text-amber-200"
+                              onClick={() => setAuditOpenReqId(isAuditOpen ? null : r.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/40 dark:text-violet-100"
                             >
-                              <FileCheck2 className="h-3.5 w-3.5" />
-                              {pickLang(lang, 'අනන්‍යතාව සනාථ කරන්න', 'அடையாளம் உறுதி செய்', 'Verify Identity')}
+                              <History className="h-3.5 w-3.5" />
+                              Audit ({r.audit_log?.length || 0})
                             </button>
+
+                            {canVerifyRequests && stage !== 'rejected' && stage !== 'account_activated' && (
+                              <button
+                                type="button"
+                                onClick={() => (isVerifyingThis ? setVerifyingReqId(null) : openVerifyForm(r))}
+                                className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-amber-400/30 dark:bg-violet-900/50 dark:text-amber-200"
+                              >
+                                <FileCheck2 className="h-3.5 w-3.5" />
+                                {pickLang(lang, 'නීතිඥ/ලේඛන සනාථය', 'சட்ட ஆவண சரிபார்ப்பு', 'Legal Proof')}
+                              </button>
+                            )}
+
+                            {canVerifyRequests && stage !== 'rejected' && stage !== 'account_activated' && (
+                              <button
+                                type="button"
+                                onClick={() => (isWorkflowOpen ? setActiveWorkflowReqId(null) : openWorkflowPanel(r))}
+                                className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-violet-700 to-amber-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:opacity-95"
+                              >
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                                {pickLang(lang, 'අනුමැති පියවර සකසන්න', 'அனுமதி படிநிலை', 'Process Approval Stage')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Restricted Documents Vault Bar */}
+                        <div className="flex flex-wrap items-center gap-2 border-y border-violet-100 py-2 text-[11px] dark:border-violet-800/50">
+                          <span className="font-semibold text-violet-900 dark:text-amber-200">
+                            {pickLang(lang, 'සීමිත බලයලත් ලේඛන:', 'அதிகாரபூர்வ ஆவணங்கள்:', 'Restricted Officer Docs:')}
+                          </span>
+                          {docEntries.length === 0 ? (
+                            <span className="text-violet-500">{pickLang(lang, 'ලේඛන අමුණා නැත', 'ஆவணங்கள் இல்லை', 'No documents attached')}</span>
+                          ) : (
+                            docEntries.map((doc, idx) =>
+                              doc.src ? (
+                                <button
+                                  key={`${doc.label}-${idx}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setProofPreviewTarget({
+                                      name: `${doc.label} — ${doc.name || r.full_name}`,
+                                      src: doc.src || '',
+                                      isPdf:
+                                        (doc.src || '').startsWith('data:application/pdf') ||
+                                        (doc.name || '').toLowerCase().endsWith('.pdf'),
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-md border border-violet-200 bg-white px-2 py-0.5 font-medium text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/50 dark:text-amber-200"
+                                >
+                                  <FileText className="h-3 w-3" />
+                                  {doc.label}
+                                </button>
+                              ) : (
+                                <span key={`${doc.label}-${idx}`} className="text-violet-700 dark:text-violet-300">
+                                  {doc.label}: {doc.name}
+                                </span>
+                              )
+                            )
                           )}
-                          {isRoleManager && r.status === 'pending' && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleApproveRequest(r, 'approved')}
-                                className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
-                              >
-                                {pickLang(lang, 'අනුමත කර සාදන්න', 'அனுமதி & உருவாக்கு', 'Approve & Create')}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleApproveRequest(r, 'rejected')}
-                                className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
-                              >
-                                {pickLang(lang, 'ප්‍රතික්ෂේප කරන්න', 'நிராகரி', 'Reject')}
-                              </button>
-                            </>
+                          {(rType === 'foreign' || r.video_check_date || (r.video_check_status && r.video_check_status !== 'not_required')) && (
+                            <span className="ml-auto inline-flex items-center gap-1 font-medium text-violet-800 dark:text-amber-200">
+                              <Video className="h-3.5 w-3.5" />
+                              Video: {r.video_check_status || 'pending'}
+                              {r.video_check_platform ? ` · ${r.video_check_platform}` : ''}
+                              {r.video_check_date ? ` (${r.video_check_date})` : ''}
+                            </span>
                           )}
                         </div>
-                      </div>
 
-                      {isVerifyingThis && (
-                        <div className="space-y-2.5 rounded-xl border border-violet-200 bg-white/80 p-3 dark:border-violet-700 dark:bg-violet-950/70">
-                          <p className="font-bold text-violet-950 dark:text-amber-200">
-                            {pickLang(
-                              lang,
-                              'නිලධාරි නීතිමය අනන්‍යතා සනාථ කිරීම (නීතිඥ ලිපිය / ඔප්පු / දිවුරුම් ප්‍රකාශය)',
-                              'அலுவலர் சட்டபூர்வ அடையாள உறுதிப்படுத்தல்',
-                              'Officer Legal Identity Verification (Lawyer Confirmation / Deed / Affidavit)'
-                            )}
-                          </p>
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                            <select
-                              value={verifyMethod}
-                              onChange={(e) => setVerifyMethod(e.target.value)}
-                              className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                        {/* 5-Step Workflow Progress Bar */}
+                        <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-5">
+                          {[
+                            {
+                              done: true,
+                              label: pickLang(lang, '1. ඉල්ලීම යොමු විය', '1. விண்ணப்பம்', '1. Submitted'),
+                              sub: r.created_at ? new Date(r.created_at).toLocaleDateString() : '',
+                            },
+                            {
+                              done: Boolean(r.initial_verified),
+                              label: pickLang(lang, '2. මූලික පරීක්ෂාව', '2. ஆரம்ப சரிபார்ப்பு', '2. Initial Verification'),
+                              sub: r.initial_verified_by || pickLang(lang, 'අත්පත් නිලධාරී', 'சுவீகரிப்பு அலுவலர்', 'Land Acq. Officer'),
+                            },
+                            {
+                              done: Boolean(r.land_officer_recommended),
+                              label: pickLang(lang, '3. ඉඩම් නිලධාරී නිර්දේශය', '3. காணி அலுவலர் பரிந்துரை', '3. Recommendation'),
+                              sub: r.land_officer_name || pickLang(lang, 'ඉඩම් නිලධාරී', 'காணி அலுவலர்', 'Land Officer'),
+                            },
+                            {
+                              done: Boolean(r.ds_final_approved),
+                              label: pickLang(lang, '4. ප්‍රා.ලේ. අනුමැතිය', '4. பி.செ அனுமதி', '4. DS Final Approval'),
+                              sub: r.ds_final_by || pickLang(lang, 'ප්‍රාදේශීය ලේකම්', 'பிரதேச செயலாளர்', 'Div. Secretary'),
+                            },
+                            {
+                              done: stage === 'account_activated',
+                              label: pickLang(lang, '5. ගිණුම සක්‍රීයයි', '5. கணக்கு செயலில்', '5. Account Activated'),
+                              sub: r.activated_by || (stage === 'rejected' ? 'Rejected' : 'Pending Activation'),
+                            },
+                          ].map((st, idx) => (
+                            <div
+                              key={idx}
+                              className={`rounded-lg border px-2.5 py-1.5 ${
+                                stage === 'rejected' && idx === 4
+                                  ? 'border-rose-300 bg-rose-50/80 text-rose-900 dark:border-rose-700/60 dark:bg-rose-950/40 dark:text-rose-200'
+                                  : st.done
+                                  ? 'border-emerald-300/80 bg-emerald-50/75 text-emerald-950 dark:border-emerald-700/60 dark:bg-emerald-950/35 dark:text-emerald-200'
+                                  : 'border-violet-200/70 bg-white/50 text-violet-700 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300'
+                              }`}
                             >
-                              {LEGAL_VERIFICATION_METHODS.map((m) => (
-                                <option key={m.value} value={m.value}>
-                                  {pickLang(lang, m.si, m.ta, m.en)}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              type="text"
-                              value={verifyLawyerName}
-                              onChange={(e) => setVerifyLawyerName(e.target.value)}
-                              placeholder={pickLang(lang, 'නීතිඥ / සහතික කරන නිලධාරි නම', 'சட்டத்தரணி பெயர்', 'Attorney / Certifier Name')}
-                              className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                            />
-                            <input
-                              type="text"
-                              value={verifyRef}
-                              onChange={(e) => setVerifyRef(e.target.value)}
-                              placeholder={pickLang(lang, 'ලිපි / ඔප්පු / ලියාපදිංචි අංකය', 'குறிப்பு / பதிவு எண்', 'Letter Ref / Bar / Deed No.')}
-                              className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                            />
-                          </div>
-                          <input
-                            type="text"
-                            value={verifyNote}
-                            onChange={(e) => setVerifyNote(e.target.value)}
-                            placeholder={pickLang(lang, 'නීතිමය සනාථ කිරීමේ නිලධාරි සටහන...', 'சரிபார்ப்பு குறிப்பு...', 'Verification findings & confirmation note...')}
-                            className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                          />
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/50 dark:text-amber-200">
-                              <Upload className="h-3.5 w-3.5" />
-                              {verifyDocName || pickLang(lang, 'නීතිඥ ලිපිය / ලේඛනය උඩුගත කරන්න', 'ஆவணம் பதிவேற்றுக', 'Attach Scanned Lawyer Letter')}
-                              <input type="file" accept=".pdf,image/*" onChange={handleOfficerVerifyDocUpload} className="hidden" />
-                            </label>
-                            <div className="flex gap-2">
+                              <div className="flex items-center gap-1 font-bold">
+                                {stage === 'rejected' && idx === 4 ? (
+                                  <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                                ) : st.done ? (
+                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                                ) : (
+                                  <Clock className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                                )}
+                                <span className="truncate">{st.label}</span>
+                              </div>
+                              <p className="mt-0.5 truncate text-[10px] opacity-80">{st.sub}</p>
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Interactive Role-Scoped Stage Action Panel */}
+                        {isWorkflowOpen && (
+                          <div className="space-y-3 rounded-xl border border-violet-300/70 bg-white/85 p-3.5 dark:border-amber-400/30 dark:bg-violet-950/75">
+                            {/* Stage 2: Land Acquisition Officer Initial Verification */}
+                            <div className="space-y-2 border-b border-violet-100 pb-3 dark:border-violet-800">
+                              <p className="font-bold text-violet-950 dark:text-amber-200">
+                                {pickLang(
+                                  lang,
+                                  'අදියර 2: ඉඩම් අත්පත් කරගැනීමේ නිලධාරී පරීක්ෂාව (ලේඛන + වීඩියෝ සම්මුඛ පරීක්ෂණය)',
+                                  'படி 2: காணி சுவீகரிப்பு அலுவலர் ஆரம்ப சரிபார்ப்பு & காணொளி ஆய்வு',
+                                  'Stage 2: Land Acquisition Officer Initial Verification & Video Interview'
+                                )}
+                              </p>
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                <select
+                                  value={wfVideoStatus}
+                                  onChange={(e) => setWfVideoStatus(e.target.value as VideoCheckStatus)}
+                                  className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                                >
+                                  <option value="passed">{pickLang(lang, 'වීඩියෝ පරීක්ෂාව: සමත් (Passed)', 'காணொளி: தேர்ச்சி', 'Video Check: Passed')}</option>
+                                  <option value="scheduled">{pickLang(lang, 'වීඩියෝ පරීක්ෂාව: වේලාව වෙන් කළා', 'காணொளி: திட்டமிடப்பட்டது', 'Video Check: Scheduled')}</option>
+                                  <option value="pending">{pickLang(lang, 'වීඩියෝ පරීක්ෂාව: අපේක්ෂිතයි', 'காணொளி: நிலுவையில்', 'Video Check: Pending')}</option>
+                                  <option value="failed">{pickLang(lang, 'වීඩියෝ පරීක්ෂාව: අසමත් (Failed)', 'காணொளி: தோல்வி', 'Video Check: Failed')}</option>
+                                  <option value="not_required">{pickLang(lang, 'දේශීය - වීඩියෝ අවශ්‍ය නොවේ', 'உள்ளூர் - தேவையில்லை', 'Local - Not Required')}</option>
+                                </select>
+                                <input
+                                  type="text"
+                                  value={wfVideoPlatform}
+                                  onChange={(e) => setWfVideoPlatform(e.target.value)}
+                                  placeholder="Meet / Zoom / WhatsApp"
+                                  className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                                />
+                                <input
+                                  type="text"
+                                  value={wfVideoDate}
+                                  onChange={(e) => setWfVideoDate(e.target.value)}
+                                  placeholder={pickLang(lang, 'සම්මුඛ දිනය / වේලාව', 'நேர்காணல் திகதி/நேரம்', 'Interview Date & Time')}
+                                  className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                                />
+                              </div>
+                              <input
+                                type="text"
+                                value={wfVideoNote}
+                                onChange={(e) => setWfVideoNote(e.target.value)}
+                                placeholder={pickLang(lang, 'වීඩියෝ මුහුණ හා ගමන් බලපත්‍ර/NIC සැසඳීම් සටහන...', 'காணொளி & அடையாள ஒப்பீட்டுக் குறிப்பு...', 'Face match & live ID check notes...')}
+                                className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                              />
+                              <textarea
+                                rows={2}
+                                value={wfInitialReport}
+                                onChange={(e) => setWfInitialReport(e.target.value)}
+                                placeholder={pickLang(lang, 'ලේඛන, අනන්‍යතාව සහ ඉඩම් විස්තර පිළිබඳ මූලික පරීක්ෂණ වාර්තාව...', 'ஆவணங்கள் மற்றும் காணி விவரங்கள் குறித்த ஆரம்ப அறிக்கை...', 'Initial inspection report on NIC/Passport, Embassy attestation, Deed & Parcel details...')}
+                                className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                              />
+                              {canStage2InitialVerify && (
+                                <button
+                                  type="button"
+                                  disabled={wfBusy}
+                                  onClick={() => void handleWorkflowAction(r, 'initial_verify')}
+                                  className="rounded-lg bg-violet-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
+                                >
+                                  {pickLang(lang, 'අදියර 2 මූලික පරීක්ෂාව තහවුරු කරන්න', 'படி 2 ஆரம்ப சரிபார்ப்பை உறுதி செய்', 'Complete Stage 2 Initial Verification')}
+                                </button>
+                              )}
+                            </div>
+
+                            {/* Stage 3: Land Officer (Colonization Officer) Recommendation */}
+                            <div className="space-y-2 border-b border-violet-100 pb-3 dark:border-violet-800">
+                              <p className="font-bold text-violet-950 dark:text-amber-200">
+                                {pickLang(
+                                  lang,
+                                  'අදියර 3: ඉඩම් නිලධාරී (ජනපද නිලධාරී) නිර්දේශය',
+                                  'படி 3: காணி அலுவலர் (குடியேற்ற அலுவலர்) பரிந்துரை',
+                                  'Stage 3: Land Officer (Colonization Officer) Recommendation'
+                                )}
+                              </p>
+                              <textarea
+                                rows={2}
+                                value={wfLandOfficerRec}
+                                onChange={(e) => setWfLandOfficerRec(e.target.value)}
+                                placeholder={pickLang(lang, 'ඉඩමේ හිමිකම් ලේඛන හා වාර්තා පරීක්ෂා කර නිර්දේශය සටහන් කරන්න...', 'உரிமை ஆவணங்களைப் பரிசீலித்து பரிந்துரையைப் பதிவிடவும்...', 'Enter Land Officer review of ownership documents & formal recommendation...')}
+                                className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                              />
+                              {canStage3Recommend && (
+                                <button
+                                  type="button"
+                                  disabled={wfBusy || !r.initial_verified}
+                                  onClick={() => void handleWorkflowAction(r, 'recommend')}
+                                  className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                                >
+                                  {pickLang(lang, 'අදියර 3 නිර්දේශය යොමු කරන්න', 'படி 3 பரிந்துரையைச் சமர்ப்பி', 'Submit Stage 3 Recommendation')}
+                                </button>
+                              )}
+                            </div>
+
+                            {/* Stage 4 & Stage 5: Divisional Secretary Final Approval + Account Activation */}
+                            <div className="space-y-2 border-b border-violet-100 pb-3 dark:border-violet-800">
+                              <p className="font-bold text-violet-950 dark:text-amber-200">
+                                {pickLang(
+                                  lang,
+                                  'අදියර 4 & 5: ප්‍රාදේශීය ලේකම් අවසන් අනුමැතිය සහ ගිණුම සක්‍රීය කිරීම',
+                                  'படி 4 & 5: பிரதேச செயலாளர் இறுதி அனுமதி மற்றும் கணக்கு செயற்பாடு',
+                                  'Stage 4 & 5: Divisional Secretary Final Approval & Account Activation'
+                                )}
+                              </p>
+                              <textarea
+                                rows={2}
+                                value={wfDsNote}
+                                onChange={(e) => setWfDsNote(e.target.value)}
+                                placeholder={pickLang(lang, 'ප්‍රාදේශීය ලේකම් පරිපාලන අනුමැති සටහන (9/10 වගන්ති හිමිකම් පරීක්ෂණය වෙනම සිදුවන බවට)...', 'பிரதேச செயலாளர் அனுமதி குறிப்பு...', 'Divisional Secretary final administrative approval minute...')}
+                                className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                              />
+                              {canStage4DsApprove && !r.ds_final_approved && (
+                                <button
+                                  type="button"
+                                  disabled={wfBusy || !r.land_officer_recommended}
+                                  onClick={() => void handleWorkflowAction(r, 'ds_approve')}
+                                  className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                                >
+                                  {pickLang(lang, 'අදියර 4 ප්‍රා.ලේ. අවසන් අනුමැතිය ලබාදෙන්න', 'படி 4 இறுதி அனுமதி வழங்கு', 'Grant Stage 4 DS Final Approval')}
+                                </button>
+                              )}
+
+                              {r.ds_final_approved && canStage5Activate && (
+                                <div className="mt-2 space-y-2 rounded-lg border border-emerald-300/70 bg-emerald-50/70 p-2.5 dark:border-emerald-700/60 dark:bg-emerald-950/35">
+                                  <p className="font-semibold text-emerald-900 dark:text-emerald-200">
+                                    {pickLang(
+                                      lang,
+                                      'ගිණුම සක්‍රීය කර ඉඩම් හිමියාට දැනුම්දීම යවන්න',
+                                      'கணக்கைச் செயற்படுத்தி அறிவிப்பு அனுப்புக',
+                                      'Activate Landowner Account & Dispatch Notice'
+                                    )}
+                                  </p>
+                                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    <input
+                                      type="text"
+                                      value={actApprovalRef}
+                                      onChange={(e) => setActApprovalRef(e.target.value)}
+                                      placeholder={pickLang(lang, 'අනුමැති යොමු අංකය', 'அனுமதி குறிப்பு', 'DS Approval Ref')}
+                                      className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-emerald-700 dark:bg-violet-950 dark:text-white"
+                                    />
+                                    <input
+                                      type="password"
+                                      minLength={6}
+                                      value={actPassword}
+                                      onChange={(e) => setActPassword(e.target.value)}
+                                      placeholder={pickLang(lang, 'ආරම්භක මුරපදය (අකුරු 6+)', 'ஆரம்ப கடவுச்சொல் (6+)', 'Initial Password (min 6 chars)')}
+                                      className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-emerald-700 dark:bg-violet-950 dark:text-white"
+                                    />
+                                  </div>
+                                  <select
+                                    multiple
+                                    value={actParcelIds}
+                                    onChange={(e) =>
+                                      setActParcelIds(Array.from(e.target.selectedOptions, (opt) => opt.value))
+                                    }
+                                    className="h-20 w-full rounded-lg border border-emerald-300 bg-white p-1.5 text-xs text-slate-900 dark:border-emerald-700 dark:bg-violet-950 dark:text-white"
+                                  >
+                                    {parcels.map((p) => (
+                                      <option key={p.id} value={p.id}>
+                                        {p.parcel_number} · {p.GnDivision}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    disabled={wfBusy || actPassword.length < 6}
+                                    onClick={() => void handleWorkflowAction(r, 'activate')}
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                                  >
+                                    <Mail className="h-3.5 w-3.5" />
+                                    {pickLang(lang, 'ගිණුම සක්‍රීය කර දැනුම්දීම යවන්න', 'கணக்கைச் செயற்படுத்து & அறிவி', 'Activate Account & Send Notice')}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Reject Action */}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="text"
+                                value={wfRejectNote}
+                                onChange={(e) => setWfRejectNote(e.target.value)}
+                                placeholder={pickLang(lang, 'ප්‍රතික්ෂේප කිරීමේ හේතුව (අවශ්‍ය නම්)...', 'நிராகரிப்புக் காரணம்...', 'Rejection reason (if rejecting)...')}
+                                className="flex-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-rose-800 dark:bg-violet-950 dark:text-white"
+                              />
                               <button
                                 type="button"
-                                onClick={() => setVerifyingReqId(null)}
-                                className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 dark:border-violet-700 dark:text-violet-200"
+                                disabled={wfBusy}
+                                onClick={() => void handleWorkflowAction(r, 'reject')}
+                                className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 dark:border-rose-700 dark:bg-rose-950/60 dark:text-rose-200"
                               >
-                                {pickLang(lang, 'අවලංගු කරන්න', 'ரத்து', 'Cancel')}
+                                {pickLang(lang, 'ඉල්ලීම ප්‍රතික්ෂේප කරන්න', 'விண்ணப்பத்தை நிராகரி', 'Reject Application')}
                               </button>
                               <button
                                 type="button"
-                                disabled={verifyBusy}
-                                onClick={() => void handleConfirmLegalVerification(r)}
-                                className="rounded-lg bg-violet-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
+                                onClick={() => setActiveWorkflowReqId(null)}
+                                className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 dark:border-violet-700 dark:text-violet-200"
                               >
-                                {pickLang(lang, 'නීත්‍යානුකූලව සනාථ කරන්න', 'உறுதிப்படுத்துக', 'Confirm Legal Verification')}
+                                {pickLang(lang, 'වසන්න', 'மூடு', 'Close')}
                               </button>
                             </div>
                           </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                        )}
+
+                        {/* Supplemental Legal Verification Form (existing Lawyer Letter / Deed helper) */}
+                        {isVerifyingThis && (
+                          <div className="space-y-2.5 rounded-xl border border-violet-200 bg-white/80 p-3 dark:border-violet-700 dark:bg-violet-950/70">
+                            <p className="font-bold text-violet-950 dark:text-amber-200">
+                              {pickLang(
+                                lang,
+                                'නිලධාරි නීතිමය අනන්‍යතා සනාථ කිරීම (නීතිඥ ලිපිය / ඔප්පු / දිවුරුම් ප්‍රකාශය)',
+                                'அலுவலர் சட்டபூர்வ அடையாள உறுதிப்படுத்தல்',
+                                'Officer Legal Identity Verification (Lawyer Confirmation / Deed / Affidavit)'
+                              )}
+                            </p>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                              <select
+                                value={verifyMethod}
+                                onChange={(e) => setVerifyMethod(e.target.value)}
+                                className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                              >
+                                {LEGAL_VERIFICATION_METHODS.map((m) => (
+                                  <option key={m.value} value={m.value}>
+                                    {pickLang(lang, m.si, m.ta, m.en)}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="text"
+                                value={verifyLawyerName}
+                                onChange={(e) => setVerifyLawyerName(e.target.value)}
+                                placeholder={pickLang(lang, 'නීතිඥ / සහතික කරන නිලධාරි නම', 'சட்டத்தரணி பெயர்', 'Attorney / Certifier Name')}
+                                className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                              />
+                              <input
+                                type="text"
+                                value={verifyRef}
+                                onChange={(e) => setVerifyRef(e.target.value)}
+                                placeholder={pickLang(lang, 'ලිපි / ඔප්පු / ලියාපදිංචි අංකය', 'குறிப்பு / பதிவு எண்', 'Letter Ref / Bar / Deed No.')}
+                                className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                              />
+                            </div>
+                            <input
+                              type="text"
+                              value={verifyNote}
+                              onChange={(e) => setVerifyNote(e.target.value)}
+                              placeholder={pickLang(lang, 'නීතිමය සනාථ කිරීමේ නිලධාරි සටහන...', 'சரிபார்ப்பு குறிப்பு...', 'Verification findings & confirmation note...')}
+                              className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                            />
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900/50 dark:text-amber-200">
+                                <Upload className="h-3.5 w-3.5" />
+                                {verifyDocName || pickLang(lang, 'නීතිඥ ලිපිය / ලේඛනය උඩුගත කරන්න', 'ஆவணம் பதிவேற்றுக', 'Attach Scanned Lawyer Letter')}
+                                <input type="file" accept=".pdf,image/*" onChange={handleOfficerVerifyDocUpload} className="hidden" />
+                              </label>
+                              <div className="flex gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setVerifyingReqId(null)}
+                                  className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 dark:border-violet-700 dark:text-violet-200"
+                                >
+                                  {pickLang(lang, 'අවලංගු කරන්න', 'ரத்து', 'Cancel')}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={verifyBusy}
+                                  onClick={() => void handleConfirmLegalVerification(r)}
+                                  className="rounded-lg bg-violet-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
+                                >
+                                  {pickLang(lang, 'නීත්‍යානුකූලව සනාථ කරන්න', 'உறுதிப்படுத்துக', 'Confirm Legal Verification')}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Audit Log Table per Application */}
+                        {isAuditOpen && (
+                          <div className="overflow-x-auto rounded-xl border border-violet-200/80 bg-white/80 p-3 dark:border-violet-700 dark:bg-violet-950/60">
+                            <p className="mb-2 font-bold text-violet-950 dark:text-amber-200">
+                              {pickLang(lang, 'නිලධාරී අනුමැති Audit Log සටහන', 'அலுவலர் அனுமதி Audit Log', 'Workflow Audit Trail Log')}
+                            </p>
+                            {!r.audit_log || r.audit_log.length === 0 ? (
+                              <p className="text-[11px] text-violet-600 dark:text-violet-300">No audit entries yet.</p>
+                            ) : (
+                              <table className="w-full text-left text-[11px]">
+                                <thead>
+                                  <tr className="border-b border-violet-200/70 text-violet-700 dark:border-violet-800 dark:text-amber-300">
+                                    <th className="py-1 pr-3">{pickLang(lang, 'දිනය / වේලාව', 'திகதி / நேரம்', 'Date & Time')}</th>
+                                    <th className="py-1 pr-3">{pickLang(lang, 'නිලධාරියා සහ තනතුර', 'அலுவலர் & பதவி', 'Actor & Designation')}</th>
+                                    <th className="py-1 pr-3">{pickLang(lang, 'ක්‍රියාව', 'செயல்', 'Action')}</th>
+                                    <th className="py-1">{pickLang(lang, 'සටහන', 'குறிப்பு', 'Note')}</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-violet-100 dark:divide-violet-800/50">
+                                  {r.audit_log.map((entry) => (
+                                    <tr key={entry.id}>
+                                      <td className="py-1.5 pr-3 font-mono text-[10px] tabular-nums text-violet-700 dark:text-violet-300">
+                                        {new Date(entry.timestamp).toLocaleString()}
+                                      </td>
+                                      <td className="py-1.5 pr-3 font-medium text-violet-950 dark:text-white">
+                                        {entry.actor_name} · <span className="opacity-75">{entry.actor_role}</span>
+                                      </td>
+                                      <td className="py-1.5 pr-3 font-semibold text-violet-900 dark:text-amber-200">{entry.action}</td>
+                                      <td className="py-1.5 text-violet-800 dark:text-violet-200">{entry.note || '-'}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
         </div>
       </div>
