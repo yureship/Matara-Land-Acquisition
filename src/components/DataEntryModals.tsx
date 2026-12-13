@@ -11,12 +11,14 @@ import {
   PERSON_STATUS_OPTIONS,
   QUARTERLY_PODU_COLUMNS,
   computeSlaDueDate,
+  createDefaultMataraOfficeSettings,
   extractWhtFromNotes,
   formatOptionByLang,
   generateNextParcelId,
   generateNextPersonId,
   isPerson10_1aStatus,
   resolveParcelPoduStatus,
+  resolveOfficeSettings,
   resolveSubStatusDef,
   stageToDefaultPodu,
   type AcquisitionStageCode,
@@ -29,6 +31,7 @@ import {
   type LandPerson,
   type LandProject,
   type Language,
+  type OfficeSettings,
   type ProjectGazetteFile,
   type ProjectStatus,
 } from '../types/landAcquisition';
@@ -351,6 +354,7 @@ function ProjectForm({
   onCancel: () => void;
   onSave: (p: LandProject) => void;
 }) {
+  const office = resolveOfficeSettings(dataset);
   const nextNum = dataset.Land_projects.length + 1;
   const [form, setForm] = useState<LandProject>(
     initial
@@ -363,15 +367,15 @@ function ProjectForm({
         }
       : {
           id: `PRJ-${String(Date.now()).slice(-6)}`,
-          project_code: `MTR/LND/L1/ACQUI/${4000 + nextNum}`,
+          project_code: `${office.ds_division_code || 'DS'}/LND/L1/ACQUI/${4000 + nextNum}`,
           project_name: '',
           project_type: 'B1 - Public Infrastructure',
-          location: 'Matara',
+          location: office.district_name || office.office_name_en || '',
           start_date: new Date().toISOString().slice(0, 10),
           status: 'In Progress',
           created_at: new Date().toISOString(),
           project_description: '',
-          divisional_secretariat: 'Matara',
+          divisional_secretariat: office.district_name || office.office_name_en || '',
           gn_division: gnOptions[0] || '',
           gazette_number: '',
           remarks: '',
@@ -2475,6 +2479,7 @@ interface NoticePrintModalProps {
   owners: LandPerson[];
   comps: LandCompensation[];
   lang: Language;
+  officeSettings?: OfficeSettings;
   onAfterPrintAdvance10_1a?: (parcel: LandParcel, person?: LandPerson | null) => void;
   onClose: () => void;
 }
@@ -2486,6 +2491,7 @@ export function OfficialNoticePrintModal({
   owners,
   comps,
   lang,
+  officeSettings = createDefaultMataraOfficeSettings(),
   onAfterPrintAdvance10_1a,
   onClose,
 }: NoticePrintModalProps) {
@@ -2549,9 +2555,9 @@ export function OfficialNoticePrintModal({
             <p className="font-semibold text-slate-600">
               {pickLang(
                 lang,
-                'මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය · ඉඩම් අත්පත් කර ගැනීමේ අංශය',
-                'மாத்தறை பிரதேச செயலகம் · காணி சுவீகரிப்பு பிரிவு',
-                'Divisional Secretariat – Matara · Land Acquisition Division'
+                `${officeSettings.office_name_si} · ඉඩම් අත්පත් කර ගැනීමේ අංශය`,
+                `${officeSettings.office_name_ta} · காணி சுவீகரிப்பு பிரிவு`,
+                `${officeSettings.office_name_en} · Land Acquisition Division`
               )}
             </p>
             <h4 className="mt-1 text-base font-bold text-slate-900">
@@ -2898,7 +2904,8 @@ export function AllRegistersWorkbench({
       a.new_value,
     ]);
     const blob = buildSingleTableWorkbook('audit_logs', headers, rows);
-    downloadBlob(blob, `Matara_Audit_Logs_${todayIsoDate}.xlsx`);
+    const office = resolveOfficeSettings(dataset);
+    downloadBlob(blob, `${office.ds_division_code || 'DS'}_Audit_Logs_${todayIsoDate}.xlsx`);
   };
 
   const tabs: Array<{ id: typeof activeSheet; label: string; count: number }> = [

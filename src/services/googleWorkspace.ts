@@ -9,6 +9,8 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   buildPolygonFromCentroid,
+  createBlankOfficeSettings,
+  createDefaultMataraOfficeSettings,
   deriveParcelWorkflowAlerts,
   extractTotalExtentFromRemarks,
   extractWhtFromNotes,
@@ -16,6 +18,7 @@ import {
   mergeWhtIntoNotes,
   normalizeStageFromSheetStatus,
   parseLatLngFromLocation,
+  resolveOfficeSettings,
   resolveParcelPoduStatus,
   resolveSubStatusDef,
   type AuditLogEntry,
@@ -31,6 +34,8 @@ import {
   type LandPayment,
   type LandPerson,
   type LandProject,
+  type OfficeLetterheadMode,
+  type OfficeSettings,
   type ParcelGisMeta,
   type PaymentVerificationRecord,
   type ProjectGazetteFile,
@@ -188,8 +193,12 @@ async function findOrCreateFolder(accessToken: string, name: string, parentId?: 
   return created.id;
 }
 
-export async function ensureDriveFolderStructure(accessToken: string): Promise<DriveFolderBundle> {
-  const rootFolderId = await findOrCreateFolder(accessToken, 'Matara_LA_System');
+export async function ensureDriveFolderStructure(
+  accessToken: string,
+  rootFolderName = 'Matara_LA_System'
+): Promise<DriveFolderBundle> {
+  const cleanRootName = rootFolderName.trim() || 'Matara_LA_System';
+  const rootFolderId = await findOrCreateFolder(accessToken, cleanRootName);
   const [surveyPlansFolderId, photosFolderId, backupsFolderId, gazettesFolderId] = await Promise.all([
     findOrCreateFolder(accessToken, 'Survey_Plans', rootFolderId),
     findOrCreateFolder(accessToken, 'Parcel_Before_After_Photos', rootFolderId),
@@ -331,6 +340,7 @@ function mapNormalizedDataset(
         issued_documents: fallbackBase.issued_documents || [],
         custom_gn_divisions: fallbackBase.custom_gn_divisions || [],
         custom_statuses: fallbackBase.custom_statuses || [],
+        office_settings: fallbackBase.office_settings || createDefaultMataraOfficeSettings(),
       }
     : fallbackBase;
 
@@ -341,6 +351,9 @@ function mapNormalizedDataset(
     issued_documents: [...(baseData.issued_documents || [])],
     custom_gn_divisions: [...(baseData.custom_gn_divisions || [])],
     custom_statuses: [...(baseData.custom_statuses || [])],
+    office_settings: baseData.office_settings
+      ? { ...baseData.office_settings }
+      : createDefaultMataraOfficeSettings(),
   };
 
   const prevProjectsByCode = new Map<string, LandProject>();
@@ -937,7 +950,62 @@ function mapNormalizedDataset(
     next.issued_documents = mergedDocs;
   }
 
-  // Ensure GIS coordinates resolve from real KML, GPS `location` column, or fallback Matara grid
+  const officeSettingsRows = getTabRows(byTabNormalized, ['office_settings', 'office-settings']);
+  if (officeSettingsRows.length > 0) {
+    const r = officeSettingsRows[0];
+    let parsedGns: string[] = [];
+    try {
+      const rawGn = getStr(r, ['gn_divisions_json', 'gn_divisions'], '[]');
+      const arr = JSON.parse(rawGn);
+      if (Array.isArray(arr)) {
+        parsedGns = arr.map((x) => String(x || '').trim()).filter(Boolean);
+      }
+    } catch {
+      parsedGns = [];
+    }
+    const rawMode = getStr(r, ['letterhead_mode'], 'custom_text_emblem');
+    const letterheadMode: OfficeLetterheadMode =
+      rawMode === 'default_matara' || rawMode === 'custom_image' || rawMode === 'custom_text_emblem'
+        ? rawMode
+        : 'custom_text_emblem';
+    const rawConfigured = getStr(r, ['is_configured'], 'true').toLowerCase();
+    const fallbackDef = createDefaultMataraOfficeSettings();
+    next.office_settings = {
+      id: getStr(r, ['id'], 'default'),
+      is_configured: rawConfigured !== 'false' && rawConfigured !== '0',
+      office_name_si: getStr(r, ['office_name_si'], fallbackDef.office_name_si),
+      office_name_ta: getStr(r, ['office_name_ta'], fallbackDef.office_name_ta),
+      office_name_en: getStr(r, ['office_name_en'], fallbackDef.office_name_en),
+      brand_title_si: getStr(r, ['brand_title_si']),
+      brand_title_ta: getStr(r, ['brand_title_ta']),
+      brand_title_en: getStr(r, ['brand_title_en']),
+      district_name: getStr(r, ['district_name']),
+      ds_division_code: getStr(r, ['ds_division_code'], 'DS'),
+      office_address: getStr(r, ['office_address']),
+      phone: getStr(r, ['phone']),
+      fax: getStr(r, ['fax']),
+      email: getStr(r, ['email']),
+      website: getStr(r, ['website']),
+      signatory_default_title: getStr(r, ['signatory_default_title']),
+      drive_root_folder_name: getStr(r, ['drive_root_folder_name'], 'DS_LA_System'),
+      map_center_lat: getNum(r, ['map_center_lat'], fallbackDef.map_center_lat),
+      map_center_lng: getNum(r, ['map_center_lng'], fallbackDef.map_center_lng),
+      gn_divisions: parsedGns,
+      letterhead_mode: letterheadMode,
+      letterhead_top_data_url: getStr(r, ['letterhead_top_data_url']),
+      letterhead_footer_data_url: getStr(r, ['letterhead_footer_data_url']),
+      updated_at: getStr(r, ['updated_at']),
+      updated_by: getStr(r, ['updated_by']),
+      sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : 2,
+    };
+  } else if (options?.cleanReplace && projectRows.length === 0 && parcelRows.length === 0) {
+    // Brand-new empty Google Sheet detected: trigger First-Time Office Setup Wizard for System Admin
+    next.office_settings = createBlankOfficeSettings();
+  }
+
+  const effectiveOffice = resolveOfficeSettings(next);
+
+  // Ensure GIS coordinates resolve from real KML, GPS `location` column, or fallback office center grid
   next.land_parcel.forEach((pcl, idx) => {
     const existing = next.parcel_gis_media[pcl.id];
     const gpsCoords = parseLatLngFromLocation(pcl.location);
@@ -961,14 +1029,16 @@ function mapNormalizedDataset(
       };
     } else if (!existing) {
       const offset = (idx % 8) * 0.0007;
+      const baseLat = effectiveOffice.map_center_lat;
+      const baseLng = effectiveOffice.map_center_lng;
       next.parcel_gis_media[pcl.id] = {
         parcel_id: pcl.id,
-        centroid: { lat: 5.9485 + offset, lng: 80.5353 + offset },
+        centroid: { lat: baseLat + offset, lng: baseLng + offset },
         polygon: [
-          { lat: 5.9481 + offset, lng: 80.5349 + offset },
-          { lat: 5.9481 + offset, lng: 80.5357 + offset },
-          { lat: 5.9489 + offset, lng: 80.5357 + offset },
-          { lat: 5.9489 + offset, lng: 80.5349 + offset },
+          { lat: baseLat - 0.0004 + offset, lng: baseLng - 0.0004 + offset },
+          { lat: baseLat - 0.0004 + offset, lng: baseLng + 0.0004 + offset },
+          { lat: baseLat + 0.0004 + offset, lng: baseLng + 0.0004 + offset },
+          { lat: baseLat + 0.0004 + offset, lng: baseLng - 0.0004 + offset },
         ],
         media: [],
       };
@@ -978,8 +1048,11 @@ function mapNormalizedDataset(
   // Automatically generate Form බි-13 timeline alerts from active parcels when no separate alerts tab exists
   next.status_workflow_alerts = deriveParcelWorkflowAlerts(next);
 
-  // Collect custom GN divisions & custom statuses seen in sheet
-  const gnSet = new Set(next.custom_gn_divisions || []);
+  // Collect custom GN divisions & custom statuses seen in sheet + office settings
+  const gnSet = new Set([
+    ...(next.custom_gn_divisions || []),
+    ...(next.office_settings?.gn_divisions || []),
+  ]);
   for (const pr of next.Land_projects) {
     if (pr.gn_division?.trim()) gnSet.add(pr.gn_division.trim());
   }
@@ -1728,6 +1801,42 @@ export function serializeIssuedDocumentForSheet(doc: IssuedDocumentRecord): Reco
     signed_at: doc.signed_at || '',
     digital_signature_hash: doc.digital_signature_hash || '',
     digital_signature_note: doc.digital_signature_note || '',
+  };
+}
+
+export function serializeOfficeSettingsForSheet(settings: OfficeSettings): Record<string, unknown> {
+  return {
+    id: settings.id || 'default',
+    is_configured: settings.is_configured ? 'true' : 'false',
+    office_name_si: settings.office_name_si || '',
+    office_name_ta: settings.office_name_ta || '',
+    office_name_en: settings.office_name_en || '',
+    brand_title_si: settings.brand_title_si || '',
+    brand_title_ta: settings.brand_title_ta || '',
+    brand_title_en: settings.brand_title_en || '',
+    district_name: settings.district_name || '',
+    ds_division_code: settings.ds_division_code || '',
+    office_address: settings.office_address || '',
+    phone: settings.phone || '',
+    fax: settings.fax || '',
+    email: settings.email || '',
+    website: settings.website || '',
+    signatory_default_title: settings.signatory_default_title || '',
+    drive_root_folder_name: settings.drive_root_folder_name || 'DS_LA_System',
+    map_center_lat: settings.map_center_lat || 7.8731,
+    map_center_lng: settings.map_center_lng || 80.7718,
+    gn_divisions_json: JSON.stringify(settings.gn_divisions || []),
+    letterhead_mode: settings.letterhead_mode || 'custom_text_emblem',
+    letterhead_top_data_url:
+      settings.letterhead_top_data_url && settings.letterhead_top_data_url.length <= 45000
+        ? settings.letterhead_top_data_url
+        : '',
+    letterhead_footer_data_url:
+      settings.letterhead_footer_data_url && settings.letterhead_footer_data_url.length <= 45000
+        ? settings.letterhead_footer_data_url
+        : '',
+    updated_at: settings.updated_at || new Date().toISOString(),
+    updated_by: settings.updated_by || '',
   };
 }
 

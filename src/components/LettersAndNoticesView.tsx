@@ -25,12 +25,14 @@ import { pickLang } from '../i18n/labels';
 import {
   OWNERSHIP_TYPE_OPTIONS,
   formatOptionByLang,
+  resolveOfficeSettings,
   type IssuedDocumentRecord,
   type LandAcquisitionDataset,
   type LandParcel,
   type LandPerson,
   type LandProject,
   type Language,
+  type OfficeSettings,
 } from '../types/landAcquisition';
 import { downloadBlob } from '../utils/excelExport';
 
@@ -267,8 +269,18 @@ function buildStatutoryNoticeTemplate(params: {
   selectedPerson?: LandPerson;
   totalComp: number;
   letterDate: string;
+  officeNameSi?: string;
 }): { subject: string; body: string; recipientName: string; recipientAddress: string } {
-  const { sectionCode, project, parcel, owners, selectedPerson, totalComp, letterDate } = params;
+  const {
+    sectionCode,
+    project,
+    parcel,
+    owners,
+    selectedPerson,
+    totalComp,
+    letterDate,
+    officeNameSi = 'මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය',
+  } = params;
   const sectionDef = STATUTORY_NOTICE_SECTIONS.find((s) => s.code === sectionCode) || STATUTORY_NOTICE_SECTIONS[0];
 
   const projTitle = project?.project_name || 'අදාළ ඉඩම් අත්පත් කර ගැනීමේ ව්‍යාපෘතිය';
@@ -293,7 +305,7 @@ function buildStatutoryNoticeTemplate(params: {
   const recipientAddress =
     selectedPerson?.address ||
     owners[0]?.address ||
-    `${village}, ${gnDiv},\nමාතර කඩවත්සතර ප්‍රාදේශීය ලේකම් කොට්ඨාසය.`;
+    `${village}, ${gnDiv},\n${officeNameSi} කොට්ඨාසය.`;
 
   const ownersListText =
     targetOwners.length > 0
@@ -344,7 +356,7 @@ function buildStatutoryNoticeTemplate(params: {
       break;
     case 'SEC_7':
       bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 7 වන වගන්තිය යටතේ නිකුත් කරන ලද ගැසට් නිවේදනය අනුව, පහත උපලේඛනයේ දැක්වෙන ඉඩම සම්බන්ධයෙන් හිමිකම් පාන සියලුම අයිතිකරුවන්, උකස්කරුවන්, බදුකරුවන් හා භුක්තිකරුවන් තම හිමිකම් හා වන්දි ඉල්ලීම් ලිඛිතව ඉදිරිපත් කරන ලෙස මෙයින් කැඳවනු ලැබේ.`;
-      legalDirective = `කරුණාකර මුල් ඔප්පු, පිඹුරුපත්, ජාතික හැඳුනුම්පත හා වන්දි ඉල්ලීම් සඳහන් ප්‍රකාශ සමඟ නියමිත දිනයේදී මාතර ප්‍රාදේශීය ලේකම් කාර්යාලයට ඉදිරිපත් වන්න.`;
+      legalDirective = `කරුණාකර මුල් ඔප්පු, පිඹුරුපත්, ජාතික හැඳුනුම්පත හා වන්දි ඉල්ලීම් සඳහන් ප්‍රකාශ සමඟ නියමිත දිනයේදී ${officeNameSi}ට ඉදිරිපත් වන්න.`;
       break;
     case 'SEC_8':
       bodyIntro = `ඉඩම් අත්පත් කර ගැනීමේ පනතේ 8 වන වගන්තිය ප්‍රකාරව පහත සඳහන් ඉඩමේ හිමිකාරිත්වය, සහ-හිමිකාරිත්වය, උකස් හෝ වෙනත් බැඳීම් පිළිබඳ නිවැරදි ප්‍රකාශ ලබා ගැනීම සඳහා මෙම දැන්වීම නිකුත් කරනු ලැබේ.`;
@@ -352,7 +364,7 @@ function buildStatutoryNoticeTemplate(params: {
       break;
     case 'SEC_9':
       bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 9 වන වගන්තිය ප්‍රකාරව පහත සඳහන් ඉඩමේ හිමිකම් විමර්ශනය (Title Inquiry) පැවැත්වීම සඳහා නියම කර ඇති බව මෙයින් දන්වමි.`;
-      legalDirective = `විමර්ශනය සඳහා ඔබ සතු මුල් ඔප්පු, උරුම හෝ පරිත්‍යාග ලේඛන, පත්තිරු, පිඹුරුපත්, වටිනාකම් ඇස්තමේන්තු හා ජාතික හැඳුනුම්පත රැගෙන මාතර ප්‍රාදේශීය ලේකම් කාර්යාලයේ ඉඩම් අංශය වෙත පැමිණෙන ලෙස මෙයින් කැඳවනු ලැබේ.`;
+      legalDirective = `විමර්ශනය සඳහා ඔබ සතු මුල් ඔප්පු, උරුම හෝ පරිත්‍යාග ලේඛන, පත්තිරු, පිඹුරුපත්, වටිනාකම් ඇස්තමේන්තු හා ජාතික හැඳුනුම්පත රැගෙන ${officeNameSi}යේ ඉඩම් අංශය වෙත පැමිණෙන ලෙස මෙයින් කැඳවනු ලැබේ.`;
       break;
     case 'SEC_10_1A':
       bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 9 වන වගන්තිය යටතේ පැවති හිමිකම් විමර්ශනයෙන් අනතුරුව, පනතේ 10(1)(අ) වගන්තිය ප්‍රකාරව පහත උපලේඛනයේ සඳහන් ඉඩම සම්බන්ධ හිමිකම් තීරණය පහත පරිදි ප්‍රකාශයට පත් කරන ලද බව මෙයින් දන්වා සිටිමි.`;
@@ -395,8 +407,12 @@ function buildStatutoryNoticeTemplate(params: {
   };
 }
 
-function getLetterheadAssetsAsBase64(): Promise<{ top: string; dsmfg: string; footer: string }> {
+function getLetterheadAssetsAsBase64(
+  officeSettings: OfficeSettings
+): Promise<{ top: string; dsmfg: string; footer: string; emblem: string; office: OfficeSettings }> {
   const fetchToDataUrl = async (url: string): Promise<string> => {
+    if (!url) return '';
+    if (url.startsWith('data:')) return url;
     try {
       const res = await fetch(url);
       if (!res.ok) return url;
@@ -412,16 +428,26 @@ function getLetterheadAssetsAsBase64(): Promise<{ top: string; dsmfg: string; fo
     }
   };
 
+  const topSrc =
+    officeSettings.letterhead_mode === 'custom_image' && officeSettings.letterhead_top_data_url
+      ? officeSettings.letterhead_top_data_url
+      : '/assets/letterhead_top.png';
+  const footerSrc =
+    officeSettings.letterhead_mode === 'custom_image'
+      ? officeSettings.letterhead_footer_data_url || ''
+      : '/assets/letterhead_footer.png';
+
   return Promise.all([
-    fetchToDataUrl('/assets/letterhead_top.png'),
+    fetchToDataUrl(topSrc),
     fetchToDataUrl('/assets/letterhead_dsmfg.png'),
-    fetchToDataUrl('/assets/letterhead_footer.png'),
-  ]).then(([top, dsmfg, footer]) => ({ top, dsmfg, footer }));
+    fetchToDataUrl(footerSrc),
+    fetchToDataUrl('/assets/aistudio/images_7190501d.png'),
+  ]).then(([top, dsmfg, footer, emblem]) => ({ top, dsmfg, footer, emblem, office: officeSettings }));
 }
 
 function buildPrintableHtmlDocument(
   doc: IssuedDocumentRecord,
-  assets: { top: string; dsmfg: string; footer: string },
+  assets: { top: string; dsmfg: string; footer: string; emblem: string; office: OfficeSettings },
   options?: { forWord?: boolean }
 ): string {
   const forWord = Boolean(options?.forWord);
@@ -431,7 +457,7 @@ function buildPrintableHtmlDocument(
     Boolean(doc.subject)
   );
 
-  const signatoryLabel = doc.signatory_title?.trim() || 'ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි,\nමාතර කඩවත්සතර.';
+  const signatoryLabel = doc.signatory_title?.trim() || assets.office.signatory_default_title;
 
   const renderPageHtml = (pageText: string, pageIdx: number, totalPages: number) => {
     const isFirstPage = pageIdx === 0;
@@ -491,15 +517,54 @@ function buildPrintableHtmlDocument(
              </div>`
           : '';
 
+      const contactParts = [
+        assets.office.phone ? `Tel: ${assets.office.phone}` : '',
+        assets.office.fax ? `Fax: ${assets.office.fax}` : '',
+        assets.office.email ? `Email: ${assets.office.email}` : '',
+        assets.office.website ? `Web: ${assets.office.website}` : '',
+      ].filter(Boolean);
+
+      const useGeneratedEmblemHeader = assets.office.letterhead_mode === 'custom_text_emblem';
+      const useCustomImageHeader = assets.office.letterhead_mode === 'custom_image' && Boolean(assets.office.letterhead_top_data_url);
+
+      const topBannerHtml = useGeneratedEmblemHeader
+        ? `<table style="width:100%;border-collapse:collapse;border-bottom:1.5px solid #000000;margin-bottom:4pt;">
+             <tr>
+               <td style="width:62pt;vertical-align:middle;padding:2pt 8pt 4pt 0;">
+                 <img src="${assets.emblem}" style="width:54pt;height:auto;display:block;" alt="State Emblem" />
+               </td>
+               <td style="text-align:center;vertical-align:middle;padding:2pt 0 4pt 0;">
+                 <div style="font-size:13pt;font-weight:bold;color:#111827;">${escapeHtml(assets.office.office_name_si)}</div>
+                 ${assets.office.office_name_ta ? `<div style="font-size:10.5pt;font-weight:bold;color:#1e293b;">${escapeHtml(assets.office.office_name_ta)}</div>` : ''}
+                 <div style="font-size:11pt;font-weight:bold;color:#111827;">${escapeHtml(assets.office.office_name_en)}</div>
+                 ${contactParts.length > 0 ? `<div style="font-size:8.5pt;color:#334155;margin-top:2pt;">${escapeHtml(contactParts.join('  |  '))}</div>` : ''}
+               </td>
+             </tr>
+           </table>`
+        : `<img src="${assets.top}" style="width:100%;height:auto;display:block;" alt="${escapeHtml(assets.office.office_name_en)} Letterhead" />`;
+
+      const footerBannerHtml = useGeneratedEmblemHeader
+        ? `<div style="border-top:1px solid #94a3b8;padding-top:4pt;text-align:center;font-size:8pt;color:#475569;">
+             <div>${escapeHtml(assets.office.office_address || assets.office.office_name_si)}</div>
+             ${contactParts.length > 0 ? `<div>${escapeHtml(contactParts.join('  ·  '))}</div>` : ''}
+           </div>`
+        : assets.footer
+          ? `<img src="${assets.footer}" style="width:100%;height:auto;display:block;" alt="Divisional Secretariat Footer" />`
+          : '';
+
       if (forWord) {
         return `
           <div style="width:100%;">
-            <img src="${assets.top}" style="width:100%;height:auto;display:block;" alt="Matara Divisional Secretariat Letterhead" />
+            ${topBannerHtml}
             <table style="width:100%;border-collapse:collapse;border-bottom:1.5px solid #000000;margin-top:2pt;margin-bottom:6pt;">
               <tr>
-                <td style="width:52pt;vertical-align:middle;padding:2pt 6pt 4pt 0;">
-                  <img src="${assets.dsmfg}" style="width:46pt;height:auto;display:block;" alt="DSMFG" />
-                </td>
+                ${
+                  !useGeneratedEmblemHeader && !useCustomImageHeader
+                    ? `<td style="width:52pt;vertical-align:middle;padding:2pt 6pt 4pt 0;">
+                         <img src="${assets.dsmfg}" style="width:46pt;height:auto;display:block;" alt="DS" />
+                       </td>`
+                    : ''
+                }
                 <td style="vertical-align:middle;font-size:8.5pt;line-height:1.35;padding:2pt 4pt 4pt 0;">
                   <div>මගේ අංකය &nbsp;&nbsp;: <b>${escapeHtml(doc.my_no || '—')}</b></div>
                   <div>එනතු ඉල. / My No :</div>
@@ -520,9 +585,7 @@ function buildPrintableHtmlDocument(
               ${paragraphsHtml}
               ${signatoryHtml}
             </div>
-            <div style="margin-top:16pt;border-top:0.5px solid #cbd5e1;padding-top:4pt;">
-              <img src="${assets.footer}" style="width:100%;height:auto;display:block;" alt="Divisional Secretariat Footer Contacts" />
-            </div>
+            ${footerBannerHtml ? `<div style="margin-top:16pt;padding-top:4pt;">${footerBannerHtml}</div>` : ''}
           </div>
         `;
       }
@@ -530,9 +593,13 @@ function buildPrintableHtmlDocument(
       return `
         <div class="a4-sheet a4-first">
           <div>
-            <img src="${assets.top}" style="width:100%;height:auto;display:block;" alt="Matara Divisional Secretariat Header" />
+            ${topBannerHtml}
             <div style="display:flex;align-items:center;gap:10px;border-bottom:1.5px solid #000;padding:4px 0 6px 0;margin-top:2px;">
-              <img src="${assets.dsmfg}" style="width:48px;height:auto;flex-shrink:0;" alt="DSMFG" />
+              ${
+                !useGeneratedEmblemHeader && !useCustomImageHeader
+                  ? `<img src="${assets.dsmfg}" style="width:48px;height:auto;flex-shrink:0;" alt="DS" />`
+                  : ''
+              }
               <div style="display:grid;grid-template-columns:1.2fr 1.1fr 0.9fr;gap:8px;flex:1;font-size:10.5px;line-height:1.35;color:#111827;">
                 <div>
                   <div>මගේ අංකය : <strong style="font-size:11px;">${escapeHtml(doc.my_no || '—')}</strong></div>
@@ -558,9 +625,7 @@ function buildPrintableHtmlDocument(
             </div>
           </div>
 
-          <div style="margin-top:auto;padding-top:6px;">
-            <img src="${assets.footer}" style="width:100%;height:auto;display:block;" alt="Divisional Secretariat Footer" />
-          </div>
+          ${footerBannerHtml ? `<div style="margin-top:auto;padding-top:6px;">${footerBannerHtml}</div>` : ''}
         </div>
       `;
     }
@@ -673,6 +738,7 @@ export function LettersAndNoticesView({
   onSignDocument,
   onDeleteDocument,
 }: LettersAndNoticesViewProps) {
+  const officeSettings = useMemo(() => resolveOfficeSettings(dataset), [dataset]);
   const isSubjectOfficer = currentUser?.role === 'subject_officer';
   const isDsOrAds =
     currentUser?.role === 'divisional_secretary' ||
@@ -696,7 +762,7 @@ export function LettersAndNoticesView({
   const [recipientAddress, setRecipientAddress] = useState<string>('');
   const [subject, setSubject] = useState<string>('');
   const [bodyContent, setBodyContent] = useState<string>('');
-  const [signatoryTitle, setSignatoryTitle] = useState<string>('ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි,\nමාතර කඩවත්සතර.');
+  const [signatoryTitle, setSignatoryTitle] = useState<string>(() => officeSettings.signatory_default_title);
   const [signatureTargetRole, setSignatureTargetRole] = useState<
     'none' | 'either_ds_ads' | 'divisional_secretary' | 'assistant_divisional_secretary'
   >('none');
@@ -715,6 +781,12 @@ export function LettersAndNoticesView({
   // Hidden Blob iframe for portrait A4 PDF print without window.open
   const printIframeRef = useRef<HTMLIFrameElement | null>(null);
   const printBlobUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!editingDocId) {
+      setSignatoryTitle(officeSettings.signatory_default_title);
+    }
+  }, [officeSettings.signatory_default_title, editingDocId]);
 
   useEffect(() => {
     if (!isSubjectOfficer && subTab === 'compose') {
@@ -816,7 +888,7 @@ export function LettersAndNoticesView({
     setRecipientAddress(doc.recipient_address || '');
     setSubject(doc.subject || '');
     setBodyContent(doc.body_content || '');
-    setSignatoryTitle(doc.signatory_title || 'ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි,\nමාතර කඩවත්සතර.');
+    setSignatoryTitle(doc.signatory_title || officeSettings.signatory_default_title);
     setSignatureTargetRole(
       doc.signature_target_role === 'divisional_secretary' ||
         doc.signature_target_role === 'assistant_divisional_secretary' ||
@@ -874,6 +946,7 @@ export function LettersAndNoticesView({
         owners,
         totalComp: compSum,
         letterDate,
+        officeNameSi: officeSettings.office_name_si,
       });
       setSubject(tpl.subject);
       setBodyContent(tpl.body);
@@ -938,6 +1011,7 @@ export function LettersAndNoticesView({
           owners,
           totalComp: compSum,
           letterDate,
+          officeNameSi: officeSettings.office_name_si,
         });
         setSubject(tpl.subject);
         setBodyContent(tpl.body);
@@ -966,6 +1040,7 @@ export function LettersAndNoticesView({
       selectedPerson,
       totalComp: parcelCompTotal,
       letterDate,
+      officeNameSi: officeSettings.office_name_si,
     });
     setSubject(tpl.subject);
     setBodyContent(tpl.body);
@@ -1149,7 +1224,7 @@ export function LettersAndNoticesView({
       }
       setFormError(null);
     }
-    const assets = await getLetterheadAssetsAsBase64();
+    const assets = await getLetterheadAssetsAsBase64(officeSettings);
     const html = buildPrintableHtmlDocument(doc, assets, { forWord: false });
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -1182,12 +1257,12 @@ export function LettersAndNoticesView({
       }
       setFormError(null);
     }
-    const assets = await getLetterheadAssetsAsBase64();
+    const assets = await getLetterheadAssetsAsBase64(officeSettings);
     const wordHtml = buildPrintableHtmlDocument(doc, assets, { forWord: true });
     const blob = new Blob(['\ufeff', wordHtml], { type: 'application/msword;charset=utf-8' });
     const safePrefix = (doc.my_no || doc.project_code || doc.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
     const kindLabel = doc.doc_kind === 'notice' ? `Notice_${doc.notice_section_code || ''}` : 'Letter';
-    downloadBlob(blob, `Matara_DS_${kindLabel}_${safePrefix}_${doc.letter_date || 'doc'}.doc`);
+    downloadBlob(blob, `${officeSettings.ds_division_code || 'DS'}_DS_${kindLabel}_${safePrefix}_${doc.letter_date || 'doc'}.doc`);
   };
 
   const previewPages = useMemo(
@@ -1753,7 +1828,7 @@ export function LettersAndNoticesView({
                     <div className="flex items-center justify-between px-1 text-[11px] font-bold text-slate-700 dark:text-slate-300">
                       <span>
                         {isFirst
-                          ? `පිටුව 1 (මාතර ප්‍රා.ලේ. නිල ලෙටර් හෙඩ් සහිත)`
+                          ? `පිටුව 1 (${officeSettings.office_name_si} · නිල ලෙටර් හෙඩ් සහිත)`
                           : `පිටුව ${pageIdx + 1} (ලෙටර් හෙඩ් රහිත හිස් පිටුව)`}
                       </span>
                       <span>A4 Portrait (210mm × 297mm)</span>
@@ -1771,17 +1846,50 @@ export function LettersAndNoticesView({
                       <div>
                         {isFirst ? (
                           <>
-                            <img
-                              src="/assets/letterhead_top.png"
-                              alt="Divisional Secretariat - Matara Four Gravets"
-                              className="block w-full"
-                            />
-                            <div className="mt-1 flex items-center gap-3 border-b-2 border-black pb-1.5 pt-1">
+                            {officeSettings.letterhead_mode === 'custom_text_emblem' ? (
+                              <div className="flex items-center gap-3 border-b-2 border-black pb-2">
+                                <img
+                                  src="/assets/aistudio/images_7190501d.png"
+                                  alt="State Emblem"
+                                  className="h-14 w-auto shrink-0 object-contain"
+                                />
+                                <div className="flex-1 text-center leading-tight">
+                                  <p className="text-sm font-bold text-slate-900">{officeSettings.office_name_si}</p>
+                                  {officeSettings.office_name_ta && (
+                                    <p className="text-[11px] font-semibold text-slate-800">{officeSettings.office_name_ta}</p>
+                                  )}
+                                  <p className="text-xs font-bold text-slate-900">{officeSettings.office_name_en}</p>
+                                  <p className="mt-0.5 text-[9.5px] text-slate-600">
+                                    {[
+                                      officeSettings.phone ? `Tel: ${officeSettings.phone}` : '',
+                                      officeSettings.fax ? `Fax: ${officeSettings.fax}` : '',
+                                      officeSettings.email ? `Email: ${officeSettings.email}` : '',
+                                      officeSettings.website ? `Web: ${officeSettings.website}` : '',
+                                    ]
+                                      .filter(Boolean)
+                                      .join('  |  ')}
+                                  </p>
+                                </div>
+                              </div>
+                            ) : (
                               <img
-                                src="/assets/letterhead_dsmfg.png"
-                                alt="DSMFG"
-                                className="w-11 shrink-0"
+                                src={
+                                  officeSettings.letterhead_mode === 'custom_image' && officeSettings.letterhead_top_data_url
+                                    ? officeSettings.letterhead_top_data_url
+                                    : '/assets/letterhead_top.png'
+                                }
+                                alt={officeSettings.office_name_en}
+                                className="block w-full"
                               />
+                            )}
+                            <div className="mt-1 flex items-center gap-3 border-b-2 border-black pb-1.5 pt-1">
+                              {officeSettings.letterhead_mode === 'default_matara' && (
+                                <img
+                                  src="/assets/letterhead_dsmfg.png"
+                                  alt="DSMFG"
+                                  className="w-11 shrink-0"
+                                />
+                              )}
                               <div className="grid flex-1 grid-cols-3 gap-2 text-[10px] leading-snug text-slate-900">
                                 <div>
                                   <div>
@@ -1840,7 +1948,7 @@ export function LettersAndNoticesView({
                           <div className="mt-8 w-60 text-xs text-slate-900">
                             <p className="mb-6">මෙයට විශ්වාසී,</p>
                             <div className="whitespace-pre-line border-t border-dotted border-slate-500 pt-1.5 font-bold">
-                              {signatoryTitle || 'ප්‍රාදේශීය ලේකම්, මාතර කඩවත්සතර.'}
+                              {signatoryTitle || officeSettings.signatory_default_title}
                             </div>
                           </div>
                         ) : (
@@ -1852,11 +1960,34 @@ export function LettersAndNoticesView({
 
                       {isFirst && (
                         <div className="mt-6 pt-2">
-                          <img
-                            src="/assets/letterhead_footer.png"
-                            alt="Divisional Secretariat Contact Footer"
-                            className="block w-full"
-                          />
+                          {officeSettings.letterhead_mode === 'custom_text_emblem' ? (
+                            <div className="border-t border-slate-300 pt-2 text-center text-[9.5px] text-slate-600">
+                              <p>{officeSettings.office_address || officeSettings.office_name_si}</p>
+                              <p>
+                                {[
+                                  officeSettings.phone ? `Tel: ${officeSettings.phone}` : '',
+                                  officeSettings.fax ? `Fax: ${officeSettings.fax}` : '',
+                                  officeSettings.email ? `Email: ${officeSettings.email}` : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            </div>
+                          ) : officeSettings.letterhead_mode === 'custom_image' ? (
+                            officeSettings.letterhead_footer_data_url ? (
+                              <img
+                                src={officeSettings.letterhead_footer_data_url}
+                                alt="Office Footer"
+                                className="block w-full"
+                              />
+                            ) : null
+                          ) : (
+                            <img
+                              src="/assets/letterhead_footer.png"
+                              alt="Divisional Secretariat Contact Footer"
+                              className="block w-full"
+                            />
+                          )}
                         </div>
                       )}
                     </div>
@@ -2204,9 +2335,36 @@ export function LettersAndNoticesView({
                     <div>
                       {isFirst && (
                         <>
-                          <img src="/assets/letterhead_top.png" alt="Letterhead" className="block w-full" />
+                          {officeSettings.letterhead_mode === 'custom_text_emblem' ? (
+                            <div className="flex items-center gap-3 border-b-2 border-black pb-2">
+                              <img
+                                src="/assets/aistudio/images_7190501d.png"
+                                alt="State Emblem"
+                                className="h-14 w-auto shrink-0 object-contain"
+                              />
+                              <div className="flex-1 text-center leading-tight">
+                                <p className="text-sm font-bold text-slate-900">{officeSettings.office_name_si}</p>
+                                {officeSettings.office_name_ta && (
+                                  <p className="text-[11px] font-semibold text-slate-800">{officeSettings.office_name_ta}</p>
+                                )}
+                                <p className="text-xs font-bold text-slate-900">{officeSettings.office_name_en}</p>
+                              </div>
+                            </div>
+                          ) : (
+                            <img
+                              src={
+                                officeSettings.letterhead_mode === 'custom_image' && officeSettings.letterhead_top_data_url
+                                  ? officeSettings.letterhead_top_data_url
+                                  : '/assets/letterhead_top.png'
+                              }
+                              alt="Letterhead"
+                              className="block w-full"
+                            />
+                          )}
                           <div className="mt-1 flex items-center gap-3 border-b-2 border-black pb-1.5 pt-1">
-                            <img src="/assets/letterhead_dsmfg.png" alt="DSMFG" className="w-11 shrink-0" />
+                            {officeSettings.letterhead_mode === 'default_matara' && (
+                              <img src="/assets/letterhead_dsmfg.png" alt="DSMFG" className="w-11 shrink-0" />
+                            )}
                             <div className="grid flex-1 grid-cols-3 gap-2 text-[10px]">
                               <div>මගේ අංකය : <strong>{previewDoc.my_no || '—'}</strong></div>
                               <div>ඔබේ අංකය : <strong>{previewDoc.your_no || '—'}</strong></div>
@@ -2262,14 +2420,24 @@ export function LettersAndNoticesView({
                               මෙයට විශ්වාසී,
                             </p>
                             <div className="whitespace-pre-line border-t border-dotted border-slate-500 pt-1.5 font-bold">
-                              {previewDoc.signatory_title || 'ප්‍රාදේශීය ලේකම්, මාතර කඩවත්සතර.'}
+                              {previewDoc.signatory_title || officeSettings.signatory_default_title}
                             </div>
                           </div>
                         </div>
                       )}
                     </div>
                     {isFirst && (
-                      <img src="/assets/letterhead_footer.png" alt="Footer" className="mt-6 block w-full" />
+                      officeSettings.letterhead_mode === 'custom_text_emblem' ? (
+                        <div className="mt-6 border-t border-slate-300 pt-2 text-center text-[9.5px] text-slate-600">
+                          {officeSettings.office_address || officeSettings.office_name_si}
+                        </div>
+                      ) : officeSettings.letterhead_mode === 'custom_image' ? (
+                        officeSettings.letterhead_footer_data_url ? (
+                          <img src={officeSettings.letterhead_footer_data_url} alt="Footer" className="mt-6 block w-full" />
+                        ) : null
+                      ) : (
+                        <img src="/assets/letterhead_footer.png" alt="Footer" className="mt-6 block w-full" />
+                      )
                     )}
                   </div>
                 );

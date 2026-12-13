@@ -24,6 +24,7 @@ import {
   Printer,
   RefreshCw,
   Search,
+  Settings,
   Sheet,
   Shield,
   Sparkles,
@@ -57,6 +58,10 @@ import { PaymentVerificationView } from './components/PaymentVerificationView';
 import { PublicPortalView } from './components/PublicPortalView';
 import { CitizenSubmissionsView } from './components/CitizenSubmissionsView';
 import { LettersAndNoticesView, type LetterComposerSeed } from './components/LettersAndNoticesView';
+import {
+  FirstTimeOfficeSetupModal,
+  OfficeSettingsView,
+} from './components/OfficeSettingsAndWizardView';
 import { StateEmblemWatermark } from './components/StateEmblemWatermark';
 import { createMataraSeedDataset } from './data/mataraSeedData';
 import { pickLang, stageLabel, stageResponsible, t } from './i18n/labels';
@@ -74,6 +79,7 @@ import {
   serializeCompensationForSheet,
   serializeInterestForSheet,
   serializeIssuedDocumentForSheet,
+  serializeOfficeSettingsForSheet,
   serializeParcelForSheet,
   serializeParcelGisForSheet,
   serializePaymentVerificationForSheet,
@@ -95,6 +101,7 @@ import {
   PERSON_STATUS_OPTIONS,
   buildPolygonFromCentroid,
   computeSlaDueDate,
+  createEmptyDataset,
   deriveParcelWorkflowAlerts,
   formatOptionByLang,
   isPerson10_1aStatus,
@@ -119,12 +126,14 @@ import {
   type LandProject,
   type Language,
   type LatLngPoint,
+  type OfficeSettings,
   type ParcelGisMeta,
   type PaymentVerificationRecord,
   type ProjectGazetteFile,
   type ProjectStatus,
   type StatusWorkflowAlert,
   type ThemeMode,
+  resolveOfficeSettings,
 } from './types/landAcquisition';
 import { buildFullDatasetWorkbook, downloadBlob } from './utils/excelExport';
 
@@ -139,6 +148,7 @@ type NavTab =
   | 'media'
   | 'submissions'
   | 'users'
+  | 'office_settings'
   | 'deploy';
 
 const LAST_BACKUP_STORAGE_KEY = 'matara_la_last_excel_backup_iso';
@@ -211,6 +221,8 @@ export default function App() {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthSessionUser | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [officeSetupWizardOpen, setOfficeSetupWizardOpen] = useState(false);
+  const [wizardDismissedForSession, setWizardDismissedForSession] = useState(false);
 
   // Google Workspace & Apps Script State (Token kept in memory via googleWorkspace.ts)
   const [workspaceToken, setWorkspaceToken] = useState<string | null>(null);
@@ -337,12 +349,39 @@ export default function App() {
   const canPrintData = currentUser?.role === 'subject_officer';
   const isLandowner = currentUser?.role === 'landowner';
   const isSuperAdmin = currentUser?.role === 'super_admin';
+  const canManageOfficeSettings =
+    currentUser?.role === 'system_admin' || currentUser?.role === 'super_admin';
+
+  const officeSettings = useMemo(() => resolveOfficeSettings(dataset), [dataset]);
 
   useEffect(() => {
     if (activeTab === 'deploy' && !isSuperAdmin) {
       setActiveTab('overview');
     }
-  }, [activeTab, isSuperAdmin]);
+    if (activeTab === 'office_settings' && !canManageOfficeSettings) {
+      setActiveTab('overview');
+    }
+  }, [activeTab, isSuperAdmin, canManageOfficeSettings]);
+
+  useEffect(() => {
+    if (
+      canManageOfficeSettings &&
+      dataset.office_settings?.is_configured === false &&
+      !wizardDismissedForSession
+    ) {
+      setOfficeSetupWizardOpen(true);
+    }
+  }, [canManageOfficeSettings, dataset.office_settings?.is_configured, wizardDismissedForSession]);
+
+  useEffect(() => {
+    const officeTitle =
+      lang === 'si'
+        ? officeSettings.office_name_si
+        : lang === 'ta'
+          ? officeSettings.office_name_ta || officeSettings.office_name_si
+          : officeSettings.office_name_en;
+    document.title = `${officeTitle} — Land Acquisition & Compensation`;
+  }, [lang, officeSettings.office_name_si, officeSettings.office_name_ta, officeSettings.office_name_en]);
 
   useEffect(() => {
     if (!authToken || !currentUser) return;
@@ -444,7 +483,7 @@ export default function App() {
       setWorkspaceEmail(user.email || user.displayName || 'Google User');
       const [quota, folders] = await Promise.all([
         fetchDriveQuota(accessToken),
-        ensureDriveFolderStructure(accessToken),
+        ensureDriveFolderStructure(accessToken, officeSettings.drive_root_folder_name),
       ]);
       setDriveQuota(quota);
       setDriveFolders(folders);
@@ -481,7 +520,13 @@ export default function App() {
     if (!silent) setSheetSyncStatus('Connecting to Google Apps Script Web App...');
     try {
       const result = await loadDatasetFromAppsScript(targetUrl, dataset, { cleanReplace: true });
-      if (!silent || result.dataset.Land_projects.length > 0 || result.dataset.land_parcel.length > 0) {
+      if (
+        !silent ||
+        result.dataset.Land_projects.length > 0 ||
+        result.dataset.land_parcel.length > 0 ||
+        Boolean(result.dataset.office_settings?.sheet_row) ||
+        result.dataset.office_settings?.is_configured === false
+      ) {
         setDataset(result.dataset);
       }
       if (result.quota) setDriveQuota(result.quota);
@@ -511,7 +556,11 @@ export default function App() {
   const handleDownloadFullExcelBackup = async (alsoUploadToDrive: boolean) => {
     const blob = buildFullDatasetWorkbook(dataset);
     const stamp = new Date().toISOString().slice(0, 10);
-    const filename = `Matara_DS_Land_Acquisition_Full_Backup_${stamp}.xlsx`;
+    const safePrefix =
+      officeSettings.ds_division_code === 'MTR'
+        ? 'Matara'
+        : (officeSettings.ds_division_code || 'DS').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const filename = `${safePrefix}_DS_Land_Acquisition_Full_Backup_${stamp}.xlsx`;
     downloadBlob(blob, filename);
 
     const nowIso = new Date().toISOString();
@@ -525,7 +574,7 @@ export default function App() {
     if (alsoUploadToDrive && workspaceToken) {
       let folders = driveFolders;
       if (!folders) {
-        folders = await ensureDriveFolderStructure(workspaceToken);
+        folders = await ensureDriveFolderStructure(workspaceToken, officeSettings.drive_root_folder_name);
         setDriveFolders(folders);
       }
       await uploadFileToDriveFolder(
@@ -537,6 +586,96 @@ export default function App() {
       );
       const q = await fetchDriveQuota(workspaceToken);
       setDriveQuota(q);
+    }
+  };
+
+  const hasUnsyncedSampleRecords = useMemo(
+    () =>
+      dataset.Land_projects.some(
+        (p) => !p.sheet_row && (p.id.startsWith('PRJ-') || p.project_code.startsWith('MTR-LA-'))
+      ),
+    [dataset.Land_projects]
+  );
+
+  const handleSaveOfficeSettings = async (
+    nextSettings: OfficeSettings,
+    options?: { clearLocalDemoData?: boolean }
+  ) => {
+    if (!canManageOfficeSettings) return;
+    const timestamp = new Date().toISOString();
+    const cleaned: OfficeSettings = {
+      ...nextSettings,
+      id: nextSettings.id || 'OFFICE-DEFAULT',
+      is_configured: true,
+      updated_at: timestamp,
+      updated_by: currentUser?.full_name || currentUser?.username || 'System Admin',
+    };
+
+    const existingRow = dataset.office_settings?.sheet_row || cleaned.sheet_row;
+
+    setDataset((prev) => {
+      const baseDataset = options?.clearLocalDemoData
+        ? {
+            ...createEmptyDataset(),
+            Users: prev.Users,
+            custom_statuses: prev.custom_statuses,
+            audit_log: prev.audit_log,
+          }
+        : prev;
+
+      const mergedGn = Array.from(
+        new Set([
+          ...(options?.clearLocalDemoData ? [] : prev.custom_gn_divisions || []),
+          ...(cleaned.gn_divisions || []),
+        ])
+      ).sort();
+
+      return {
+        ...baseDataset,
+        office_settings: {
+          ...cleaned,
+          sheet_row: existingRow,
+        },
+        custom_gn_divisions: mergedGn,
+        audit_log: [
+          makeAuditEntry(
+            'UPDATE',
+            'office-settings',
+            cleaned.id,
+            `Office settings saved: ${cleaned.office_name_si} (${cleaned.ds_division_code})${
+              options?.clearLocalDemoData ? ' [Local sample cleared]' : ''
+            }`
+          ),
+          ...(baseDataset.audit_log || []),
+        ],
+      };
+    });
+
+    setDriveFolders(null);
+    setSheetSyncStatus(`Office settings saved: ${cleaned.office_name_si}`);
+
+    const rowPayload = serializeOfficeSettingsForSheet(cleaned);
+    if (isValidAppsScriptUrl(gasUrlInput)) {
+      await mutateRecordViaAppsScript(
+        gasUrlInput,
+        existingRow ? 'updateRecord' : 'appendRecord',
+        'office_settings',
+        rowPayload,
+        cleaned.id,
+        existingRow
+      );
+    }
+    if (workspaceToken && spreadsheetInput.trim()) {
+      setPendingSheetMutation({
+        action: existingRow ? 'updateRecord' : 'appendRecord',
+        tabCandidates: ['office_settings', 'office-settings'],
+        rowObject: rowPayload,
+        matchCriteria: {
+          sheetRow: existingRow,
+          matchFields: [{ key: 'id', value: cleaned.id }],
+        },
+        label: `Office Settings (${cleaned.office_name_si})`,
+      });
     }
   };
 
@@ -569,12 +708,13 @@ export default function App() {
 
   const gnDivisions = useMemo(() => {
     const set = new Set([
+      ...(officeSettings.gn_divisions || []),
       ...(dataset.custom_gn_divisions || []),
       ...visibleProjects.map((p) => p.gn_division).filter(Boolean),
       ...visibleParcels.map((pcl) => pcl.GnDivision).filter(Boolean),
     ]);
     return ['All', ...Array.from(set).sort()];
-  }, [dataset.custom_gn_divisions, visibleProjects, visibleParcels]);
+  }, [officeSettings.gn_divisions, dataset.custom_gn_divisions, visibleProjects, visibleParcels]);
 
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -907,7 +1047,7 @@ export default function App() {
       if (workspaceToken) {
         let folders = driveFolders;
         if (!folders) {
-          folders = await ensureDriveFolderStructure(workspaceToken);
+          folders = await ensureDriveFolderStructure(workspaceToken, officeSettings.drive_root_folder_name);
           setDriveFolders(folders);
         }
         const uploaded = await uploadFileToDriveFolder(
@@ -2559,6 +2699,16 @@ export default function App() {
           },
         ]
       : []),
+    ...(canManageOfficeSettings
+      ? [
+          {
+            id: 'office_settings' as NavTab,
+            label: t(lang, 'navOfficeSettings'),
+            icon: <Settings className="h-4 w-4" />,
+            chipClass: 'from-violet-600 to-fuchsia-600 text-white',
+          },
+        ]
+      : []),
     ...(isSuperAdmin
       ? [
           {
@@ -2698,6 +2848,7 @@ export default function App() {
         }}
         gasUrlInput={gasUrlInput}
         onGasUrlInputChange={setGasUrlInput}
+        officeSettings={officeSettings}
       />
     );
   }
@@ -2759,7 +2910,11 @@ export default function App() {
               </div>
               <div className="min-w-0">
                 <h1 className="truncate text-sm font-extrabold tracking-tight text-violet-950 dark:text-amber-100">
-                  {t(lang, 'brandTitle')}
+                  {lang === 'si'
+                    ? officeSettings.brand_title_si
+                    : lang === 'ta'
+                      ? officeSettings.brand_title_ta || officeSettings.brand_title_si
+                      : officeSettings.brand_title_en}
                 </h1>
                 <p className="truncate text-[11px] text-violet-700/80 dark:text-violet-300">
                   {t(lang, 'subBrand')}
@@ -2794,7 +2949,13 @@ export default function App() {
           </nav>
 
           <div className="border-t border-violet-200/70 p-4 text-xs dark:border-amber-400/20">
-            <p className="font-bold text-violet-950 dark:text-amber-200">{t(lang, 'dsFullName')}</p>
+            <p className="font-bold text-violet-950 dark:text-amber-200">
+              {lang === 'si'
+                ? officeSettings.office_name_si
+                : lang === 'ta'
+                  ? officeSettings.office_name_ta || officeSettings.office_name_si
+                  : officeSettings.office_name_en}
+            </p>
             <p className="mt-0.5 text-[11px] text-violet-700/80 dark:text-violet-300">
               {visibleProjects.length} {pickLang(lang, 'ව්‍යාපෘති', 'திட்டங்கள்', 'Projects')}
             </p>
@@ -2815,7 +2976,13 @@ export default function App() {
                       className="h-full w-full object-contain"
                     />
                   </div>
-                  <span className="truncate text-sm font-bold text-violet-950 dark:text-amber-100">{t(lang, 'brandTitle')}</span>
+                  <span className="truncate text-sm font-bold text-violet-950 dark:text-amber-100">
+                    {lang === 'si'
+                      ? officeSettings.brand_title_si
+                      : lang === 'ta'
+                        ? officeSettings.brand_title_ta || officeSettings.brand_title_si
+                        : officeSettings.brand_title_en}
+                  </span>
                 </div>
                 <button type="button" onClick={() => setMobileMenuOpen(false)} className="p-1 text-violet-700 dark:text-amber-300">
                   <X className="h-5 w-5" />
@@ -2861,7 +3028,13 @@ export default function App() {
                 <Menu className="h-4 w-4" />
               </button>
               <div className="truncate text-xs text-violet-700 dark:text-violet-300">
-                <span>{t(lang, 'dsFullName')}</span>
+                <span>
+                  {lang === 'si'
+                    ? officeSettings.office_name_si
+                    : lang === 'ta'
+                      ? officeSettings.office_name_ta || officeSettings.office_name_si
+                      : officeSettings.office_name_en}
+                </span>
                 <span className="mx-1.5" aria-hidden="true">/</span>
                 <span className="font-bold text-violet-950 dark:text-amber-200">
                   {navItems.find((n) => n.id === activeTab)?.label}
@@ -4345,7 +4518,7 @@ export default function App() {
                   <div className="hidden print-only rounded-none bg-white p-4 text-xs text-slate-900">
                     <div className="border-b-2 border-slate-800 pb-3 text-center">
                       <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                        මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය · ඉඩම් අත්පත් කර ගැනීමේ අංශය (Divisional Secretariat – Matara)
+                        {officeSettings.office_name_si} · ඉඩම් අත්පත් කර ගැනීමේ අංශය ({officeSettings.office_name_en})
                       </p>
                       <h2 className="mt-1 text-base font-extrabold text-slate-900">
                         පෙරහන් කළ ව්‍යාපෘති සහ බිම් කොටස් ප්‍රගති වාර්තාව (Filtered Projects Progress Report)
@@ -4509,7 +4682,7 @@ export default function App() {
                           <div className="mt-10 grid grid-cols-3 gap-6 text-center text-[11px] text-slate-700">
                             <div className="border-t border-slate-400 pt-1.5">සකස් කළේ (විෂය නිලධාරී)</div>
                             <div className="border-t border-slate-400 pt-1.5">පරීක්ෂා කළේ (අංශ ප්‍රධානී / ඉඩම් නිලධාරී)</div>
-                            <div className="border-t border-slate-400 pt-1.5">ප්‍රාදේශීය ලේකම් / සහකාර ප්‍රා.ලේ. (මාතර)</div>
+                            <div className="border-t border-slate-400 pt-1.5">{officeSettings.signatory_default_title}</div>
                           </div>
                         </>
                       );
@@ -4557,6 +4730,7 @@ export default function App() {
                 onUpdateParcelPolygon={handleUpdateParcelPolygon}
                 onClearParcelPolygon={handleClearParcelPolygon}
                 canEdit={canMutateData}
+                defaultCenter={[officeSettings.map_center_lat, officeSettings.map_center_lng]}
               />
             )}
 
@@ -4627,6 +4801,7 @@ export default function App() {
                 onArchiveDriveMedia={handleArchiveDriveMediaAfterCleanup}
                 canEdit={canMutateData}
                 isSuperAdmin={isSuperAdmin}
+                rootFolderName={officeSettings.drive_root_folder_name}
               />
             )}
 
@@ -4653,6 +4828,22 @@ export default function App() {
                 parcels={dataset.land_parcel}
                 onOpenAuth={() => setAuthModalOpen(true)}
                 gasUrlInput={gasUrlInput}
+              />
+            )}
+
+            {activeTab === 'office_settings' && canManageOfficeSettings && (
+              <OfficeSettingsView
+                lang={lang}
+                officeSettings={officeSettings}
+                gasUrlInput={gasUrlInput}
+                onGasUrlInputChange={setGasUrlInput}
+                onSyncFromGas={() => handleSyncFromAppsScript(false)}
+                onSaveSettings={handleSaveOfficeSettings}
+                hasDemoRecords={hasUnsyncedSampleRecords}
+                onLaunchWizard={() => {
+                  setWizardDismissedForSession(false);
+                  setOfficeSetupWizardOpen(true);
+                }}
               />
             )}
 
@@ -4754,8 +4945,24 @@ export default function App() {
         owners={dataset.Land_person.filter((per) => per.parcel_id === noticePrintTarget?.parcel?.id)}
         comps={dataset.land_compensation.filter((c) => c.parcel_id === noticePrintTarget?.parcel?.id)}
         lang={lang}
+        officeSettings={officeSettings}
         onAfterPrintAdvance10_1a={handleAdvance10_1aAfterPrint}
         onClose={() => setNoticePrintTarget(null)}
+      />
+
+      <FirstTimeOfficeSetupModal
+        isOpen={officeSetupWizardOpen && canManageOfficeSettings}
+        lang={lang}
+        initialSettings={officeSettings}
+        gasUrlInput={gasUrlInput}
+        onGasUrlInputChange={setGasUrlInput}
+        onSyncFromGas={() => handleSyncFromAppsScript(false)}
+        onSaveSettings={handleSaveOfficeSettings}
+        hasDemoRecords={hasUnsyncedSampleRecords}
+        onClose={() => {
+          setOfficeSetupWizardOpen(false);
+          setWizardDismissedForSession(true);
+        }}
       />
     </div>
   );

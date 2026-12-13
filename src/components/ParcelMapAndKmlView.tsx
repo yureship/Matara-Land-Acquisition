@@ -23,6 +23,7 @@ interface ParcelMapAndKmlViewProps {
   onUpdateParcelPolygon: (parcelId: string, polygon: LatLngPoint[], centroid: LatLngPoint, areaSqM: number, kmlName: string) => void;
   onClearParcelPolygon: (parcelId: string) => void;
   canEdit: boolean;
+  defaultCenter?: [number, number];
 }
 
 const MATARA_CENTER: [number, number] = [5.9485, 80.5353];
@@ -55,6 +56,7 @@ export function ParcelMapAndKmlView({
   onUpdateParcelPolygon,
   onClearParcelPolygon,
   canEdit,
+  defaultCenter = MATARA_CENTER,
 }: ParcelMapAndKmlViewProps) {
   const [mapTypeId, setMapTypeId] = useState<MapLayerMode>('hybrid');
   const [kmlText, setKmlText] = useState('');
@@ -92,7 +94,7 @@ export function ParcelMapAndKmlView({
     if (!container || mapInstanceRef.current) return;
 
     const map = L.map(container, {
-      center: MATARA_CENTER,
+      center: defaultCenter,
       zoom: 15,
       zoomControl: true,
     });
@@ -277,7 +279,7 @@ export function ParcelMapAndKmlView({
     if (bounds.isValid()) {
       map.fitBounds(bounds, { padding: [36, 36], maxZoom: 16, animate: true });
     } else {
-      map.setView(MATARA_CENTER, 14, { animate: true });
+      map.setView(defaultCenter, 14, { animate: true });
     }
   };
 

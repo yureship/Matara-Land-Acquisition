@@ -42,6 +42,7 @@ const SCHEMA_HEADERS = {
   parcel_gis_media: ['id','parcel_id','json_payload','updated_at'],
   citizen_submissions: ['id','category','source','submitter_name','submitter_nic','submitter_phone','submitter_email','submitter_address','project_code','project_name','parcel_id','parcel_number','subject','description','attachments_json','status','officer_action_note','officer_name','officer_acted_at','forwarded_to_ds_at','ds_decision_note','ds_action_steps','ds_officer_name','ds_acted_at','email_sent_at','email_sent_to','letter_printed_at','created_at','updated_at'],
   issued_documents: ['id','doc_kind','notice_section_code','notice_section_label','project_id','project_code','project_name','parcel_id','parcel_number','preliminary_plan_no','person_id','person_name','person_nic','my_no','your_no','letter_date','recipient_name','recipient_address','subject','body_content','signatory_title','created_by','created_at','updated_at','signature_status','signature_target_role','forwarded_for_sign_by','forwarded_for_sign_at','signed_by','signed_role','signed_at','digital_signature_hash','digital_signature_note'],
+  office_settings: ['id','is_configured','office_name_si','office_name_ta','office_name_en','brand_title_si','brand_title_ta','brand_title_en','district_name','ds_division_code','office_address','phone','fax','email','website','signatory_default_title','drive_root_folder_name','map_center_lat','map_center_lng','gn_divisions_json','letterhead_mode','letterhead_top_data_url','letterhead_footer_data_url','updated_at','updated_by'],
   Access_Requests: ['id','registration_type','nic_number','passport_number','full_name','parcel_number','contact_number','email','residential_address','request_note','otp_verified','otp_channel','otp_verified_at','nic_front_name','nic_front_url','nic_back_name','nic_back_url','passport_doc_name','passport_doc_url','embassy_doc_name','embassy_doc_url','deed_doc_name','deed_doc_url','survey_plan_doc_name','survey_plan_doc_url','verification_method','verification_ref','lawyer_name','verification_doc_name','verification_doc_url','identity_verified','verified_by','verified_at','verification_note','video_check_status','video_check_date','video_check_platform','video_check_note','video_verified_by','workflow_stage','initial_verified','initial_verified_by','initial_verified_role','initial_verified_at','initial_verification_report','land_officer_recommended','land_officer_name','land_officer_role','land_officer_at','land_officer_recommendation','ds_final_approved','ds_final_by','ds_final_role','ds_final_at','ds_final_note','activated_user_id','activated_by','activated_at','notification_sent_at','notification_channel','audit_log_json','status','reviewed_by','reviewed_at','created_at']
 };
 
@@ -125,7 +126,7 @@ function readAllSheetsNonDestructive_() {
     'land-projects', 'land_parcel', 'land_person', 'land_compensation',
     'land-interest', 'land_payments', 'notifications', 'status_workflow_alerts',
     'land_status_history', 'land_parcel_person_stages',
-    'land_interest_status_history', 'Parcels_persons_deadlines', 'audit_logs', 'payment_verifications', 'parcel_gis_media', 'citizen_submissions', 'issued_documents'
+    'land_interest_status_history', 'Parcels_persons_deadlines', 'audit_logs', 'payment_verifications', 'parcel_gis_media', 'citizen_submissions', 'issued_documents', 'office_settings'
   ];
   const result = {};
   tabNames.forEach(function(name) {
@@ -267,8 +268,28 @@ function ensureFolder_(name, parent) {
   return parent ? parent.createFolder(name) : DriveApp.createFolder(name);
 }
 
+function getEffectiveRootFolderName_() {
+  try {
+    const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+    const sheet = findSheetFlexible_(ss, 'office_settings');
+    if (sheet) {
+      const vals = sheet.getDataRange().getValues();
+      if (vals.length >= 2) {
+        const heads = vals[0];
+        for (var c = 0; c < heads.length; c++) {
+          if (normName_(heads[c]) === 'drive_root_folder_name') {
+            var v = String(vals[1][c] || '').trim();
+            if (v) return v;
+          }
+        }
+      }
+    }
+  } catch (e) {}
+  return CONFIG.ROOT_FOLDER_NAME;
+}
+
 function uploadMediaToFolder_(payload) {
-  const root = ensureFolder_(CONFIG.ROOT_FOLDER_NAME, null);
+  const root = ensureFolder_(getEffectiveRootFolderName_(), null);
   const subName =
     payload.category === 'survey_plan'
       ? CONFIG.PLANS_FOLDER_NAME
@@ -337,7 +358,8 @@ function listFilesInFolder_(folder) {
 }
 
 function listAppDriveFolders_() {
-  const root = ensureFolder_(CONFIG.ROOT_FOLDER_NAME, null);
+  const rootName = getEffectiveRootFolderName_();
+  const root = ensureFolder_(rootName, null);
   const specs = getAppSubfolderSpecs_();
   const foldersOut = [];
   for (var i = 0; i < specs.length; i++) {
@@ -358,7 +380,7 @@ function listAppDriveFolders_() {
   if (rootSummary.files.length > 0) {
     foldersOut.unshift({
       key: 'root_files',
-      name: CONFIG.ROOT_FOLDER_NAME + '_Root',
+      name: rootName + '_Root',
       folderId: root.getId(),
       url: root.getUrl(),
       fileCount: rootSummary.files.length,
@@ -369,7 +391,7 @@ function listAppDriveFolders_() {
   return {
     ok: true,
     rootFolderId: root.getId(),
-    rootFolderName: CONFIG.ROOT_FOLDER_NAME,
+    rootFolderName: rootName,
     rootFolderUrl: root.getUrl(),
     quota: getDriveQuotaStatus_(),
     folders: foldersOut
@@ -396,10 +418,11 @@ function isFileInsideAppRoot_(file, rootFolderId) {
 function downloadDriveFileBase64_(fileId) {
   const cleanId = String(fileId || '').trim();
   if (!cleanId) return { ok: false, error: 'Missing fileId' };
-  const root = ensureFolder_(CONFIG.ROOT_FOLDER_NAME, null);
+  const rootName = getEffectiveRootFolderName_();
+  const root = ensureFolder_(rootName, null);
   const file = DriveApp.getFileById(cleanId);
   if (!isFileInsideAppRoot_(file, root.getId())) {
-    return { ok: false, error: 'Access denied: file is outside ' + CONFIG.ROOT_FOLDER_NAME };
+    return { ok: false, error: 'Access denied: file is outside ' + rootName };
   }
   const size = Number(file.getSize() || 0);
   if (size > 28 * 1024 * 1024) {
@@ -442,7 +465,8 @@ function cleanupDownloadedDriveFiles_(fileIds) {
   if (!Array.isArray(fileIds) || fileIds.length === 0) {
     return { ok: false, error: 'No downloaded file IDs provided.' };
   }
-  const root = ensureFolder_(CONFIG.ROOT_FOLDER_NAME, null);
+  const rootName = getEffectiveRootFolderName_();
+  const root = ensureFolder_(rootName, null);
   const rootId = root.getId();
   const token = ScriptApp.getOAuthToken();
   var deletedCount = 0;
@@ -456,7 +480,7 @@ function cleanupDownloadedDriveFiles_(fileIds) {
     try {
       var file = DriveApp.getFileById(cleanId);
       if (!isFileInsideAppRoot_(file, rootId)) {
-        errors.push(cleanId + ': outside ' + CONFIG.ROOT_FOLDER_NAME);
+        errors.push(cleanId + ': outside ' + rootName);
         continue;
       }
       var size = Number(file.getSize() || 0);

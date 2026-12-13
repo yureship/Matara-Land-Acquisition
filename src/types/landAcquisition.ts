@@ -768,6 +768,38 @@ export interface LandAcquisitionDataset {
   issued_documents?: IssuedDocumentRecord[];
   custom_gn_divisions?: string[];
   custom_statuses?: BI13StatusOption[];
+  office_settings?: OfficeSettings;
+}
+
+export type OfficeLetterheadMode = 'default_matara' | 'custom_text_emblem' | 'custom_image';
+
+export interface OfficeSettings {
+  id: string;
+  is_configured: boolean;
+  office_name_si: string;
+  office_name_ta: string;
+  office_name_en: string;
+  brand_title_si: string;
+  brand_title_ta: string;
+  brand_title_en: string;
+  district_name: string;
+  ds_division_code: string;
+  office_address: string;
+  phone: string;
+  fax: string;
+  email: string;
+  website: string;
+  signatory_default_title: string;
+  drive_root_folder_name: string;
+  map_center_lat: number;
+  map_center_lng: number;
+  gn_divisions: string[];
+  letterhead_mode: OfficeLetterheadMode;
+  letterhead_top_data_url?: string;
+  letterhead_footer_data_url?: string;
+  updated_at?: string;
+  updated_by?: string;
+  sheet_row?: number;
 }
 
 // ============================================================================
@@ -1738,7 +1770,96 @@ export function createEmptyDataset(): LandAcquisitionDataset {
     issued_documents: [],
     custom_gn_divisions: [],
     custom_statuses: [],
+    office_settings: createDefaultMataraOfficeSettings(),
   };
 }
+
+export function createDefaultMataraOfficeSettings(): OfficeSettings {
+  return {
+    id: 'default',
+    is_configured: true,
+    office_name_si: 'මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය',
+    office_name_ta: 'மாத்தறை பிரதேச செயலகம்',
+    office_name_en: 'Matara Divisional Secretariat',
+    brand_title_si: 'මාතර ප්‍රා.ලේ. ඉඩම් අත්පත් පද්ධතිය',
+    brand_title_ta: 'மாத்தறை பி.செ. காணி சுவீகரிப்பு',
+    brand_title_en: 'Matara DS Land Acquisition',
+    district_name: 'Matara',
+    ds_division_code: 'MTR',
+    office_address: 'මාතර කඩවත්සතර ප්‍රාදේශීය ලේකම් කාර්යාලය, මාතර',
+    phone: '041-2222238',
+    fax: '041-2233208',
+    email: 'mataradso@gmail.com',
+    website: 'www.matara.ds.gov.lk',
+    signatory_default_title: 'ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි,\nමාතර කඩවත්සතර.',
+    drive_root_folder_name: 'Matara_LA_System',
+    map_center_lat: 5.9485,
+    map_center_lng: 80.5353,
+    gn_divisions: [],
+    letterhead_mode: 'default_matara',
+    letterhead_top_data_url: '',
+    letterhead_footer_data_url: '',
+  };
+}
+
+export function createBlankOfficeSettings(): OfficeSettings {
+  return {
+    id: 'default',
+    is_configured: false,
+    office_name_si: '',
+    office_name_ta: '',
+    office_name_en: '',
+    brand_title_si: 'ප්‍රා.ලේ. ඉඩම් අත්පත් පද්ධතිය',
+    brand_title_ta: 'பிரதேச செயலக காணி சுவீகரிப்பு',
+    brand_title_en: 'DS Land Acquisition System',
+    district_name: '',
+    ds_division_code: 'DS',
+    office_address: '',
+    phone: '',
+    fax: '',
+    email: '',
+    website: '',
+    signatory_default_title: 'ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි.',
+    drive_root_folder_name: 'DS_LA_System',
+    map_center_lat: 7.8731,
+    map_center_lng: 80.7718,
+    gn_divisions: [],
+    letterhead_mode: 'custom_text_emblem',
+    letterhead_top_data_url: '',
+    letterhead_footer_data_url: '',
+  };
+}
+
+export function resolveOfficeSettings(
+  dataset?: Pick<LandAcquisitionDataset, 'office_settings'> | null
+): OfficeSettings {
+  const defaults = createDefaultMataraOfficeSettings();
+  const s = dataset?.office_settings;
+  if (!s) return defaults;
+  return {
+    ...defaults,
+    ...s,
+    office_name_si: s.office_name_si?.trim() || defaults.office_name_si,
+    office_name_ta: s.office_name_ta?.trim() || s.office_name_en?.trim() || defaults.office_name_ta,
+    office_name_en: s.office_name_en?.trim() || defaults.office_name_en,
+    brand_title_si: s.brand_title_si?.trim() || (s.office_name_si?.trim() ? `${s.office_name_si.trim()} · ඉඩම් අත්පත්` : defaults.brand_title_si),
+    brand_title_ta: s.brand_title_ta?.trim() || (s.office_name_ta?.trim() ? `${s.office_name_ta.trim()} · காணி` : defaults.brand_title_ta),
+    brand_title_en: s.brand_title_en?.trim() || (s.office_name_en?.trim() ? `${s.office_name_en.trim()} · Land Acquisition` : defaults.brand_title_en),
+    district_name: s.district_name?.trim() || defaults.district_name,
+    ds_division_code: s.ds_division_code?.trim() || defaults.ds_division_code,
+    office_address: s.office_address?.trim() || s.office_name_si?.trim() || defaults.office_address,
+    signatory_default_title:
+      s.signatory_default_title?.trim() ||
+      (s.office_name_si?.trim()
+        ? `ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි,\n${s.office_name_si.trim()}.`
+        : defaults.signatory_default_title),
+    drive_root_folder_name: s.drive_root_folder_name?.trim() || defaults.drive_root_folder_name,
+    map_center_lat: Number.isFinite(Number(s.map_center_lat)) && Number(s.map_center_lat) !== 0 ? Number(s.map_center_lat) : defaults.map_center_lat,
+    map_center_lng: Number.isFinite(Number(s.map_center_lng)) && Number(s.map_center_lng) !== 0 ? Number(s.map_center_lng) : defaults.map_center_lng,
+    gn_divisions: Array.isArray(s.gn_divisions) ? s.gn_divisions : [],
+    letterhead_mode: s.letterhead_mode || defaults.letterhead_mode,
+  };
+}
+
 
 

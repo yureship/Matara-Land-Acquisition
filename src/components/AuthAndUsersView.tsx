@@ -29,7 +29,13 @@ import {
 } from 'lucide-react';
 import { pickLang } from '../i18n/labels';
 import { isValidAppsScriptUrl, uploadMediaViaAppsScript } from '../services/googleWorkspace';
-import type { LandParcel, Language, ThemeMode } from '../types/landAcquisition';
+import {
+  createDefaultMataraOfficeSettings,
+  type LandParcel,
+  type Language,
+  type OfficeSettings,
+  type ThemeMode,
+} from '../types/landAcquisition';
 import { StateEmblemWatermark } from './StateEmblemWatermark';
 
 export type AuthUserRole =
@@ -1281,6 +1287,7 @@ interface LoginPortalPageProps {
   onEnterPreview: () => void;
   gasUrlInput: string;
   onGasUrlInputChange: (val: string) => void;
+  officeSettings?: OfficeSettings;
 }
 
 export function LoginPortalPage({
@@ -1292,6 +1299,7 @@ export function LoginPortalPage({
   onEnterPreview,
   gasUrlInput,
   onGasUrlInputChange,
+  officeSettings = createDefaultMataraOfficeSettings(),
 }: LoginPortalPageProps) {
   return (
     <div className="royal-ambient-bg relative flex min-h-screen flex-col justify-between overflow-x-hidden px-4 py-6 sm:px-8">
@@ -1310,9 +1318,9 @@ export function LoginPortalPage({
             <p className="text-sm font-bold text-violet-950 dark:text-amber-100">
               {pickLang(
                 lang,
-                'මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය',
-                'மாத்தறை பிரதேச செயலகம்',
-                'Matara Divisional Secretariat'
+                officeSettings.office_name_si,
+                officeSettings.office_name_ta,
+                officeSettings.office_name_en
               )}
             </p>
           </div>
@@ -1366,9 +1374,9 @@ export function LoginPortalPage({
             <h1 className="mt-3 text-3xl font-extrabold leading-tight tracking-tight text-violet-950 text-balance sm:text-4xl dark:text-white">
               {pickLang(
                 lang,
-                'මාතර ඉඩම් අත්පත් කර ගැනීම් හා වන්දි කළමනාකරණ පද්ධතිය',
-                'மாத்தறை காணி சுவீகரிப்பு மற்றும் நட்டஈடு முகாமைத்துவம்',
-                'Matara Land Acquisition & Compensation Portal'
+                `${officeSettings.brand_title_si || officeSettings.office_name_si} · වන්දි හා කළමනාකරණ පද්ධතිය`,
+                `${officeSettings.brand_title_ta || officeSettings.office_name_ta} · நட்டஈடு முகாமைத்துவம்`,
+                `${officeSettings.brand_title_en || officeSettings.office_name_en} & Compensation Portal`
               )}
             </h1>
             <p className="mt-3 max-w-xl text-sm leading-relaxed text-violet-900/80 dark:text-violet-200/90">
@@ -1466,9 +1474,9 @@ export function LoginPortalPage({
         <span>
           {pickLang(
             lang,
-            'මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය · ඉඩම් අංශය',
-            'மாத்தறை பிரதேச செயலகம் · காணிப் பிரிவு',
-            'Matara Divisional Secretariat · Land Acquisition Division'
+            `${officeSettings.office_name_si} · ඉඩම් අංශය`,
+            `${officeSettings.office_name_ta} · காணிப் பிரிவு`,
+            `${officeSettings.office_name_en} · Land Acquisition Division`
           )}
         </span>
         <span className="font-mono">Cloudflare Pages + Google Sheets Ready</span>

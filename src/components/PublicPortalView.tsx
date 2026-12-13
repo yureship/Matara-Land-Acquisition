@@ -26,6 +26,7 @@ import {
   OWNERSHIP_TYPE_OPTIONS,
   PERSON_STATUS_OPTIONS,
   formatOptionByLang,
+  resolveOfficeSettings,
   resolveParcelPoduStatus,
   type CitizenSubmission,
   type LandAcquisitionDataset,
@@ -67,6 +68,7 @@ export function PublicPortalView({
   onSubmitFeedback,
   onLookupSubmissionStatus,
 }: PublicPortalViewProps) {
+  const officeSettings = useMemo(() => resolveOfficeSettings(dataset), [dataset]);
   const [portalTab, setPortalTab] = useState<'search' | 'submissions'>('search');
   const [personQuery, setPersonQuery] = useState('');
   const [projectQuery, setProjectQuery] = useState('');
@@ -217,9 +219,9 @@ export function PublicPortalView({
               <p className="truncate text-sm font-extrabold text-violet-950 dark:text-amber-100">
                 {pickLang(
                   lang,
-                  'මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය · මහජන තොරතුරු ද්වාරය',
-                  'மாத்தறை பிரதேச செயலகம் · பொது தகவல் தளம்',
-                  'Matara Divisional Secretariat · Public Information Portal'
+                  `${officeSettings.office_name_si} · මහජන තොරතුරු ද්වාරය`,
+                  `${officeSettings.office_name_ta} · பொது தகவல் தளம்`,
+                  `${officeSettings.office_name_en} · Public Information Portal`
                 )}
               </p>
               <p className="truncate text-[11px] text-violet-700/80 dark:text-violet-300">
@@ -556,7 +558,9 @@ export function PublicPortalView({
                           {project.project_code}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span className="text-violet-700 dark:text-violet-300">{project.gn_division || 'Matara DS'}</span>
+                        <span className="text-violet-700 dark:text-violet-300">
+                          {project.gn_division || officeSettings.office_name_en}
+                        </span>
                         {project.gazette_number && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -571,7 +575,7 @@ export function PublicPortalView({
                       </h2>
                       <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-violet-700 dark:text-violet-300">
                         <Building2 className="h-3.5 w-3.5 shrink-0" />
-                        <span>{project.requesting_institution || 'Matara Divisional Secretariat'}</span>
+                        <span>{project.requesting_institution || officeSettings.office_name_en}</span>
                         <span aria-hidden="true">·</span>
                         <span>
                           {pickLang(lang, 'මුළු බිම් කොටස්', 'மொத்த காணிகள்', 'Total Parcels')}: {allParcels.length}
@@ -891,9 +895,9 @@ export function PublicPortalView({
                 <p className="font-semibold text-slate-600">
                   {pickLang(
                     lang,
-                    'මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය · ඉඩම් අත්පත් කර ගැනීමේ අංශය',
-                    'மாத்தறை பிரதேச செயலகம் · காணி சுவீகரிப்பு பிரிவு',
-                    'Divisional Secretariat – Matara · Land Acquisition Division'
+                    `${officeSettings.office_name_si} · ඉඩම් අත්පත් කර ගැනීමේ අංශය`,
+                    `${officeSettings.office_name_ta} · காணி சுவீகரிப்பு பிரிவு`,
+                    `${officeSettings.office_name_en} · Land Acquisition Division`
                   )}
                 </p>
                 <h4 className="mt-1 text-sm font-bold text-slate-900">

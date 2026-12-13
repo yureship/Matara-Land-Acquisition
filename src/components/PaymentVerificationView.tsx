@@ -20,6 +20,7 @@ import {
   extractWhtFromNotes,
   formatOptionByLang,
   isRecordSettledStatus,
+  resolveOfficeSettings,
   type LandAcquisitionDataset,
   type Language,
   type PaymentVerificationRecord,
@@ -70,6 +71,7 @@ export function PaymentVerificationView({
   canPrint,
   onSaveVerification,
 }: PaymentVerificationViewProps) {
+  const officeSettings = useMemo(() => resolveOfficeSettings(dataset), [dataset]);
   const isSubjectOfficer = currentUserRole === 'subject_officer';
   const isDsOrAds =
     currentUserRole === 'divisional_secretary' ||
@@ -727,7 +729,7 @@ export function PaymentVerificationView({
               </div>
               <div className="mt-8 grid grid-cols-2 gap-10 pt-8 text-xs text-black">
                 <div className="border-t border-black pt-1.5">සත්‍යාපනය කළ නිලධාරි</div>
-                <div className="border-t border-black pt-1.5">ප්‍රාදේශීය ලේකම් / අනුමත නිලධාරි – මාතර</div>
+                <div className="border-t border-black pt-1.5">ප්‍රාදේශීය ලේකම් / අනුමත නිලධාරි – {officeSettings.office_name_si}</div>
               </div>
             </div>
           </section>

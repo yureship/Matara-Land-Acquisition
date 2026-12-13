@@ -81,6 +81,7 @@ interface DriveMediaAndStorageViewProps {
   ) => void;
   canEdit: boolean;
   isSuperAdmin?: boolean;
+  rootFolderName?: string;
 }
 
 function extractDriveFileId(item: DriveMediaItem): string {
@@ -150,6 +151,7 @@ export function DriveMediaAndStorageView({
   onArchiveDriveMedia,
   canEdit,
   isSuperAdmin = false,
+  rootFolderName = 'Matara_LA_System',
 }: DriveMediaAndStorageViewProps) {
   const [uploadCategory, setUploadCategory] = useState<'survey_plan' | 'before_photo' | 'after_photo'>('before_photo');
   const [uploadNotes, setUploadNotes] = useState('');
@@ -1031,7 +1033,7 @@ export function DriveMediaAndStorageView({
                     setPendingDownloadCleanup({
                       kind: 'zip',
                       folders: foldersWithFiles,
-                      zipName: `Matara_LA_System_${stamp}.zip`,
+                      zipName: `${rootFolderName || 'DS_LA_System'}_${stamp}.zip`,
                       fileCount,
                       totalBytes,
                     });
@@ -1221,16 +1223,16 @@ export function DriveMediaAndStorageView({
               driveFolders && (
                 <div className="space-y-1 text-[11px] text-violet-800 dark:text-violet-200">
                   <p className="flex items-center gap-1.5 font-medium">
-                    <FolderOpen className="h-3.5 w-3.5 text-amber-600" /> Matara_LA_System / Survey_Plans
+                    <FolderOpen className="h-3.5 w-3.5 text-amber-600" /> {rootFolderName} / Survey_Plans
                   </p>
                   <p className="flex items-center gap-1.5 font-medium">
-                    <FolderOpen className="h-3.5 w-3.5 text-amber-600" /> Matara_LA_System / Parcel_Before_After_Photos
+                    <FolderOpen className="h-3.5 w-3.5 text-amber-600" /> {rootFolderName} / Parcel_Before_After_Photos
                   </p>
                   <p className="flex items-center gap-1.5 font-medium">
-                    <FolderOpen className="h-3.5 w-3.5 text-amber-600" /> Matara_LA_System / Project_Gazettes
+                    <FolderOpen className="h-3.5 w-3.5 text-amber-600" /> {rootFolderName} / Project_Gazettes
                   </p>
                   <p className="flex items-center gap-1.5 font-medium">
-                    <FolderOpen className="h-3.5 w-3.5 text-amber-600" /> Matara_LA_System / Monthly_Backups
+                    <FolderOpen className="h-3.5 w-3.5 text-amber-600" /> {rootFolderName} / Monthly_Backups
                   </p>
                 </div>
               )
