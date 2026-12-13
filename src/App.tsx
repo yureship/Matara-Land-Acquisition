@@ -350,17 +350,19 @@ export default function App() {
   const isLandowner = currentUser?.role === 'landowner';
   const isSuperAdmin = currentUser?.role === 'super_admin';
   const canManageOfficeSettings = currentUser?.role === 'super_admin';
+  const canAccessDeployTab =
+    currentUser?.role === 'super_admin' || currentUser?.role === 'system_admin';
 
   const officeSettings = useMemo(() => resolveOfficeSettings(dataset), [dataset]);
 
   useEffect(() => {
-    if (activeTab === 'deploy' && !isSuperAdmin) {
+    if (activeTab === 'deploy' && !canAccessDeployTab) {
       setActiveTab('overview');
     }
     if (activeTab === 'office_settings' && !canManageOfficeSettings) {
       setActiveTab('overview');
     }
-  }, [activeTab, isSuperAdmin, canManageOfficeSettings]);
+  }, [activeTab, canAccessDeployTab, canManageOfficeSettings]);
 
   useEffect(() => {
     if (
@@ -2708,7 +2710,7 @@ export default function App() {
           },
         ]
       : []),
-    ...(isSuperAdmin
+    ...(canAccessDeployTab
       ? [
           {
             id: 'deploy' as NavTab,
@@ -4846,7 +4848,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'deploy' && isSuperAdmin && <AppsScriptDeploymentView lang={lang} />}
+            {activeTab === 'deploy' && canAccessDeployTab && <AppsScriptDeploymentView lang={lang} />}
           </main>
         </div>
       </div>
