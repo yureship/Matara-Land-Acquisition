@@ -349,8 +349,7 @@ export default function App() {
   const canPrintData = currentUser?.role === 'subject_officer';
   const isLandowner = currentUser?.role === 'landowner';
   const isSuperAdmin = currentUser?.role === 'super_admin';
-  const canManageOfficeSettings =
-    currentUser?.role === 'system_admin' || currentUser?.role === 'super_admin';
+  const canManageOfficeSettings = currentUser?.role === 'super_admin';
 
   const officeSettings = useMemo(() => resolveOfficeSettings(dataset), [dataset]);
 

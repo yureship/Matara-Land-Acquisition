@@ -1021,9 +1021,9 @@ export function OfficeSettingsView({
             <h3 className="text-sm font-extrabold text-violet-950 dark:text-amber-100">
               {pickLang(
                 lang,
-                'කාර්යාල සැකසුම් (Multi-Office System Admin Panel)',
-                'அலுவலக அமைப்புகள் (System Admin)',
-                'Divisional Secretariat Office Settings (System Admin)'
+                'කාර්යාල සැකසුම් (Super Admin Multi-Office Panel)',
+                'அலுவலக அமைப்புகள் (Super Admin)',
+                'Divisional Secretariat Office Settings (Super Admin)'
               )}
             </h3>
             <p className="mt-0.5 text-xs text-violet-800 dark:text-violet-200">
