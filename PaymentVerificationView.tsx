@@ -2,10 +2,13 @@ import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   ClipboardCheck,
+  FileCheck,
   FileText,
+  Info,
   Printer,
   Search,
   ShieldAlert,
+  ShieldCheck,
   UserCheck,
 } from 'lucide-react';
 import { pickLang } from '../i18n/labels';
@@ -17,6 +20,7 @@ import {
   extractWhtFromNotes,
   formatOptionByLang,
   isRecordSettledStatus,
+  resolveOfficeSettings,
   type LandAcquisitionDataset,
   type Language,
   type PaymentVerificationRecord,
@@ -27,6 +31,7 @@ interface PaymentVerificationViewProps {
   lang: Language;
   dataset: LandAcquisitionDataset;
   currentOfficerName: string;
+  currentUserRole?: string;
   canVerify: boolean;
   canPrint: boolean;
   onSaveVerification: (record: PaymentVerificationRecord) => void;
@@ -61,14 +66,25 @@ export function PaymentVerificationView({
   lang,
   dataset,
   currentOfficerName,
+  currentUserRole,
   canVerify,
   canPrint,
   onSaveVerification,
 }: PaymentVerificationViewProps) {
+  const officeSettings = useMemo(() => resolveOfficeSettings(dataset), [dataset]);
+  const isSubjectOfficer = currentUserRole === 'subject_officer';
+  const isDsOrAds =
+    currentUserRole === 'divisional_secretary' ||
+    currentUserRole === 'assistant_divisional_secretary';
+
   const [query, setQuery] = useState('');
   const [selectedPersonId, setSelectedPersonId] = useState('');
   const [verificationStatus, setVerificationStatus] =
-    useState<PaymentVerificationRecord['verification_status']>('Verified');
+    useState<PaymentVerificationRecord['verification_status']>(
+      isDsOrAds ? 'Verified' : 'Pending Check'
+    );
+  const [verificationMethod, setVerificationMethod] = useState<'digital' | 'physical'>('digital');
+  const [physicalRef, setPhysicalRef] = useState('');
   const [verificationNote, setVerificationNote] = useState('');
   const [verifyingOfficer, setVerifyingOfficer] = useState(currentOfficerName || 'Officer');
   const [savedFeedback, setSavedFeedback] = useState<string | null>(null);
@@ -239,8 +255,50 @@ export function PaymentVerificationView({
 
   const handleSaveNote = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!verificationTarget || !canVerify) return;
+    if (!verificationTarget || (!isSubjectOfficer && !isDsOrAds)) return;
     if (!verificationNote.trim()) return;
+
+    const nowIso = new Date().toISOString();
+    const randomCode = Math.random().toString(16).slice(2, 10).toUpperCase();
+
+    if (isSubjectOfficer) {
+      const officerStatus: PaymentVerificationRecord['verification_status'] =
+        verificationStatus === 'Discrepancy Found' ? 'Discrepancy Found' : 'Pending Check';
+      const rec: PaymentVerificationRecord = {
+        id: `NOTE-${Date.now()}`,
+        nic_number: verificationTarget.primary.nic_number || '',
+        person_id: verificationTarget.primary.personal_id || verificationTarget.primary.id,
+        person_name: verificationTarget.primary.person_name,
+        project_code: verificationTarget.linkedProjects.join(', '),
+        parcel_id: verificationTarget.personRecords.map((p) => p.parcel_id).join(', '),
+        total_compensation: verificationTarget.totalComp,
+        total_interest: verificationTarget.totalInterestGross,
+        total_paid: verificationTarget.totalPaid,
+        balance_due: verificationTarget.balanceDue,
+        verification_status: officerStatus,
+        verification_note: verificationNote.trim(),
+        verified_by: verifyingOfficer.trim() || currentOfficerName || 'Subject Officer',
+        verified_at: nowIso,
+        record_stage: 'officer_note',
+        verification_method: '',
+        prepared_by: currentOfficerName || verifyingOfficer || 'Subject Officer',
+        prepared_by_role: 'subject_officer',
+      };
+      onSaveVerification(rec);
+      setVerificationNote('');
+      setSavedFeedback(
+        pickLang(
+          lang,
+          'Subject Officer සටහන සාර්ථකව එක් කරන ලදී. අවසන් සත්‍යාපනය ප්‍රාදේශීය ලේකම් හෝ සහකාර ප්‍රා.ලේ. විසින් සිදු කළ යුතුය.',
+          'பாட அலுவலர் குறிப்பு சேர்க்கப்பட்டது. இறுதிச் சரிபார்ப்பு DS / Asst. DS மூலம் செய்யப்படும்.',
+          'Officer note saved. Final verification must be completed by Divisional Secretary or Asst. DS.'
+        )
+      );
+      setTimeout(() => setSavedFeedback(null), 5000);
+      return;
+    }
+
+    // DS / Asst. DS official Digital or Physical verification
     const rec: PaymentVerificationRecord = {
       id: `VER-${Date.now()}`,
       nic_number: verificationTarget.primary.nic_number || '',
@@ -254,18 +312,31 @@ export function PaymentVerificationView({
       balance_due: verificationTarget.balanceDue,
       verification_status: verificationStatus,
       verification_note: verificationNote.trim(),
-      verified_by: verifyingOfficer.trim() || currentOfficerName || 'Officer',
-      verified_at: new Date().toISOString(),
+      verified_by: verifyingOfficer.trim() || currentOfficerName || 'DS / Asst. DS',
+      verified_at: nowIso,
+      record_stage: 'ds_verified',
+      verification_method: verificationMethod,
+      physical_ref: verificationMethod === 'physical' ? physicalRef.trim() : '',
+      digital_signature_hash: verificationMethod === 'digital' ? `PAYSIG-${randomCode}` : '',
+      verified_by_role: currentUserRole || 'divisional_secretary',
     };
     onSaveVerification(rec);
     setVerificationNote('');
+    setPhysicalRef('');
     setSavedFeedback(
-      pickLang(
-        lang,
-        'ගෙවීම් සත්‍යාපන සටහන සාර්ථකව සුරකින ලදී (Audit Log වෙතද එක් කරන ලදී).',
-        'கொடுப்பனவு சரிபார்ப்பு குறிப்பு சேமிக்கப்பட்டது.',
-        'Payment verification note saved and recorded in Audit Log.'
-      )
+      verificationMethod === 'digital'
+        ? pickLang(
+            lang,
+            `Digital ගෙවීම් සත්‍යාපනය සාර්ථකව සුරැකිණි (${rec.digital_signature_hash}).`,
+            `டிஜிட்டல் கொடுப்பனவு சரிபார்ப்பு சேமிக்கப்பட்டது (${rec.digital_signature_hash}).`,
+            `Digital Payment Verification saved (${rec.digital_signature_hash}).`
+          )
+        : pickLang(
+            lang,
+            'භෞතික (Physical) ගෙවීම් සත්‍යාපනය සාර්ථකව සුරැකිණි.',
+            'நேரடி (Physical) கொடுப்பனவு சரிபார்ப்பு சேமிக்கப்பட்டது.',
+            'Physical Payment Verification saved and logged.'
+          )
     );
     setTimeout(() => setSavedFeedback(null), 5000);
   };
@@ -274,8 +345,10 @@ export function PaymentVerificationView({
   const effectiveNote =
     verificationNote.trim() || latestVerification?.verification_note || '';
   const effectiveStatus = verificationNote.trim()
-    ? verificationStatus
-    : latestVerification?.verification_status || verificationStatus;
+    ? isSubjectOfficer && verificationStatus === 'Verified'
+      ? 'Pending Check'
+      : verificationStatus
+    : latestVerification?.verification_status || 'Pending Check';
 
   const statusBadgeText = (st: PaymentVerificationRecord['verification_status']) => {
     if (st === 'Verified') return pickLang(lang, 'සත්‍යාපනය කරන ලදී (Verified)', 'சரிபார்க்கப்பட்டது', 'Verified');
@@ -342,11 +415,20 @@ export function PaymentVerificationView({
         <tr><th>සත්‍යාපිත ගෙවූ මුළු මුදල</th><td class="num"><strong>LKR ${tData.totalPaid.toLocaleString()}</strong></td><th>ගෙවීමට ඉතිරි හිඟ මුදල</th><td class="num"><strong>LKR ${tData.balanceDue.toLocaleString()}</strong></td></tr>
       </table>
 
-      <h2>4. ගෙවීම් පිළිබඳ සත්‍යාපන සටහන (Payment Verification Note)</h2>
+      <h2>4. ගෙවීම් පිළිබඳ සටහන හා සත්‍යාපනය (Payment Note & Official Verification)</h2>
       <table>
         <tr><th>සත්‍යාපන තත්ත්වය</th><td><strong>${escapeHtml(statusBadgeText(effectiveStatus))}</strong></td></tr>
-        <tr><th>සත්‍යාපන සටහන</th><td>${escapeHtml(effectiveNote || 'සටහනක් ඇතුළත් කර නැත')}</td></tr>
-        <tr><th>සත්‍යාපනය කළ නිලධාරියා</th><td>${escapeHtml(latestVerification?.verified_by || verifyingOfficer || currentOfficerName)} (${escapeHtml((latestVerification?.verified_at || new Date().toISOString()).slice(0, 10))})</td></tr>
+        <tr><th>සත්‍යාපන ක්‍රමය</th><td>${escapeHtml(
+          latestVerification?.record_stage === 'officer_note'
+            ? 'Subject Officer සටහන (DS අනුමැතියට යොමු කර ඇත)'
+            : latestVerification?.verification_method === 'digital'
+              ? `Digital සත්‍යාපනය (${latestVerification.digital_signature_hash || 'Verified'})`
+              : latestVerification?.verification_method === 'physical'
+                ? `Physical සත්‍යාපනය (${latestVerification.physical_ref || 'File Signed'})`
+                : '—'
+        )}</td></tr>
+        <tr><th>සටහන</th><td>${escapeHtml(effectiveNote || 'සටහනක් ඇතුළත් කර නැත')}</td></tr>
+        <tr><th>නිලධාරියා</th><td>${escapeHtml(latestVerification?.verified_by || verifyingOfficer || currentOfficerName)} (${escapeHtml((latestVerification?.verified_at || new Date().toISOString()).slice(0, 10))})</td></tr>
       </table>
 
       <br/><br/>
@@ -379,11 +461,20 @@ export function PaymentVerificationView({
             <p className="mt-0.5 text-xs text-violet-700/80 dark:text-violet-300">
               {pickLang(
                 lang,
-                'NIC අංකය හෝ නමේ කොටසක් ඇතුළත් කර එම පුද්ගලයාගේ සියලුම වන්දි, පොලී සහ ගෙවීම් පරීක්ෂා කර සත්‍යාපන සටහන් හා වාර්තා සකසන්න.',
-                'NIC எண் அல்லது பெயரின் பகுதியை உள்ளிட்டு அனைத்துக் கொடுப்பனவுகளையும் சரிபார்த்து அறிக்கை உருவாக்கவும்.',
-                'Enter NIC or partial name to inspect every linked compensation, interest, and payment, add a verification note, and export Word/PDF.'
+                'NIC හෝ නමේ කොටසක් මඟින් ගෙවීම් පරීක්ෂා කරන්න. Subject Officer හට සටහන් එක් කළ හැකි අතර, අවසන් සත්‍යාපනය (Digital හෝ Physical) ප්‍රාදේශීය ලේකම් හෝ සහකාර ප්‍රා.ලේ. මඟින් සිදු කෙරේ. සියලු නිලධාරීන්ට සියල්ල බැලීමට හැක.',
+                'NIC மூலம் கொடுப்பனவுகளைச் சரிபார்க்கவும். பாட அலுவலர் குறிப்புகளைச் சேர்க்கலாம்; பிரதேச செயலாளர் / உதவிப் பிரதேச செயலாளர் Digital அல்லது Physical சரிபார்ப்பை வழங்குவர்.',
+                'Subject Officer adds verification notes; Divisional Secretary / Asst. DS performs Digital or Physical verification. Viewable by all officers.'
               )}
             </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+            <span className="rounded-lg bg-violet-100 px-2.5 py-1 text-violet-900 dark:bg-violet-900/70 dark:text-amber-200">
+              {isSubjectOfficer
+                ? pickLang(lang, 'ඔබගේ කාර්යභාරය: සටහන් එක් කිරීම (Subject Officer)', 'பங்கு: குறிப்பு சேர்த்தல்', 'Your Role: Add Note (Subject Officer)')
+                : isDsOrAds
+                  ? pickLang(lang, 'ඔබගේ කාර්යභාරය: Digital / Physical සත්‍යාපනය (DS / Asst. DS)', 'பங்கு: DS / Asst. DS சரிபார்ப்பு', 'Your Role: Digital / Physical Verification')
+                  : pickLang(lang, 'ඔබගේ කාර්යභාරය: පූර්ණ බැලීම (View Only)', 'பங்கு: பார்வை மட்டும்', 'Your Role: Full View Only')}
+            </span>
           </div>
         </div>
 
@@ -638,112 +729,305 @@ export function PaymentVerificationView({
               </div>
               <div className="mt-8 grid grid-cols-2 gap-10 pt-8 text-xs text-black">
                 <div className="border-t border-black pt-1.5">සත්‍යාපනය කළ නිලධාරි</div>
-                <div className="border-t border-black pt-1.5">ප්‍රාදේශීය ලේකම් / අනුමත නිලධාරි – මාතර</div>
+                <div className="border-t border-black pt-1.5">ප්‍රාදේශීය ලේකම් / අනුමත නිලධාරි – {officeSettings.office_name_si}</div>
               </div>
             </div>
           </section>
 
-          {/* Interactive Verification Note Entry Form (Hidden on Print) */}
+          {/* Interactive Role-Separated Verification Form + Full History (Hidden on Print) */}
           <section className="no-print grid grid-cols-1 gap-6 lg:grid-cols-12">
-            <form onSubmit={handleSaveNote} className="royal-glass rounded-2xl p-5 lg:col-span-6 space-y-4">
-              <div className="border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
-                <h4 className="flex items-center gap-2 text-sm font-bold text-violet-950 dark:text-white">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                  {pickLang(
-                    lang,
-                    'ගෙවීම් පිළිබඳ සත්‍යාපන සටහනක් එක් කරන්න',
-                    'கொடுப்பனவு சரிபார்ப்பு குறிப்பைச் சேர்க்கவும்',
-                    'Add Payment Verification Note'
-                  )}
-                </h4>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-violet-900 dark:text-violet-200">
-                    {pickLang(lang, 'සත්‍යාපන තත්ත්වය', 'சரிபார்ப்பு நிலை', 'Verification Status')}
-                  </label>
-                  <select
-                    value={verificationStatus}
-                    onChange={(e) =>
-                      setVerificationStatus(e.target.value as PaymentVerificationRecord['verification_status'])
-                    }
-                    className="w-full rounded-xl border border-violet-200 bg-white/95 px-3 py-2 text-xs font-semibold text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                  >
-                    <option value="Verified">
-                      {pickLang(lang, 'සත්‍යාපනය කරන ලදී (Verified)', 'சரிபார்க்கப்பட்டது', 'Verified — Records Match')}
-                    </option>
-                    <option value="Pending Check">
-                      {pickLang(lang, 'වැඩිදුර පරීක්ෂාවට (Pending)', 'மேலதிக சரிபார்ப்பு', 'Pending Further Check')}
-                    </option>
-                    <option value="Discrepancy Found">
-                      {pickLang(lang, 'විෂමතාවක් ඇත (Discrepancy)', 'முரண்பாடு உள்ளது', 'Discrepancy Found')}
-                    </option>
-                  </select>
+            {isSubjectOfficer ? (
+              <form onSubmit={handleSaveNote} className="royal-glass rounded-2xl p-5 lg:col-span-6 space-y-4">
+                <div className="border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+                  <h4 className="flex items-center gap-2 text-sm font-bold text-violet-950 dark:text-white">
+                    <ClipboardCheck className="h-4 w-4 text-violet-600 dark:text-amber-400" />
+                    {pickLang(
+                      lang,
+                      'ගෙවීම් සත්‍යාපනයට සටහන් එක් කිරීම (Subject Officer)',
+                      'கொடுப்பனவு சரிபார்ப்பிற்கு குறிப்பு சேர்த்தல் (Subject Officer)',
+                      'Add Payment Verification Note (Subject Officer)'
+                    )}
+                  </h4>
+                  <p className="mt-1 text-[11px] text-violet-700/80 dark:text-violet-300">
+                    {pickLang(
+                      lang,
+                      'Subject Officer විසින් ගෙවීම් පරීක්ෂා කර සටහන ඇතුළත් කළ පසු, අවසන් සත්‍යාපනය ප්‍රාදේශීය ලේකම් හෝ සහකාර ප්‍රා.ලේ. විසින් සිදු කරනු ඇත.',
+                      'குறிப்பைச் சேர்த்த பின் DS / Asst. DS இறுதிச் சரிபார்ப்பை வழங்குவர்.',
+                      'Notes prepared here are reviewed and officially verified (Digital or Physical) by DS / Asst. DS.'
+                    )}
+                  </p>
                 </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-violet-900 dark:text-violet-200">
+                      {pickLang(lang, 'සටහන් තත්ත්වය', 'குறிப்பு நிலை', 'Note Flag')}
+                    </label>
+                    <select
+                      value={verificationStatus === 'Verified' ? 'Pending Check' : verificationStatus}
+                      onChange={(e) =>
+                        setVerificationStatus(e.target.value as PaymentVerificationRecord['verification_status'])
+                      }
+                      className="w-full rounded-xl border border-violet-200 bg-white/95 px-3 py-2 text-xs font-semibold text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                    >
+                      <option value="Pending Check">
+                        {pickLang(
+                          lang,
+                          'ප්‍රා.ලේ. / සහ.ප්‍රා.ලේ. සත්‍යාපනයට යොමු කරන්න',
+                          'DS / Asst. DS சரிபார்ப்புக்கு அனுப்புக',
+                          'Ready for DS / Asst. DS Verification'
+                        )}
+                      </option>
+                      <option value="Discrepancy Found">
+                        {pickLang(lang, 'විෂමතාවක් / අඩුපාඩුවක් සටහන් කරන්න', 'முரண்பாடு உள்ளது', 'Flag Discrepancy Found')}
+                      </option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-violet-900 dark:text-violet-200">
+                      {pickLang(lang, 'සටහන තබන නිලධාරියා', 'குறிப்பு இடுபவர்', 'Prepared By (Subject Officer)')}
+                    </label>
+                    <input
+                      type="text"
+                      value={verifyingOfficer}
+                      onChange={(e) => setVerifyingOfficer(e.target.value)}
+                      className="w-full rounded-xl border border-violet-200 bg-white/95 px-3 py-2 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                    />
+                  </div>
+                </div>
+
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-violet-900 dark:text-violet-200">
-                    {pickLang(lang, 'සත්‍යාපනය කරන නිලධාරියා', 'சரிபார்க்கும் அலுவலர்', 'Verifying Officer')}
+                    {pickLang(
+                      lang,
+                      'ගෙවීම් පිළිබඳ විෂය නිලධාරි සටහන (Officer Note)',
+                      'பாட அலுவலர் குறிப்பு',
+                      'Subject Officer Note for Verification'
+                    )}
                   </label>
-                  <input
-                    type="text"
-                    value={verifyingOfficer}
-                    onChange={(e) => setVerifyingOfficer(e.target.value)}
-                    className="w-full rounded-xl border border-violet-200 bg-white/95 px-3 py-2 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                  <textarea
+                    rows={3}
+                    required
+                    value={verificationNote}
+                    onChange={(e) => setVerificationNote(e.target.value)}
+                    placeholder={pickLang(
+                      lang,
+                      'උදා: වවුචර අංක හා බැංකු ලදුපත් පරීක්ෂා කර සටහන ඉදිරිපත් කරමි. ප්‍රාදේශීය ලේකම් සත්‍යාපනය සඳහා යොමු කෙරේ.',
+                      'வவுச்சர் மற்றும் வங்கிப் பற்றுச்சீட்டுகள் சரிபார்க்கப்பட்டு அனுப்பப்படுகின்றன...',
+                      'e.g. Vouchers and bank slips checked and attached for DS / Asst. DS verification...'
+                    )}
+                    className="w-full rounded-xl border border-violet-200 bg-white/95 p-3 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
                   />
                 </div>
-              </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-violet-900 dark:text-violet-200">
+                {savedFeedback && (
+                  <p className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900 dark:border-emerald-700/60 dark:bg-emerald-950/60 dark:text-emerald-200">
+                    {savedFeedback}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={!canVerify || !verificationNote.trim()}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-700 to-purple-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:opacity-95 disabled:opacity-45"
+                >
+                  <ClipboardCheck className="h-4 w-4" />
                   {pickLang(
                     lang,
-                    'ගෙවීම් පිළිබඳ සත්‍යාපන සටහන (Verification Note)',
-                    'கொடுப்பனவு சரிபார்ப்பு குறிப்பு',
-                    'Payment Verification Note'
+                    'සත්‍යාපන සටහන එක් කරන්න (Subject Officer)',
+                    'குறிப்பைச் சேமி (Subject Officer)',
+                    'Save Note for DS / Asst. DS Verification'
                   )}
-                </label>
-                <textarea
-                  rows={3}
-                  required
-                  value={verificationNote}
-                  onChange={(e) => setVerificationNote(e.target.value)}
-                  placeholder={pickLang(
-                    lang,
-                    'උදා: වවුචර අංක හා බැංකු ලදුපත් පරීක්ෂා කර සියලු වන්දි සහ පොලී ගෙවීම් නිවැරදි බව සත්‍යාපනය කරන ලදී.',
-                    'வவுச்சர் மற்றும் வங்கிப் பற்றுச்சீட்டுகள் சரிபார்க்கப்பட்டன...',
-                    'e.g. Vouchers and payment receipts checked; compensation and net interest amounts verified accurately.'
-                  )}
-                  className="w-full rounded-xl border border-violet-200 bg-white/95 p-3 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                />
-              </div>
+                </button>
+              </form>
+            ) : isDsOrAds ? (
+              <form onSubmit={handleSaveNote} className="royal-glass rounded-2xl p-5 lg:col-span-6 space-y-4">
+                <div className="border-b border-emerald-200/80 pb-3 dark:border-emerald-500/30">
+                  <h4 className="flex items-center gap-2 text-sm font-bold text-emerald-950 dark:text-emerald-200">
+                    <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                    {pickLang(
+                      lang,
+                      'ගෙවීම් නිල සත්‍යාපනය — ප්‍රාදේශීය ලේකම් / සහකාර ප්‍රා.ලේ.',
+                      'அதிகாரபூர்வ கொடுப்பனவு சரிபார்ப்பு — DS / Asst. DS',
+                      'Official Payment Verification — DS / Asst. DS'
+                    )}
+                  </h4>
+                  <p className="mt-1 text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+                    {pickLang(
+                      lang,
+                      'Digital අත්සන මඟින් හෝ භෞතික (Physical) ලේඛන පරීක්ෂාවෙන් නිල සත්‍යාපනය තහවුරු කරන්න.',
+                      'டிஜிட்டல் அல்லது நேரடி (Physical) சரிபார்ப்பு முறையைத் தேர்ந்தெடுக்கவும்.',
+                      'Certify payment accuracy using Digital Verification or Physical File Verification.'
+                    )}
+                  </p>
+                </div>
 
-              {savedFeedback && (
-                <p className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900 dark:border-emerald-700/60 dark:bg-emerald-950/60 dark:text-emerald-200">
-                  {savedFeedback}
-                </p>
-              )}
+                {/* Verification Method: Digital vs Physical */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setVerificationMethod('digital')}
+                    className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-bold transition-all ${
+                      verificationMethod === 'digital'
+                        ? 'border-emerald-600 bg-emerald-50 text-emerald-950 shadow-xs dark:border-emerald-400 dark:bg-emerald-950/60 dark:text-emerald-200'
+                        : 'border-violet-200 bg-white/80 text-violet-900 dark:border-violet-700 dark:bg-violet-950/50 dark:text-violet-200'
+                    }`}
+                  >
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <div>
+                      <div>{pickLang(lang, 'Digital සත්‍යාපනය', 'டிஜிட்டல் சரிபார்ப்பு', 'Digital Verification')}</div>
+                      <div className="text-[10px] font-normal opacity-80">Electronic Seal & Hash</div>
+                    </div>
+                  </button>
 
-              <button
-                type="submit"
-                disabled={!canVerify || !verificationNote.trim()}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:opacity-95 disabled:opacity-45"
-              >
-                <ClipboardCheck className="h-4 w-4" />
-                {pickLang(
-                  lang,
-                  'සත්‍යාපන සටහන සුරකින්න',
-                  'சரிபார்ப்பு குறிப்பைச் சேமி',
-                  'Save Payment Verification Note'
+                  <button
+                    type="button"
+                    onClick={() => setVerificationMethod('physical')}
+                    className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-bold transition-all ${
+                      verificationMethod === 'physical'
+                        ? 'border-amber-600 bg-amber-50 text-amber-950 shadow-xs dark:border-amber-400 dark:bg-amber-950/50 dark:text-amber-200'
+                        : 'border-violet-200 bg-white/80 text-violet-900 dark:border-violet-700 dark:bg-violet-950/50 dark:text-violet-200'
+                    }`}
+                  >
+                    <FileCheck className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div>
+                      <div>{pickLang(lang, 'භෞතික (Physical) සත්‍යාපනය', 'நேரடி (Physical) சரிபார்ப்பு', 'Physical Verification')}</div>
+                      <div className="text-[10px] font-normal opacity-80">Signed Voucher / File Ref</div>
+                    </div>
+                  </button>
+                </div>
+
+                {verificationMethod === 'physical' && (
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-violet-900 dark:text-violet-200">
+                      {pickLang(
+                        lang,
+                        'භෞතික ලිපිගොනු / ලේඛන අංකය (Physical File / Register Ref)',
+                        'நேரடி கோப்பு இலக்கம் (Physical Ref)',
+                        'Physical File / Register Reference No.'
+                      )}
+                    </label>
+                    <input
+                      type="text"
+                      value={physicalRef}
+                      onChange={(e) => setPhysicalRef(e.target.value)}
+                      placeholder="උදා: ගිණුම් ලේඛන පිටු 14 / වවුචර් ගොනුව අත්සන් කළා"
+                      className="w-full rounded-xl border border-amber-300 bg-white/95 px-3 py-2 text-xs text-slate-900 dark:border-amber-600/50 dark:bg-violet-950 dark:text-white"
+                    />
+                  </div>
                 )}
-              </button>
-            </form>
 
-            {/* Saved Verification History for this Claimant */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-violet-900 dark:text-violet-200">
+                      {pickLang(lang, 'සත්‍යාපන තත්ත්වය', 'சரிபார்ப்பு நிலை', 'Verification Decision')}
+                    </label>
+                    <select
+                      value={verificationStatus}
+                      onChange={(e) =>
+                        setVerificationStatus(e.target.value as PaymentVerificationRecord['verification_status'])
+                      }
+                      className="w-full rounded-xl border border-violet-200 bg-white/95 px-3 py-2 text-xs font-semibold text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                    >
+                      <option value="Verified">
+                        {pickLang(lang, 'සත්‍යාපනය කරන ලදී (Verified)', 'சரிபார்க்கப்பட்டது', 'Verified — Approved')}
+                      </option>
+                      <option value="Pending Check">
+                        {pickLang(lang, 'වැඩිදුර පරීක්ෂාවට (Pending)', 'மேலதிக சரிபார்ப்பு', 'Pending Further Check')}
+                      </option>
+                      <option value="Discrepancy Found">
+                        {pickLang(lang, 'විෂමතාවක් ඇත (Discrepancy)', 'முரண்பாடு உள்ளது', 'Discrepancy Found')}
+                      </option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-violet-900 dark:text-violet-200">
+                      {pickLang(lang, 'සත්‍යාපනය කරන නිලධාරියා', 'சரிபார்க்கும் அலுவலர்', 'DS / Asst. DS Officer')}
+                    </label>
+                    <input
+                      type="text"
+                      value={verifyingOfficer}
+                      onChange={(e) => setVerifyingOfficer(e.target.value)}
+                      className="w-full rounded-xl border border-violet-200 bg-white/95 px-3 py-2 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-violet-900 dark:text-violet-200">
+                    {pickLang(lang, 'සත්‍යාපන තීරණ සටහන (Verification Remark)', 'சரிபார்ப்பு குறிப்பு', 'Verification Decision Remark')}
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    value={verificationNote}
+                    onChange={(e) => setVerificationNote(e.target.value)}
+                    placeholder={pickLang(
+                      lang,
+                      'උදා: වවුචර හා විෂය නිලධාරි සටහන් පරීක්ෂා කර ගෙවීම් නිවැරදි බව සත්‍යාපනය කරමි.',
+                      'வவுச்சர் மற்றும் குறிப்புகள் சரிபார்க்கப்பட்டன...',
+                      'e.g. Reviewed vouchers and officer notes; all payments verified accurately.'
+                    )}
+                    className="w-full rounded-xl border border-violet-200 bg-white/95 p-3 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                  />
+                </div>
+
+                {savedFeedback && (
+                  <p className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900 dark:border-emerald-700/60 dark:bg-emerald-950/60 dark:text-emerald-200">
+                    {savedFeedback}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={!canVerify || !verificationNote.trim()}
+                  className={`inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:opacity-95 disabled:opacity-45 ${
+                    verificationMethod === 'digital'
+                      ? 'bg-gradient-to-r from-emerald-600 to-teal-600'
+                      : 'bg-gradient-to-r from-amber-600 to-orange-600'
+                  }`}
+                >
+                  {verificationMethod === 'digital' ? (
+                    <ShieldCheck className="h-4 w-4" />
+                  ) : (
+                    <FileCheck className="h-4 w-4" />
+                  )}
+                  {verificationMethod === 'digital'
+                    ? pickLang(lang, 'Digital සත්‍යාපනය තහවුරු කරන්න', 'டிஜிட்டல் சரிபார்ப்பை சேமி', 'Confirm Digital Verification')
+                    : pickLang(lang, 'භෞතික (Physical) සත්‍යාපනය සුරකින්න', 'நேரடி சரிபார்ப்பை சேமி', 'Save Physical Verification')}
+                </button>
+              </form>
+            ) : (
+              <div className="royal-glass flex flex-col justify-center rounded-2xl p-6 text-xs lg:col-span-6">
+                <div className="flex items-start gap-3 rounded-xl border border-violet-200 bg-violet-50/70 p-4 dark:border-violet-800 dark:bg-violet-950/60">
+                  <Info className="mt-0.5 h-5 w-5 shrink-0 text-violet-700 dark:text-amber-400" />
+                  <div className="space-y-1.5">
+                    <p className="font-bold text-violet-950 dark:text-white">
+                      {pickLang(
+                        lang,
+                        'සියලු නිලධාරීන් සඳහා කියවීමේ / බැලීමේ ප්‍රවේශය',
+                        'அனைத்து அலுவலர்களுக்கான பார்வை அணுகல்',
+                        'Read-Only Officer View Access'
+                      )}
+                    </p>
+                    <p className="leading-relaxed text-violet-800/90 dark:text-violet-300">
+                      {pickLang(
+                        lang,
+                        'මෙම හිමිකරුගේ සියලු වන්දි, පොලී, ගෙවීම්, විෂය නිලධාරි සටහන් සහ ප්‍රාදේශීය ලේකම් / සහකාර ප්‍රා.ලේ. සත්‍යාපන වාර්තා දකුණු පසින් පරීක්ෂා කළ හැක. සටහන් එක් කිරීම Subject Officer මඟින්ද, අවසන් සත්‍යාපනය DS / Asst. DS මඟින්ද සිදු කෙරේ.',
+                        'குறிப்புகளை Subject Officer சேர்ப்பார்; இறுதிச் சரிபார்ப்பை DS / Asst. DS வழங்குவார்.',
+                        'You have full view access to all financial summaries, officer notes, and verification history. Notes are entered by Subject Officer and verified (Digital or Physical) by DS or Asst. DS.'
+                      )}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Saved Notes & Verification History for this Claimant */}
             <div className="royal-glass rounded-2xl p-5 lg:col-span-6">
               <div className="mb-3 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
                 <h4 className="text-sm font-bold text-violet-950 dark:text-white">
-                  {pickLang(lang, 'සත්‍යාපන ඉතිහාසය', 'சரிபார்ப்பு வரலாறு', 'Verification History')}
+                  {pickLang(lang, 'සටහන් සහ සත්‍යාපන ඉතිහාසය', 'குறிப்புகள் & சரிபார்ப்பு வரலாறு', 'Notes & Verification History')}
                 </h4>
                 <span className="font-mono text-xs font-semibold text-violet-700 dark:text-amber-300">
                   {verificationTarget.history.length}
@@ -754,46 +1038,74 @@ export function PaymentVerificationView({
                 <p className="py-8 text-center text-xs text-violet-600 dark:text-violet-300">
                   {pickLang(
                     lang,
-                    'මෙම හිමිකරු සඳහා තවම සත්‍යාපන සටහන් සුරැකී නැත.',
-                    'இன்னும் சரிபார்ப்பு குறிப்புகள் இல்லை.',
-                    'No verification notes recorded for this claimant yet.'
+                    'මෙම හිමිකරු සඳහා තවම සටහන් හෝ සත්‍යාපන සුරැකී නැත.',
+                    'இன்னும் குறிப்புகள் அல்லது சரிபார்ப்புகள் இல்லை.',
+                    'No notes or verification records saved for this claimant yet.'
                   )}
                 </p>
               ) : (
-                <div className="max-h-64 space-y-2.5 overflow-y-auto pr-1">
-                  {verificationTarget.history.map((h) => (
-                    <div
-                      key={h.id}
-                      className="rounded-xl border border-violet-200/70 bg-white/75 p-3 text-xs dark:border-violet-800 dark:bg-violet-950/60"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-bold ${
-                            h.verification_status === 'Verified'
-                              ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200'
-                              : h.verification_status === 'Discrepancy Found'
-                                ? 'bg-rose-100 text-rose-900 dark:bg-rose-500/20 dark:text-rose-200'
-                                : 'bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200'
-                          }`}
-                        >
-                          {h.verification_status === 'Discrepancy Found' ? (
-                            <ShieldAlert className="h-3 w-3" />
-                          ) : (
-                            <CheckCircle2 className="h-3 w-3" />
-                          )}
-                          {statusBadgeText(h.verification_status)}
-                        </span>
-                        <span className="font-mono text-[11px] text-violet-600 dark:text-violet-300">
-                          {h.verified_at.slice(0, 16).replace('T', ' ')}
-                        </span>
+                <div className="max-h-72 space-y-2.5 overflow-y-auto pr-1">
+                  {verificationTarget.history.map((h) => {
+                    const isOfficerNote = h.record_stage === 'officer_note';
+                    return (
+                      <div
+                        key={h.id}
+                        className="rounded-xl border border-violet-200/70 bg-white/75 p-3 text-xs dark:border-violet-800 dark:bg-violet-950/60"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-bold ${
+                                isOfficerNote
+                                  ? 'bg-violet-100 text-violet-900 dark:bg-violet-800 dark:text-violet-100'
+                                  : h.verification_method === 'physical'
+                                    ? 'bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-200'
+                                    : 'bg-teal-100 text-teal-900 dark:bg-teal-500/20 dark:text-teal-200'
+                              }`}
+                            >
+                              {isOfficerNote
+                                ? 'Subject Officer සටහන'
+                                : h.verification_method === 'physical'
+                                  ? 'Physical සත්‍යාපනය (DS/ADS)'
+                                  : 'Digital සත්‍යාපනය (DS/ADS)'}
+                            </span>
+
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-bold ${
+                                h.verification_status === 'Verified'
+                                  ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200'
+                                  : h.verification_status === 'Discrepancy Found'
+                                    ? 'bg-rose-100 text-rose-900 dark:bg-rose-500/20 dark:text-rose-200'
+                                    : 'bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200'
+                              }`}
+                            >
+                              {h.verification_status === 'Discrepancy Found' ? (
+                                <ShieldAlert className="h-3 w-3" />
+                              ) : (
+                                <CheckCircle2 className="h-3 w-3" />
+                              )}
+                              {statusBadgeText(h.verification_status)}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[11px] text-violet-600 dark:text-violet-300">
+                            {h.verified_at.slice(0, 16).replace('T', ' ')}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 text-violet-950 dark:text-violet-100">{h.verification_note}</p>
+                        {(h.digital_signature_hash || h.physical_ref) && (
+                          <p className="mt-1 font-mono text-[10.5px] font-semibold text-emerald-800 dark:text-emerald-300">
+                            {h.digital_signature_hash
+                              ? `Digital Seal: ${h.digital_signature_hash}`
+                              : `Physical Ref: ${h.physical_ref}`}
+                          </p>
+                        )}
+                        <p className="mt-1 font-mono text-[10px] text-violet-700 dark:text-amber-300">
+                          {h.verified_by} · Paid: LKR {h.total_paid.toLocaleString()} · Due: LKR{' '}
+                          {h.balance_due.toLocaleString()}
+                        </p>
                       </div>
-                      <p className="mt-1.5 text-violet-950 dark:text-violet-100">{h.verification_note}</p>
-                      <p className="mt-1 font-mono text-[10px] text-violet-700 dark:text-amber-300">
-                        {h.verified_by} · Paid: LKR {h.total_paid.toLocaleString()} · Due: LKR{' '}
-                        {h.balance_due.toLocaleString()}
-                      </p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

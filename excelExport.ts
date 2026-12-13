@@ -162,6 +162,11 @@ function createZipUint8Array(files: { name: string; data: Uint8Array }[]): Uint8
   return out;
 }
 
+export function buildZipBlob(files: { name: string; data: Uint8Array }[]): Blob {
+  const bytes = createZipUint8Array(files);
+  return new Blob([bytes.buffer as ArrayBuffer], { type: 'application/zip' });
+}
+
 export function buildXlsxBytes(sheets: SheetInput[]): Uint8Array {
   const encoder = new TextEncoder();
   const safeSheets = sheets.map((s, idx) => ({
@@ -295,6 +300,10 @@ export function buildFullDatasetWorkbook(dataset: LandAcquisitionDataset): Blob 
       'provisions_received_date',
       'ds_deposited_date',
       'receipt_number',
+      'boundary_north',
+      'boundary_east',
+      'boundary_south',
+      'boundary_west',
       'podu_status',
       'allowed_days',
       'period_label',

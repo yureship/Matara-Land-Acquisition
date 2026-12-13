@@ -11,12 +11,14 @@ import {
   PERSON_STATUS_OPTIONS,
   QUARTERLY_PODU_COLUMNS,
   computeSlaDueDate,
+  createDefaultMataraOfficeSettings,
   extractWhtFromNotes,
   formatOptionByLang,
   generateNextParcelId,
   generateNextPersonId,
   isPerson10_1aStatus,
   resolveParcelPoduStatus,
+  resolveOfficeSettings,
   resolveSubStatusDef,
   stageToDefaultPodu,
   type AcquisitionStageCode,
@@ -29,6 +31,7 @@ import {
   type LandPerson,
   type LandProject,
   type Language,
+  type OfficeSettings,
   type ProjectGazetteFile,
   type ProjectStatus,
 } from '../types/landAcquisition';
@@ -351,6 +354,7 @@ function ProjectForm({
   onCancel: () => void;
   onSave: (p: LandProject) => void;
 }) {
+  const office = resolveOfficeSettings(dataset);
   const nextNum = dataset.Land_projects.length + 1;
   const [form, setForm] = useState<LandProject>(
     initial
@@ -363,15 +367,15 @@ function ProjectForm({
         }
       : {
           id: `PRJ-${String(Date.now()).slice(-6)}`,
-          project_code: `MTR/LND/L1/ACQUI/${4000 + nextNum}`,
+          project_code: `${office.ds_division_code || 'DS'}/LND/L1/ACQUI/${4000 + nextNum}`,
           project_name: '',
           project_type: 'B1 - Public Infrastructure',
-          location: 'Matara',
+          location: office.district_name || office.office_name_en || '',
           start_date: new Date().toISOString().slice(0, 10),
           status: 'In Progress',
           created_at: new Date().toISOString(),
           project_description: '',
-          divisional_secretariat: 'Matara',
+          divisional_secretariat: office.district_name || office.office_name_en || '',
           gn_division: gnOptions[0] || '',
           gazette_number: '',
           remarks: '',
@@ -802,6 +806,10 @@ function ParcelForm({
           provisions_received_date: initial.provisions_received_date || '',
           ds_deposited_date: initial.ds_deposited_date || '',
           receipt_number: initial.receipt_number || '',
+          boundary_north: initial.boundary_north || '',
+          boundary_east: initial.boundary_east || '',
+          boundary_south: initial.boundary_south || '',
+          boundary_west: initial.boundary_west || '',
         }
       : {
           id: initialAutoParcelId,
@@ -825,6 +833,10 @@ function ParcelForm({
           provisions_received_date: '',
           ds_deposited_date: '',
           receipt_number: '',
+          boundary_north: '',
+          boundary_east: '',
+          boundary_south: '',
+          boundary_west: '',
           sub_status: BI13_SUB_STATUSES[0].subStatusSi,
           podu_status: BI13_SUB_STATUSES[0].poduStatus,
           allowed_days: BI13_SUB_STATUSES[0].allowedDays,
@@ -1028,6 +1040,75 @@ function ParcelForm({
             onChange={(e) => setForm({ ...form, ds_deposited_date: e.target.value })}
             className={inputCls}
           />
+        </div>
+      </div>
+
+      <div>
+        <label className={labelCls}>
+          {pickLang(
+            lang,
+            'GPS ඛණ්ඩාංක / ස්ථානය (location)',
+            'GPS ஆள்கூறுகள் / இடம் (location)',
+            'GPS Coordinates / Location (lat, lng)'
+          )}
+        </label>
+        <input
+          value={form.location || ''}
+          onChange={(e) => setForm({ ...form, location: e.target.value })}
+          placeholder="5.95124, 80.54218"
+          className={`${inputCls} font-mono`}
+        />
+        <p className="mt-1 text-[10px] text-violet-700/80 dark:text-violet-300/80">
+          {pickLang(
+            lang,
+            'Google Maps හි ඉඩම මත Right-Click කර ලැබෙන ඛණ්ඩාංක (උදා: 5.95124, 80.54218) මෙහි Paste කළ විට සිතියමේ සැබෑ ස්ථානය ස්වයංක්‍රීයව පෙන්වයි.',
+            'Google Maps இல் வலது கிளிக் செய்து பெறும் ஆள்கூறுகளை (எ.கா: 5.95124, 80.54218) இங்கு இட்டால் வரைபடத்தில் சரியான இடம் காட்டப்படும்.',
+            'Paste Google Maps coordinates (e.g. 5.95124, 80.54218) to automatically pin the exact location on the Leaflet map.'
+          )}
+        </p>
+      </div>
+
+      <div className="rounded-xl border border-violet-200/80 bg-violet-50/60 p-3 dark:border-violet-700/60 dark:bg-violet-950/40">
+        <p className="mb-2 text-[11px] font-bold text-violet-950 dark:text-amber-200">
+          {pickLang(lang, 'හතර මායිම් (Four Boundaries)', 'நான்கு எல்லைகள் (Four Boundaries)', 'Four Boundaries (N / E / S / W)')}
+        </p>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div>
+            <label className={labelCls}>{pickLang(lang, 'උතුර (North)', 'வடக்கு (North)', 'North Boundary')}</label>
+            <input
+              value={form.boundary_north || ''}
+              onChange={(e) => setForm({ ...form, boundary_north: e.target.value })}
+              placeholder={pickLang(lang, 'උදා: ප්‍රධාන මාර්ගය / කැබලි අංක ...', 'எ.கா: வீதி / துண்டு ...', 'e.g. Main Road / Lot ...')}
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>{pickLang(lang, 'නැගෙනහිර (East)', 'கிழக்கு (East)', 'East Boundary')}</label>
+            <input
+              value={form.boundary_east || ''}
+              onChange={(e) => setForm({ ...form, boundary_east: e.target.value })}
+              placeholder={pickLang(lang, 'උදා: කැබලි අංක ... / ඉඩම', 'எ.கா: துண்டு ...', 'e.g. Lot ... / Adjoining land')}
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>{pickLang(lang, 'දකුණ (South)', 'தெற்கு (South)', 'South Boundary')}</label>
+            <input
+              value={form.boundary_south || ''}
+              onChange={(e) => setForm({ ...form, boundary_south: e.target.value })}
+              placeholder={pickLang(lang, 'උදා: ඇළ මාර්ගය / කැබලි අංක ...', 'எ.கா: கால்வாய் / துண்டு ...', 'e.g. Canal / Lot ...')}
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>{pickLang(lang, 'බටහිර (West)', 'மேற்கு (West)', 'West Boundary')}</label>
+            <input
+              value={form.boundary_west || ''}
+              onChange={(e) => setForm({ ...form, boundary_west: e.target.value })}
+              placeholder={pickLang(lang, 'උදා: කැබලි අංක ... / ඉඩම', 'எ.கா: துண்டு ...', 'e.g. Lot ... / Adjoining land')}
+              className={inputCls}
+            />
+          </div>
         </div>
       </div>
 
@@ -2398,6 +2479,7 @@ interface NoticePrintModalProps {
   owners: LandPerson[];
   comps: LandCompensation[];
   lang: Language;
+  officeSettings?: OfficeSettings;
   onAfterPrintAdvance10_1a?: (parcel: LandParcel, person?: LandPerson | null) => void;
   onClose: () => void;
 }
@@ -2409,6 +2491,7 @@ export function OfficialNoticePrintModal({
   owners,
   comps,
   lang,
+  officeSettings = createDefaultMataraOfficeSettings(),
   onAfterPrintAdvance10_1a,
   onClose,
 }: NoticePrintModalProps) {
@@ -2472,9 +2555,9 @@ export function OfficialNoticePrintModal({
             <p className="font-semibold text-slate-600">
               {pickLang(
                 lang,
-                'මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය · ඉඩම් අත්පත් කර ගැනීමේ අංශය',
-                'மாத்தறை பிரதேச செயலகம் · காணி சுவீகரிப்பு பிரிவு',
-                'Divisional Secretariat – Matara · Land Acquisition Division'
+                `${officeSettings.office_name_si} · ඉඩම් අත්පත් කර ගැනීමේ අංශය`,
+                `${officeSettings.office_name_ta} · காணி சுவீகரிப்பு பிரிவு`,
+                `${officeSettings.office_name_en} · Land Acquisition Division`
               )}
             </p>
             <h4 className="mt-1 text-base font-bold text-slate-900">
@@ -2515,6 +2598,20 @@ export function OfficialNoticePrintModal({
               <p className="font-mono font-semibold">{parcel.preliminary_plan_no || parcel.surveyPlan || '—'} · {parcel.land_extent}</p>
             </div>
           </div>
+
+          {(parcel.boundary_north || parcel.boundary_east || parcel.boundary_south || parcel.boundary_west) && (
+            <div className="mt-4 border-t border-slate-200 pt-3">
+              <p className="mb-1.5 font-semibold text-slate-700">
+                {pickLang(lang, 'හතර මායිම් (Four Boundaries)', 'நான்கு எல்லைகள்', 'Four Boundaries')}
+              </p>
+              <div className="grid grid-cols-2 gap-2 text-slate-800">
+                <p><span className="font-semibold text-slate-600">{pickLang(lang, 'උතුර:', 'வடக்கு:', 'North:')}</span> {parcel.boundary_north || '—'}</p>
+                <p><span className="font-semibold text-slate-600">{pickLang(lang, 'නැගෙනහිර:', 'கிழக்கு:', 'East:')}</span> {parcel.boundary_east || '—'}</p>
+                <p><span className="font-semibold text-slate-600">{pickLang(lang, 'දකුණ:', 'தெற்கு:', 'South:')}</span> {parcel.boundary_south || '—'}</p>
+                <p><span className="font-semibold text-slate-600">{pickLang(lang, 'බටහිර:', 'மேற்கு:', 'West:')}</span> {parcel.boundary_west || '—'}</p>
+              </div>
+            </div>
+          )}
 
           <div className="mt-4 border-t border-slate-200 pt-3">
             <p className="mb-1.5 font-semibold text-slate-700">
@@ -2568,13 +2665,177 @@ export function AllRegistersWorkbench({
   onDeleteRecord,
 }: AllRegistersWorkbenchProps) {
   const [activeSheet, setActiveSheet] = useState<'person' | 'compensation' | 'interest' | 'payment' | 'audit'>('compensation');
+  const [personNicFilter, setPersonNicFilter] = useState('');
   const [auditProjectFilter, setAuditProjectFilter] = useState('');
   const [auditParcelFilter, setAuditParcelFilter] = useState('');
   const [auditPersonFilter, setAuditPersonFilter] = useState('');
   const [auditUserFilter, setAuditUserFilter] = useState('');
-  const [auditDateMode, setAuditDateMode] = useState<'all' | 'today_onwards'>('all');
 
   const todayIsoDate = useMemo(() => new Date().toISOString().slice(0, 10), []);
+
+  const findParcelForRef = (parcelId?: string) => {
+    const clean = (parcelId || '').trim().toLowerCase();
+    if (!clean) return undefined;
+    return dataset.land_parcel.find(
+      (p) =>
+        (p.id || '').trim().toLowerCase() === clean ||
+        (p.parcel_id || '').trim().toLowerCase() === clean ||
+        (p.parcel_number || '').trim().toLowerCase() === clean
+    );
+  };
+
+  const resolvePersonInfo = (parcelId?: string, personId?: string, personalId?: string) => {
+    const idCandidates = [personalId, personId]
+      .map((v) => (v || '').trim().toLowerCase())
+      .filter(Boolean);
+
+    if (idCandidates.length > 0) {
+      const exactMatches = dataset.Land_person.filter((per) => {
+        const perIds = [per.personal_id, per.person_id, per.id]
+          .map((v) => (v || '').trim().toLowerCase())
+          .filter(Boolean);
+        return idCandidates.some((cid) => perIds.includes(cid));
+      });
+      if (exactMatches.length > 0) {
+        return {
+          name: exactMatches.map((m) => m.person_name).filter(Boolean).join(', ') || '—',
+          nic: exactMatches.map((m) => m.nic_number).filter(Boolean).join(', ') || '—',
+          rawNames: exactMatches.map((m) => (m.person_name || '').toLowerCase()),
+          rawNics: exactMatches.map((m) => (m.nic_number || '').toLowerCase()),
+        };
+      }
+    }
+
+    const pcl = findParcelForRef(parcelId);
+    const parcelNorm = (parcelId || '').trim().toLowerCase();
+    const parcelMatches = dataset.Land_person.filter((per) => {
+      const perParcel = (per.parcel_id || '').trim().toLowerCase();
+      if (!perParcel) return false;
+      if (pcl) {
+        return (
+          perParcel === (pcl.id || '').trim().toLowerCase() ||
+          perParcel === (pcl.parcel_id || '').trim().toLowerCase() ||
+          perParcel === (pcl.parcel_number || '').trim().toLowerCase()
+        );
+      }
+      return perParcel === parcelNorm;
+    });
+
+    if (parcelMatches.length > 0) {
+      return {
+        name: parcelMatches.map((m) => m.person_name).filter(Boolean).join(', ') || '—',
+        nic: parcelMatches.map((m) => m.nic_number).filter(Boolean).join(', ') || '—',
+        rawNames: parcelMatches.map((m) => (m.person_name || '').toLowerCase()),
+        rawNics: parcelMatches.map((m) => (m.nic_number || '').toLowerCase()),
+      };
+    }
+
+    return { name: '—', nic: '—', rawNames: [] as string[], rawNics: [] as string[] };
+  };
+
+  const resolveProjectForParcel = (pcl?: LandParcel, fallbackCode?: string) => {
+    if (pcl?.project_id) {
+      const byId = dataset.Land_projects.find((pr) => pr.id === pcl.project_id);
+      if (byId) return byId;
+    }
+    const codeNorm = (pcl?.project_code || fallbackCode || '').trim().toLowerCase();
+    if (codeNorm) {
+      return dataset.Land_projects.find((pr) => (pr.project_code || '').trim().toLowerCase() === codeNorm);
+    }
+    return undefined;
+  };
+
+  const matchesParcelAndProjectQuery = (
+    q: string,
+    parcelId?: string,
+    explicitProjectCode?: string,
+    explicitProjectName?: string
+  ) => {
+    const pcl = findParcelForRef(parcelId);
+    const proj = resolveProjectForParcel(pcl, explicitProjectCode);
+    const parcelPlanMatch =
+      (pcl?.preliminary_plan_no || '').toLowerCase().includes(q) ||
+      (pcl?.surveyPlan || '').toLowerCase().includes(q) ||
+      (pcl?.parcel_number || '').toLowerCase().includes(q) ||
+      (pcl?.parcel_id || '').toLowerCase().includes(q);
+    const projectMatch =
+      (proj?.project_name || '').toLowerCase().includes(q) ||
+      (proj?.project_code || '').toLowerCase().includes(q) ||
+      (explicitProjectName || '').toLowerCase().includes(q) ||
+      (explicitProjectCode || '').toLowerCase().includes(q);
+    return parcelPlanMatch || projectMatch;
+  };
+
+  const normalizedPersonNicQuery = personNicFilter.trim().toLowerCase();
+
+  const filteredPersons = useMemo(() => {
+    if (!normalizedPersonNicQuery) return dataset.Land_person;
+    return dataset.Land_person.filter(
+      (per) =>
+        (per.person_name || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        (per.nic_number || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        (per.personal_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        (per.person_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        matchesParcelAndProjectQuery(
+          normalizedPersonNicQuery,
+          per.parcel_id,
+          per.project_code,
+          per.project_name
+        )
+    );
+  }, [dataset.Land_person, dataset.land_parcel, dataset.Land_projects, normalizedPersonNicQuery]);
+
+  const filteredComps = useMemo(() => {
+    if (!normalizedPersonNicQuery) return dataset.land_compensation;
+    return dataset.land_compensation.filter((c) => {
+      const info = resolvePersonInfo(c.parcel_id, c.person_id, c.personal_id);
+      return (
+        info.rawNames.some((n) => n.includes(normalizedPersonNicQuery)) ||
+        info.rawNics.some((n) => n.includes(normalizedPersonNicQuery)) ||
+        (c.personal_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        (c.person_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        matchesParcelAndProjectQuery(
+          normalizedPersonNicQuery,
+          c.parcel_id,
+          c.project_code,
+          c.project_name
+        )
+      );
+    });
+  }, [dataset.land_compensation, dataset.Land_person, dataset.land_parcel, dataset.Land_projects, normalizedPersonNicQuery]);
+
+  const filteredInterests = useMemo(() => {
+    if (!normalizedPersonNicQuery) return dataset.land_interest;
+    return dataset.land_interest.filter((intr) => {
+      const info = resolvePersonInfo(intr.parcel_id, intr.person_id, intr.personal_id);
+      return (
+        info.rawNames.some((n) => n.includes(normalizedPersonNicQuery)) ||
+        info.rawNics.some((n) => n.includes(normalizedPersonNicQuery)) ||
+        (intr.personal_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        (intr.person_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        matchesParcelAndProjectQuery(
+          normalizedPersonNicQuery,
+          intr.parcel_id,
+          intr.project_code,
+          intr.project_name
+        )
+      );
+    });
+  }, [dataset.land_interest, dataset.Land_person, dataset.land_parcel, dataset.Land_projects, normalizedPersonNicQuery]);
+
+  const filteredPayments = useMemo(() => {
+    if (!normalizedPersonNicQuery) return dataset.land_payments;
+    return dataset.land_payments.filter((pay) => {
+      const info = resolvePersonInfo(pay.parcel_id, pay.person_id);
+      return (
+        info.rawNames.some((n) => n.includes(normalizedPersonNicQuery)) ||
+        info.rawNics.some((n) => n.includes(normalizedPersonNicQuery)) ||
+        (pay.person_id || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        (pay.payment_reference || '').toLowerCase().includes(normalizedPersonNicQuery) ||
+        matchesParcelAndProjectQuery(normalizedPersonNicQuery, pay.parcel_id)
+      );
+    });
+  }, [dataset.land_payments, dataset.Land_person, dataset.land_parcel, dataset.Land_projects, normalizedPersonNicQuery]);
 
   const filteredAuditLogs = useMemo(() => {
     const pq = auditProjectFilter.trim().toLowerCase();
@@ -2582,10 +2843,6 @@ export function AllRegistersWorkbench({
     const perq = auditPersonFilter.trim().toLowerCase();
     const uq = auditUserFilter.trim().toLowerCase();
     return dataset.audit_log.filter((a) => {
-      if (auditDateMode === 'today_onwards') {
-        const d = (a.created_at || '').slice(0, 10);
-        if (!d || d < todayIsoDate) return false;
-      }
       if (pq) {
         const matchProj =
           (a.project_code || '').toLowerCase().includes(pq) ||
@@ -2615,7 +2872,7 @@ export function AllRegistersWorkbench({
       }
       return true;
     });
-  }, [dataset.audit_log, auditProjectFilter, auditParcelFilter, auditPersonFilter, auditUserFilter, auditDateMode, todayIsoDate]);
+  }, [dataset.audit_log, auditProjectFilter, auditParcelFilter, auditPersonFilter, auditUserFilter]);
 
   const handleExportAuditExcel = () => {
     const headers = [
@@ -2647,7 +2904,8 @@ export function AllRegistersWorkbench({
       a.new_value,
     ]);
     const blob = buildSingleTableWorkbook('audit_logs', headers, rows);
-    downloadBlob(blob, `Matara_Audit_Logs_${todayIsoDate}.xlsx`);
+    const office = resolveOfficeSettings(dataset);
+    downloadBlob(blob, `${office.ds_division_code || 'DS'}_Audit_Logs_${todayIsoDate}.xlsx`);
   };
 
   const tabs: Array<{ id: typeof activeSheet; label: string; count: number }> = [
@@ -2673,7 +2931,7 @@ export function AllRegistersWorkbench({
           <p className="text-xs text-violet-700/80 dark:text-violet-300">
             {canMutate
               ? pickLang(lang, 'Subject Officer: සියලුම වගු වලට දත්ත එක් කිරීම, සංස්කරණය හා මැකීම කළ හැක.', 'Subject Officer: தரவுகளைச் சேர்க்க, திருத்த, நீக்க முடியும்.', 'Subject Officer: Create, edit, and delete across all tables.')
-              : pickLang(lang, 'කියවීමට පමණි (Administrative Officer 2 / Viewer)', 'பார்வைக்கு மட்டும்', 'Read-only inspection mode')}
+              : pickLang(lang, 'කියවීමට පමණි (අධීක්ෂණ නිලධාරී)', 'பார்வைக்கு மட்டும்', 'Read-only inspection mode')}
           </p>
         </div>
 
@@ -2706,6 +2964,43 @@ export function AllRegistersWorkbench({
         ))}
       </div>
 
+      {activeSheet !== 'audit' && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-200/80 bg-violet-50/70 px-3 py-2.5 dark:border-violet-800 dark:bg-violet-950/60">
+          <div className="relative flex-1 min-w-[260px] max-w-xl">
+            <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-violet-400" />
+            <input
+              type="text"
+              value={personNicFilter}
+              onChange={(e) => setPersonNicFilter(e.target.value)}
+              placeholder={pickLang(
+                lang,
+                'ව්‍යාපෘති නම (කොටසක්), පිඹුරු අංකය (කොටසක්), හිමිකරුගේ නම (කොටසක්) හෝ NIC අංකය මගින් සොයන්න...',
+                'திட்டப் பெயர், வரைபட இல., உரிமையாளர் பெயர் அல்லது NIC மூலம் தேடுக...',
+                'Search partial project name, plan no, person name, or NIC...'
+              )}
+              className="w-full rounded-lg border border-violet-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+            />
+          </div>
+          <div className="flex items-center gap-3 text-[11px] text-violet-700 dark:text-violet-300">
+            <span>
+              {activeSheet === 'person' && `${filteredPersons.length} / ${dataset.Land_person.length}`}
+              {activeSheet === 'compensation' && `${filteredComps.length} / ${dataset.land_compensation.length}`}
+              {activeSheet === 'interest' && `${filteredInterests.length} / ${dataset.land_interest.length}`}
+              {activeSheet === 'payment' && `${filteredPayments.length} / ${dataset.land_payments.length}`}
+            </span>
+            {personNicFilter && (
+              <button
+                type="button"
+                onClick={() => setPersonNicFilter('')}
+                className="font-semibold text-amber-700 hover:underline dark:text-amber-300"
+              >
+                {pickLang(lang, 'හිස් කරන්න', 'அழி', 'Clear')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="overflow-x-auto">
         {activeSheet === 'person' && (
           <table className="w-full text-left text-xs">
@@ -2722,43 +3017,51 @@ export function AllRegistersWorkbench({
               </tr>
             </thead>
             <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
-              {dataset.Land_person.map((per) => {
-                const pcl = dataset.land_parcel.find((p) => p.id === per.parcel_id);
-                return (
-                  <tr key={per.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
-                    <td className="px-3 py-2.5 font-mono text-[11px] text-violet-700 dark:text-amber-200">{per.personal_id || per.id}</td>
-                    <td className="px-3 py-2.5 font-semibold text-violet-950 dark:text-white">{per.person_name}</td>
-                    <td className="px-3 py-2.5 font-mono text-violet-800 dark:text-amber-300">{per.nic_number}</td>
-                    <td className="px-3 py-2.5 font-mono text-violet-700 dark:text-violet-200">{pcl?.parcel_id || pcl?.parcel_number || per.parcel_id}</td>
-                    <td className="px-3 py-2.5 text-violet-800 dark:text-violet-200">
-                      {formatOptionByLang(per.ownership_type, OWNERSHIP_TYPE_OPTIONS, lang)} · {per.ownership_share}
-                    </td>
-                    <td className="px-3 py-2.5 text-violet-900 dark:text-amber-200">
-                      <p className="font-medium">{formatOptionByLang(per.current_status, PERSON_STATUS_OPTIONS, lang)}</p>
-                      {per.status_date && <p className="font-mono text-[10px] text-violet-600 dark:text-violet-300">{per.status_date}</p>}
-                    </td>
-                    <td className="px-3 py-2.5 font-mono text-violet-700 dark:text-violet-300">{per.contact_number}</td>
-                    {canMutate && (
-                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onOpenModal({ entity: 'person', mode: 'edit', record: per })}
-                          className="mr-2 inline-flex items-center gap-1 text-violet-700 hover:underline dark:text-amber-300"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteRecord('person', per.id, per.person_name)}
-                          className="inline-flex items-center gap-1 text-rose-600 hover:underline dark:text-rose-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+              {filteredPersons.length === 0 ? (
+                <tr>
+                  <td colSpan={canMutate ? 8 : 7} className="px-3 py-6 text-center text-violet-500">
+                    {pickLang(lang, 'සෙවුමට ගැළපෙන හිමිකරුවන් හමු නොවීය.', 'பொருந்தும் உரிமையாளர்கள் இல்லை.', 'No claimants match the search.')}
+                  </td>
+                </tr>
+              ) : (
+                filteredPersons.map((per) => {
+                  const pcl = findParcelForRef(per.parcel_id);
+                  return (
+                    <tr key={per.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
+                      <td className="px-3 py-2.5 font-mono text-[11px] text-violet-700 dark:text-amber-200">{per.personal_id || per.id}</td>
+                      <td className="px-3 py-2.5 font-semibold text-violet-950 dark:text-white">{per.person_name}</td>
+                      <td className="px-3 py-2.5 font-mono text-violet-800 dark:text-amber-300">{per.nic_number}</td>
+                      <td className="px-3 py-2.5 font-mono text-violet-700 dark:text-violet-200">{pcl?.parcel_id || pcl?.parcel_number || per.parcel_id}</td>
+                      <td className="px-3 py-2.5 text-violet-800 dark:text-violet-200">
+                        {formatOptionByLang(per.ownership_type, OWNERSHIP_TYPE_OPTIONS, lang)} · {per.ownership_share}
                       </td>
-                    )}
-                  </tr>
-                );
-              })}
+                      <td className="px-3 py-2.5 text-violet-900 dark:text-amber-200">
+                        <p className="font-medium">{formatOptionByLang(per.current_status, PERSON_STATUS_OPTIONS, lang)}</p>
+                        {per.status_date && <p className="font-mono text-[10px] text-violet-600 dark:text-violet-300">{per.status_date}</p>}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-violet-700 dark:text-violet-300">{per.contact_number}</td>
+                      {canMutate && (
+                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => onOpenModal({ entity: 'person', mode: 'edit', record: per })}
+                            className="mr-2 inline-flex items-center gap-1 text-violet-700 hover:underline dark:text-amber-300"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteRecord('person', per.id, per.person_name)}
+                            className="inline-flex items-center gap-1 text-rose-600 hover:underline dark:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         )}
@@ -2768,7 +3071,9 @@ export function AllRegistersWorkbench({
             <thead>
               <tr className="border-b border-violet-200/70 text-violet-700 dark:border-violet-800 dark:text-violet-300">
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'බිම් කොටස', 'காணி', 'Parcel')}</th>
-                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'හිමිකරු ID', 'உரிமையாளர்', 'Person')}</th>
+                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'හිමිකරු ID', 'உரிமையாளர் ID', 'Person ID')}</th>
+                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'හිමිකරුගේ නම', 'பெயர்', 'Person Name')}</th>
+                <th className="px-3 py-2 font-semibold">NIC</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'ඉඩම් වටිනාකම', 'காணி', 'Land (LKR)')}</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'ගොඩනැගිලි/බෝග', 'கட்டிடம்/பயிர்', 'Bldg + Crop')}</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'මුළු වන්දිය', 'மொத்த நட்டஈடு', 'Total (LKR)')}</th>
@@ -2778,42 +3083,53 @@ export function AllRegistersWorkbench({
               </tr>
             </thead>
             <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
-              {dataset.land_compensation.map((c) => {
-                const pcl = dataset.land_parcel.find((p) => p.id === c.parcel_id);
-                return (
-                  <tr key={c.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
-                    <td className="px-3 py-2.5 font-mono font-semibold text-violet-950 dark:text-white">{pcl?.parcel_id || pcl?.parcel_number || c.parcel_id}</td>
-                    <td className="px-3 py-2.5 font-mono text-[11px] text-violet-700 dark:text-violet-300">{c.personal_id || c.person_id || '—'}</td>
-                    <td className="px-3 py-2.5 font-mono tabular-nums text-violet-800 dark:text-violet-200">{c.land_value.toLocaleString()}</td>
-                    <td className="px-3 py-2.5 font-mono tabular-nums text-violet-700 dark:text-violet-300">{(c.building_value + c.crop_value).toLocaleString()}</td>
-                    <td className="px-3 py-2.5 font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                      {c.compensation_amount.toLocaleString()}
-                    </td>
-                    <td className="px-3 py-2.5 text-violet-900 dark:text-amber-200">
-                      {formatOptionByLang(c.current_status, COMPENSATION_STATUS_OPTIONS, lang)}
-                    </td>
-                    <td className="px-3 py-2.5 font-mono text-violet-700 dark:text-violet-300">{c.voucher_number || '—'}</td>
-                    {canMutate && (
-                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onOpenModal({ entity: 'compensation', mode: 'edit', record: c })}
-                          className="mr-2 inline-flex items-center text-violet-700 hover:underline dark:text-amber-300"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteRecord('compensation', c.id, c.id)}
-                          className="inline-flex items-center text-rose-600 hover:underline dark:text-rose-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+              {filteredComps.length === 0 ? (
+                <tr>
+                  <td colSpan={canMutate ? 10 : 9} className="px-3 py-6 text-center text-violet-500">
+                    {pickLang(lang, 'සෙවුමට ගැළපෙන වන්දි දත්ත හමු නොවීය.', 'பொருந்தும் நட்டஈடு தரவுகள் இல்லை.', 'No compensation records match the search.')}
+                  </td>
+                </tr>
+              ) : (
+                filteredComps.map((c) => {
+                  const pcl = findParcelForRef(c.parcel_id);
+                  const personInfo = resolvePersonInfo(c.parcel_id, c.person_id, c.personal_id);
+                  return (
+                    <tr key={c.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
+                      <td className="px-3 py-2.5 font-mono font-semibold text-violet-950 dark:text-white">{pcl?.parcel_id || pcl?.parcel_number || c.parcel_id}</td>
+                      <td className="px-3 py-2.5 font-mono text-[11px] text-violet-700 dark:text-violet-300">{c.personal_id || c.person_id || '—'}</td>
+                      <td className="px-3 py-2.5 font-semibold text-violet-950 dark:text-white">{personInfo.name}</td>
+                      <td className="px-3 py-2.5 font-mono text-violet-800 dark:text-amber-300">{personInfo.nic}</td>
+                      <td className="px-3 py-2.5 font-mono tabular-nums text-violet-800 dark:text-violet-200">{c.land_value.toLocaleString()}</td>
+                      <td className="px-3 py-2.5 font-mono tabular-nums text-violet-700 dark:text-violet-300">{(c.building_value + c.crop_value).toLocaleString()}</td>
+                      <td className="px-3 py-2.5 font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {c.compensation_amount.toLocaleString()}
                       </td>
-                    )}
-                  </tr>
-                );
-              })}
+                      <td className="px-3 py-2.5 text-violet-900 dark:text-amber-200">
+                        {formatOptionByLang(c.current_status, COMPENSATION_STATUS_OPTIONS, lang)}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-violet-700 dark:text-violet-300">{c.voucher_number || '—'}</td>
+                      {canMutate && (
+                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => onOpenModal({ entity: 'compensation', mode: 'edit', record: c })}
+                            className="mr-2 inline-flex items-center text-violet-700 hover:underline dark:text-amber-300"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteRecord('compensation', c.id, c.id)}
+                            className="inline-flex items-center text-rose-600 hover:underline dark:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         )}
@@ -2823,7 +3139,9 @@ export function AllRegistersWorkbench({
             <thead>
               <tr className="border-b border-violet-200/70 text-violet-700 dark:border-violet-800 dark:text-violet-300">
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'බිම් කොටස', 'காணி', 'Parcel')}</th>
-                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'හිමිකරු ID', 'உரிமையாளர்', 'Person')}</th>
+                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'හිමිකරු ID', 'உரிமையாளர் ID', 'Person ID')}</th>
+                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'හිමිකරුගේ නම', 'பெயர்', 'Person Name')}</th>
+                <th className="px-3 py-2 font-semibold">NIC</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'දිනය / කාල සීමාව', 'திகதி / காலம்', 'Period / Valuation')}</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'මුළු පොලී (LKR)', 'மொத்த வட்டி', 'Gross (LKR)')}</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'රඳවා ගැනීමේ බද්ද', 'வரி', 'WHT Tax')}</th>
@@ -2834,54 +3152,65 @@ export function AllRegistersWorkbench({
               </tr>
             </thead>
             <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
-              {dataset.land_interest.map((intr) => {
-                const pcl = dataset.land_parcel.find((p) => p.id === intr.parcel_id);
-                const amt = intr.interest_amount || intr.compensation_amount || 0;
-                const wht = intr.withholding_tax_amount ?? extractWhtFromNotes(intr.notes).taxAmount;
-                const netAmt = intr.net_interest_amount ?? Math.max(0, amt - wht);
-                return (
-                  <tr key={intr.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
-                    <td className="px-3 py-2.5 font-mono font-semibold text-violet-950 dark:text-white">{pcl?.parcel_id || pcl?.parcel_number || intr.parcel_id}</td>
-                    <td className="px-3 py-2.5 font-mono text-[11px] text-violet-700 dark:text-violet-300">{intr.personal_id || intr.person_id || '—'}</td>
-                    <td className="px-3 py-2.5 font-mono tabular-nums text-violet-700 dark:text-violet-200">
-                      {intr.interest_period_from || intr.valuation_date || '—'} → {intr.interest_period_to || intr.status_date || '—'}
-                    </td>
-                    <td className="px-3 py-2.5 font-mono font-bold tabular-nums text-violet-950 dark:text-white">
-                      {amt.toLocaleString()}
-                    </td>
-                    <td className="px-3 py-2.5 font-mono tabular-nums text-rose-700 dark:text-rose-300">
-                      {wht > 0 ? `${wht.toLocaleString()} (${intr.withholding_tax_rate ?? extractWhtFromNotes(intr.notes).rate}%)` : '—'}
-                    </td>
-                    <td className="px-3 py-2.5 font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
-                      {netAmt.toLocaleString()}
-                    </td>
-                    <td className="px-3 py-2.5 font-mono text-violet-700 dark:text-violet-300">
-                      {intr.voucher_number || '—'}
-                    </td>
-                    <td className="px-3 py-2.5 text-violet-800 dark:text-violet-200">
-                      {formatOptionByLang(intr.current_status, INTEREST_STATUS_OPTIONS, lang)}
-                    </td>
-                    {canMutate && (
-                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onOpenModal({ entity: 'interest', mode: 'edit', record: intr })}
-                          className="mr-2 inline-flex items-center text-violet-700 hover:underline dark:text-amber-300"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteRecord('interest', intr.id, intr.id)}
-                          className="inline-flex items-center text-rose-600 hover:underline dark:text-rose-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+              {filteredInterests.length === 0 ? (
+                <tr>
+                  <td colSpan={canMutate ? 11 : 10} className="px-3 py-6 text-center text-violet-500">
+                    {pickLang(lang, 'සෙවුමට ගැළපෙන පොලී දත්ත හමු නොවීය.', 'பொருந்தும் வட்டி தரவுகள் இல்லை.', 'No interest records match the search.')}
+                  </td>
+                </tr>
+              ) : (
+                filteredInterests.map((intr) => {
+                  const pcl = findParcelForRef(intr.parcel_id);
+                  const personInfo = resolvePersonInfo(intr.parcel_id, intr.person_id, intr.personal_id);
+                  const amt = intr.interest_amount || intr.compensation_amount || 0;
+                  const wht = intr.withholding_tax_amount ?? extractWhtFromNotes(intr.notes).taxAmount;
+                  const netAmt = intr.net_interest_amount ?? Math.max(0, amt - wht);
+                  return (
+                    <tr key={intr.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
+                      <td className="px-3 py-2.5 font-mono font-semibold text-violet-950 dark:text-white">{pcl?.parcel_id || pcl?.parcel_number || intr.parcel_id}</td>
+                      <td className="px-3 py-2.5 font-mono text-[11px] text-violet-700 dark:text-violet-300">{intr.personal_id || intr.person_id || '—'}</td>
+                      <td className="px-3 py-2.5 font-semibold text-violet-950 dark:text-white">{personInfo.name}</td>
+                      <td className="px-3 py-2.5 font-mono text-violet-800 dark:text-amber-300">{personInfo.nic}</td>
+                      <td className="px-3 py-2.5 font-mono tabular-nums text-violet-700 dark:text-violet-200">
+                        {intr.interest_period_from || intr.valuation_date || '—'} → {intr.interest_period_to || intr.status_date || '—'}
                       </td>
-                    )}
-                  </tr>
-                );
-              })}
+                      <td className="px-3 py-2.5 font-mono font-bold tabular-nums text-violet-950 dark:text-white">
+                        {amt.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono tabular-nums text-rose-700 dark:text-rose-300">
+                        {wht > 0 ? `${wht.toLocaleString()} (${intr.withholding_tax_rate ?? extractWhtFromNotes(intr.notes).rate}%)` : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
+                        {netAmt.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-violet-700 dark:text-violet-300">
+                        {intr.voucher_number || '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-violet-800 dark:text-violet-200">
+                        {formatOptionByLang(intr.current_status, INTEREST_STATUS_OPTIONS, lang)}
+                      </td>
+                      {canMutate && (
+                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => onOpenModal({ entity: 'interest', mode: 'edit', record: intr })}
+                            className="mr-2 inline-flex items-center text-violet-700 hover:underline dark:text-amber-300"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteRecord('interest', intr.id, intr.id)}
+                            className="inline-flex items-center text-rose-600 hover:underline dark:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         )}
@@ -2892,6 +3221,8 @@ export function AllRegistersWorkbench({
               <tr className="border-b border-violet-200/70 text-violet-700 dark:border-violet-800 dark:text-violet-300">
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'යොමුව', 'குறிப்பு', 'Reference')}</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'බිම් කොටස', 'காணி', 'Parcel')}</th>
+                <th className="px-3 py-2 font-semibold">{pickLang(lang, 'හිමිකරුගේ නම', 'பெயர்', 'Person Name')}</th>
+                <th className="px-3 py-2 font-semibold">NIC</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'වර්ගය', 'வகை', 'Type')}</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'මුදල (LKR)', 'தொகை', 'Amount (LKR)')}</th>
                 <th className="px-3 py-2 font-semibold">{pickLang(lang, 'දිනය', 'திகதி', 'Date')}</th>
@@ -2900,48 +3231,59 @@ export function AllRegistersWorkbench({
               </tr>
             </thead>
             <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
-              {dataset.land_payments.map((pay) => {
-                const pcl = dataset.land_parcel.find((p) => p.id === pay.parcel_id);
-                return (
-                  <tr key={pay.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
-                    <td className="px-3 py-2.5 font-mono font-semibold text-violet-950 dark:text-white">{pay.payment_reference}</td>
-                    <td className="px-3 py-2.5 font-mono text-violet-700 dark:text-violet-200">{pcl?.parcel_number || pay.parcel_id}</td>
-                    <td className="px-3 py-2.5 text-violet-800 dark:text-amber-300">{pay.payment_type}</td>
-                    <td className="px-3 py-2.5 font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                      {pay.amount.toLocaleString()}
-                    </td>
-                    <td className="px-3 py-2.5 font-mono tabular-nums text-violet-700 dark:text-violet-300">{pay.payment_date}</td>
-                    <td className="px-3 py-2.5 text-violet-800 dark:text-violet-200">{pay.payment_method}</td>
-                    {canMutate && (
-                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onOpenModal({ entity: 'payment', mode: 'edit', record: pay })}
-                          className="mr-2 inline-flex items-center text-violet-700 hover:underline dark:text-amber-300"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteRecord('payment', pay.id, pay.payment_reference)}
-                          className="inline-flex items-center text-rose-600 hover:underline dark:text-rose-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+              {filteredPayments.length === 0 ? (
+                <tr>
+                  <td colSpan={canMutate ? 9 : 8} className="px-3 py-6 text-center text-violet-500">
+                    {pickLang(lang, 'සෙවුමට ගැළපෙන ගෙවීම් දත්ත හමු නොවීය.', 'பொருந்தும் கொடுப்பனவு தரவுகள் இல்லை.', 'No payment records match the search.')}
+                  </td>
+                </tr>
+              ) : (
+                filteredPayments.map((pay) => {
+                  const pcl = findParcelForRef(pay.parcel_id);
+                  const personInfo = resolvePersonInfo(pay.parcel_id, pay.person_id);
+                  return (
+                    <tr key={pay.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
+                      <td className="px-3 py-2.5 font-mono font-semibold text-violet-950 dark:text-white">{pay.payment_reference}</td>
+                      <td className="px-3 py-2.5 font-mono text-violet-700 dark:text-violet-200">{pcl?.parcel_id || pcl?.parcel_number || pay.parcel_id}</td>
+                      <td className="px-3 py-2.5 font-semibold text-violet-950 dark:text-white">{personInfo.name}</td>
+                      <td className="px-3 py-2.5 font-mono text-violet-800 dark:text-amber-300">{personInfo.nic}</td>
+                      <td className="px-3 py-2.5 text-violet-800 dark:text-amber-300">{pay.payment_type}</td>
+                      <td className="px-3 py-2.5 font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {pay.amount.toLocaleString()}
                       </td>
-                    )}
-                  </tr>
-                );
-              })}
+                      <td className="px-3 py-2.5 font-mono tabular-nums text-violet-700 dark:text-violet-300">{pay.payment_date}</td>
+                      <td className="px-3 py-2.5 text-violet-800 dark:text-violet-200">{pay.payment_method}</td>
+                      {canMutate && (
+                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => onOpenModal({ entity: 'payment', mode: 'edit', record: pay })}
+                            className="mr-2 inline-flex items-center text-violet-700 hover:underline dark:text-amber-300"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteRecord('payment', pay.id, pay.payment_reference)}
+                            className="inline-flex items-center text-rose-600 hover:underline dark:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         )}
 
         {activeSheet === 'audit' && (
           <div className="space-y-3">
-            {/* Multi-field Search & Date Filter Bar for Audit Logs */}
+            {/* Multi-field Search Bar for Audit Logs */}
             <div className="rounded-xl border border-violet-200/80 bg-violet-50/70 p-3 dark:border-violet-800 dark:bg-violet-950/60">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_1fr_auto]">
                 <div className="relative">
                   <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-violet-400" />
                   <input
@@ -2973,24 +3315,15 @@ export function AllRegistersWorkbench({
                   placeholder="user_id / username..."
                   className="w-full rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
                 />
-                <div className="flex items-center gap-1.5">
-                  <select
-                    value={auditDateMode}
-                    onChange={(e) => setAuditDateMode(e.target.value as 'all' | 'today_onwards')}
-                    className="flex-1 rounded-lg border border-violet-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                  >
-                    <option value="all">{pickLang(lang, 'සියල්ල (Sheet + අද සිට)', 'அனைத்தும்', 'All (Sheet + Live)')}</option>
-                    <option value="today_onwards">{pickLang(lang, `අද සිට (${todayIsoDate}+)`, `இன்று முதல் (${todayIsoDate}+)`, `Today Onwards (${todayIsoDate}+)`)}</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={handleExportAuditExcel}
-                    className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-amber-400/30 dark:bg-violet-900 dark:text-amber-200"
-                    title="Export filtered audit logs (.xlsx)"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={handleExportAuditExcel}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-violet-300 bg-white px-3 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-50 dark:border-amber-400/30 dark:bg-violet-900 dark:text-amber-200"
+                  title="Export filtered audit logs (.xlsx)"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Excel</span>
+                </button>
               </div>
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-violet-700 dark:text-violet-300">
                 <span>
@@ -3001,7 +3334,7 @@ export function AllRegistersWorkbench({
                     `Showing ${filteredAuditLogs.length} of ${dataset.audit_log.length} audit entries (Google Sheet audit_logs + Live)`
                   )}
                 </span>
-                {(auditProjectFilter || auditParcelFilter || auditPersonFilter || auditUserFilter || auditDateMode !== 'all') && (
+                {(auditProjectFilter || auditParcelFilter || auditPersonFilter || auditUserFilter) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -3009,7 +3342,6 @@ export function AllRegistersWorkbench({
                       setAuditParcelFilter('');
                       setAuditPersonFilter('');
                       setAuditUserFilter('');
-                      setAuditDateMode('all');
                     }}
                     className="font-semibold text-amber-700 hover:underline dark:text-amber-300"
                   >

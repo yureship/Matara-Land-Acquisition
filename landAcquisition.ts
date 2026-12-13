@@ -322,6 +322,9 @@ export interface ProjectGazetteFile {
   mimeType?: string;
   uploadedAt: string;
   uploadedBy: string;
+  archivedToZipAt?: string;
+  archiveZipName?: string;
+  archivedDriveFileId?: string;
 }
 
 // Exact 14-table Google Sheets Schema from Google_sheets_column_names_5898408e.pdf
@@ -374,6 +377,10 @@ export interface LandParcel {
   provisions_received_date?: string;
   ds_deposited_date?: string;
   receipt_number?: string;
+  boundary_north?: string;
+  boundary_east?: string;
+  boundary_south?: string;
+  boundary_west?: string;
   sub_status?: string;
   podu_status?: string;
   allowed_days?: number;
@@ -593,6 +600,13 @@ export interface PaymentVerificationRecord {
   verification_note: string;
   verified_by: string;
   verified_at: string;
+  record_stage?: 'officer_note' | 'ds_verified';
+  verification_method?: 'digital' | 'physical' | '';
+  physical_ref?: string;
+  digital_signature_hash?: string;
+  prepared_by?: string;
+  prepared_by_role?: string;
+  verified_by_role?: string;
 }
 
 export interface LatLngPoint {
@@ -611,6 +625,9 @@ export interface DriveMediaItem {
   uploadedAt: string;
   uploadedBy: string;
   notes?: string;
+  archivedToZipAt?: string;
+  archiveZipName?: string;
+  archivedDriveFileId?: string;
 }
 
 export interface ParcelGisMeta {
@@ -619,7 +636,115 @@ export interface ParcelGisMeta {
   polygon: LatLngPoint[];
   kmlSourceName?: string;
   areaSqMeters?: number;
+  boundaries?: {
+    north?: string;
+    east?: string;
+    south?: string;
+    west?: string;
+  };
   media: DriveMediaItem[];
+}
+
+export type CitizenSubmissionCategory = 'idea' | 'suggestion' | 'objection' | 'complaint' | 'request';
+
+export type CitizenSubmissionStatus =
+  | 'submitted'
+  | 'officer_reviewed'
+  | 'forwarded_to_ds'
+  | 'ds_action_taken'
+  | 'closed';
+
+export interface CitizenSubmissionAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  url?: string;
+  driveFileId?: string;
+  previewDataUrl?: string;
+  uploadedAt: string;
+}
+
+export interface CitizenSubmission {
+  id: string;
+  category: CitizenSubmissionCategory;
+  source: 'public' | 'landowner';
+  submitter_name: string;
+  submitter_nic: string;
+  submitter_phone: string;
+  submitter_email: string;
+  submitter_address?: string;
+  project_code?: string;
+  project_name?: string;
+  parcel_id?: string;
+  parcel_number?: string;
+  subject: string;
+  description: string;
+  attachments: CitizenSubmissionAttachment[];
+  status: CitizenSubmissionStatus;
+  officer_action_note?: string;
+  officer_name?: string;
+  officer_acted_at?: string;
+  forwarded_to_ds_at?: string;
+  ds_decision_note?: string;
+  ds_action_steps?: string;
+  ds_officer_name?: string;
+  ds_acted_at?: string;
+  email_sent_at?: string;
+  email_sent_to?: string;
+  letter_printed_at?: string;
+  created_at: string;
+  updated_at: string;
+  sheet_row?: number;
+}
+
+export const SUBMISSION_CATEGORY_OPTIONS: Array<{
+  value: CitizenSubmissionCategory;
+  labelSi: string;
+  labelTa: string;
+  labelEn: string;
+}> = [
+  { value: 'idea', labelSi: 'අදහස්', labelTa: 'கருத்துகள்', labelEn: 'Ideas' },
+  { value: 'suggestion', labelSi: 'යෝජනා', labelTa: 'பரிந்துரைகள்', labelEn: 'Suggestions' },
+  { value: 'objection', labelSi: 'විරෝධතා', labelTa: 'ஆட்சேபனைகள்', labelEn: 'Objections' },
+  { value: 'complaint', labelSi: 'පැමිණිලි', labelTa: 'முறைப்பாடுகள்', labelEn: 'Complaints' },
+  { value: 'request', labelSi: 'ඉල්ලීම්', labelTa: 'கோரிக்கைகள்', labelEn: 'Requests' },
+];
+
+export interface IssuedDocumentRecord {
+  id: string;
+  doc_kind: 'letter' | 'notice';
+  notice_section_code?: string;
+  notice_section_label?: string;
+  project_id: string;
+  project_code: string;
+  project_name: string;
+  parcel_id: string;
+  parcel_number: string;
+  preliminary_plan_no: string;
+  person_id?: string;
+  person_name?: string;
+  person_nic?: string;
+  my_no: string;
+  your_no?: string;
+  letter_date: string;
+  recipient_name: string;
+  recipient_address: string;
+  subject: string;
+  body_content: string;
+  signatory_title?: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  signature_status?: 'none' | 'pending_ds_sign' | 'digitally_signed';
+  signature_target_role?: 'divisional_secretary' | 'assistant_divisional_secretary' | 'either_ds_ads' | '';
+  forwarded_for_sign_by?: string;
+  forwarded_for_sign_at?: string;
+  signed_by?: string;
+  signed_role?: string;
+  signed_at?: string;
+  digital_signature_hash?: string;
+  digital_signature_note?: string;
+  sheet_row?: number;
 }
 
 export interface LandAcquisitionDataset {
@@ -639,8 +764,42 @@ export interface LandAcquisitionDataset {
   audit_log: AuditLogEntry[];
   payment_verifications?: PaymentVerificationRecord[];
   parcel_gis_media: Record<string, ParcelGisMeta>;
+  citizen_submissions?: CitizenSubmission[];
+  issued_documents?: IssuedDocumentRecord[];
   custom_gn_divisions?: string[];
   custom_statuses?: BI13StatusOption[];
+  office_settings?: OfficeSettings;
+}
+
+export type OfficeLetterheadMode = 'default_matara' | 'custom_text_emblem' | 'custom_image';
+
+export interface OfficeSettings {
+  id: string;
+  is_configured: boolean;
+  office_name_si: string;
+  office_name_ta: string;
+  office_name_en: string;
+  brand_title_si: string;
+  brand_title_ta: string;
+  brand_title_en: string;
+  district_name: string;
+  ds_division_code: string;
+  office_address: string;
+  phone: string;
+  fax: string;
+  email: string;
+  website: string;
+  signatory_default_title: string;
+  drive_root_folder_name: string;
+  map_center_lat: number;
+  map_center_lng: number;
+  gn_divisions: string[];
+  letterhead_mode: OfficeLetterheadMode;
+  letterhead_top_data_url?: string;
+  letterhead_footer_data_url?: string;
+  updated_at?: string;
+  updated_by?: string;
+  sheet_row?: number;
 }
 
 // ============================================================================
@@ -1069,7 +1228,12 @@ export function generateNextPersonId(parcelId: string, existingPersons: LandPers
 export function extractTotalExtentFromRemarks(remarks: string): {
   cleanRemarks: string;
   totalExtent: string;
-  gazetteDriveUrls: Array<{ name: string; url: string }>;
+  gazetteDriveUrls: Array<{
+    name: string;
+    url: string;
+    archivedToZipAt?: string;
+    archiveZipName?: string;
+  }>;
 } {
   let clean = String(remarks || '');
   let totalExtent = '';
@@ -1079,11 +1243,29 @@ export function extractTotalExtentFromRemarks(remarks: string): {
     clean = clean.replace(extentMatch[0], '').trim();
   }
 
-  const gazetteDriveUrls: Array<{ name: string; url: string }> = [];
+  const gazetteDriveUrls: Array<{
+    name: string;
+    url: string;
+    archivedToZipAt?: string;
+    archiveZipName?: string;
+  }> = [];
   const gazRegex = /\[GazetteFile\s*:\s*([^|\]]+)\|\s*([^\]]+)\]/gi;
   let m: RegExpExecArray | null;
   while ((m = gazRegex.exec(clean)) !== null) {
-    gazetteDriveUrls.push({ name: m[1].trim(), url: m[2].trim() });
+    const gName = m[1].trim();
+    const gTarget = m[2].trim();
+    if (gTarget.startsWith('ARCHIVED_ZIP:')) {
+      const rest = gTarget.slice('ARCHIVED_ZIP:'.length);
+      const parts = rest.split('::');
+      gazetteDriveUrls.push({
+        name: gName,
+        url: '',
+        archivedToZipAt: parts[0] || new Date().toISOString().slice(0, 10),
+        archiveZipName: parts[1] || 'ZIP Backup',
+      });
+    } else {
+      gazetteDriveUrls.push({ name: gName, url: gTarget });
+    }
   }
   clean = clean.replace(/\[GazetteFile\s*:[^\]]+\]/gi, '').trim();
 
@@ -1100,7 +1282,9 @@ export function mergeTotalExtentIntoRemarks(
   const ext = String(totalExtent || '').trim();
   if (ext) parts.push(`[මුළු භූමි ප්‍රමාණය: ${ext}]`);
   for (const gf of gazetteFiles || []) {
-    if (gf.url) {
+    if (gf.archivedToZipAt) {
+      parts.push(`[GazetteFile: ${gf.name} | ARCHIVED_ZIP:${gf.archivedToZipAt}::${gf.archiveZipName || 'ZIP Backup'}]`);
+    } else if (gf.url) {
       parts.push(`[GazetteFile: ${gf.name} | ${gf.url}]`);
     }
   }
@@ -1538,6 +1722,32 @@ export function parseExtentToHectares(extentStr: string | number | undefined | n
   return 0;
 }
 
+export function parseLatLngFromLocation(raw?: string): LatLngPoint | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const match = s.match(/(-?\d{1,2}\.\d{3,})\s*[,\s;/|]+\s*(-?\d{1,3}\.\d{3,})/);
+  if (!match) return null;
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return {
+    lat: Number(lat.toFixed(6)),
+    lng: Number(lng.toFixed(6)),
+  };
+}
+
+export function buildPolygonFromCentroid(centroid: LatLngPoint, delta = 0.00022): LatLngPoint[] {
+  const lat = centroid.lat;
+  const lng = centroid.lng;
+  return [
+    { lat: Number((lat - delta).toFixed(6)), lng: Number((lng - delta).toFixed(6)) },
+    { lat: Number((lat - delta).toFixed(6)), lng: Number((lng + delta).toFixed(6)) },
+    { lat: Number((lat + delta).toFixed(6)), lng: Number((lng + delta).toFixed(6)) },
+    { lat: Number((lat + delta).toFixed(6)), lng: Number((lng - delta).toFixed(6)) },
+  ];
+}
+
 export function createEmptyDataset(): LandAcquisitionDataset {
   return {
     Land_projects: [],
@@ -1556,9 +1766,100 @@ export function createEmptyDataset(): LandAcquisitionDataset {
     audit_log: [],
     payment_verifications: [],
     parcel_gis_media: {},
+    citizen_submissions: [],
+    issued_documents: [],
     custom_gn_divisions: [],
     custom_statuses: [],
+    office_settings: createDefaultMataraOfficeSettings(),
   };
 }
+
+export function createDefaultMataraOfficeSettings(): OfficeSettings {
+  return {
+    id: 'default',
+    is_configured: true,
+    office_name_si: 'මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය',
+    office_name_ta: 'மாத்தறை பிரதேச செயலகம்',
+    office_name_en: 'Matara Divisional Secretariat',
+    brand_title_si: 'මාතර ප්‍රා.ලේ. ඉඩම් අත්පත් පද්ධතිය',
+    brand_title_ta: 'மாத்தறை பி.செ. காணி சுவீகரிப்பு',
+    brand_title_en: 'Matara DS Land Acquisition',
+    district_name: 'Matara',
+    ds_division_code: 'MTR',
+    office_address: 'මාතර කඩවත්සතර ප්‍රාදේශීය ලේකම් කාර්යාලය, මාතර',
+    phone: '041-2222238',
+    fax: '041-2233208',
+    email: 'mataradso@gmail.com',
+    website: 'www.matara.ds.gov.lk',
+    signatory_default_title: 'ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි,\nමාතර කඩවත්සතර.',
+    drive_root_folder_name: 'Matara_LA_System',
+    map_center_lat: 5.9485,
+    map_center_lng: 80.5353,
+    gn_divisions: [],
+    letterhead_mode: 'default_matara',
+    letterhead_top_data_url: '',
+    letterhead_footer_data_url: '',
+  };
+}
+
+export function createBlankOfficeSettings(): OfficeSettings {
+  return {
+    id: 'default',
+    is_configured: false,
+    office_name_si: '',
+    office_name_ta: '',
+    office_name_en: '',
+    brand_title_si: 'ප්‍රා.ලේ. ඉඩම් අත්පත් පද්ධතිය',
+    brand_title_ta: 'பிரதேச செயலக காணி சுவீகரிப்பு',
+    brand_title_en: 'DS Land Acquisition System',
+    district_name: '',
+    ds_division_code: 'DS',
+    office_address: '',
+    phone: '',
+    fax: '',
+    email: '',
+    website: '',
+    signatory_default_title: 'ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි.',
+    drive_root_folder_name: 'DS_LA_System',
+    map_center_lat: 7.8731,
+    map_center_lng: 80.7718,
+    gn_divisions: [],
+    letterhead_mode: 'custom_text_emblem',
+    letterhead_top_data_url: '',
+    letterhead_footer_data_url: '',
+  };
+}
+
+export function resolveOfficeSettings(
+  dataset?: Pick<LandAcquisitionDataset, 'office_settings'> | null
+): OfficeSettings {
+  const defaults = createDefaultMataraOfficeSettings();
+  const s = dataset?.office_settings;
+  if (!s) return defaults;
+  return {
+    ...defaults,
+    ...s,
+    office_name_si: s.office_name_si?.trim() || defaults.office_name_si,
+    office_name_ta: s.office_name_ta?.trim() || s.office_name_en?.trim() || defaults.office_name_ta,
+    office_name_en: s.office_name_en?.trim() || defaults.office_name_en,
+    brand_title_si: s.brand_title_si?.trim() || (s.office_name_si?.trim() ? `${s.office_name_si.trim()} · ඉඩම් අත්පත්` : defaults.brand_title_si),
+    brand_title_ta: s.brand_title_ta?.trim() || (s.office_name_ta?.trim() ? `${s.office_name_ta.trim()} · காணி` : defaults.brand_title_ta),
+    brand_title_en: s.brand_title_en?.trim() || (s.office_name_en?.trim() ? `${s.office_name_en.trim()} · Land Acquisition` : defaults.brand_title_en),
+    district_name: s.district_name?.trim() || defaults.district_name,
+    ds_division_code: s.ds_division_code?.trim() || defaults.ds_division_code,
+    office_address: s.office_address?.trim() || s.office_name_si?.trim() || defaults.office_address,
+    signatory_default_title:
+      s.signatory_default_title?.trim() ||
+      (s.office_name_si?.trim()
+        ? `ප්‍රාදේශීය ලේකම් / ඉඩම් අත්පත් නිලධාරි,\n${s.office_name_si.trim()}.`
+        : defaults.signatory_default_title),
+    drive_root_folder_name: s.drive_root_folder_name?.trim() || defaults.drive_root_folder_name,
+    map_center_lat: Number.isFinite(Number(s.map_center_lat)) && Number(s.map_center_lat) !== 0 ? Number(s.map_center_lat) : defaults.map_center_lat,
+    map_center_lng: Number.isFinite(Number(s.map_center_lng)) && Number(s.map_center_lng) !== 0 ? Number(s.map_center_lng) : defaults.map_center_lng,
+    gn_divisions: Array.isArray(s.gn_divisions) ? s.gn_divisions : [],
+    letterhead_mode: s.letterhead_mode || defaults.letterhead_mode,
+  };
+}
+
 
 

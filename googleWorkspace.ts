@@ -8,15 +8,25 @@ import {
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
+  buildPolygonFromCentroid,
+  createBlankOfficeSettings,
+  createDefaultMataraOfficeSettings,
   deriveParcelWorkflowAlerts,
   extractTotalExtentFromRemarks,
   extractWhtFromNotes,
   mergeTotalExtentIntoRemarks,
   mergeWhtIntoNotes,
   normalizeStageFromSheetStatus,
+  parseLatLngFromLocation,
+  resolveOfficeSettings,
   resolveParcelPoduStatus,
   resolveSubStatusDef,
   type AuditLogEntry,
+  type CitizenSubmission,
+  type CitizenSubmissionAttachment,
+  type CitizenSubmissionCategory,
+  type CitizenSubmissionStatus,
+  type IssuedDocumentRecord,
   type LandAcquisitionDataset,
   type LandCompensation,
   type LandInterest,
@@ -24,6 +34,8 @@ import {
   type LandPayment,
   type LandPerson,
   type LandProject,
+  type OfficeLetterheadMode,
+  type OfficeSettings,
   type ParcelGisMeta,
   type PaymentVerificationRecord,
   type ProjectGazetteFile,
@@ -181,8 +193,12 @@ async function findOrCreateFolder(accessToken: string, name: string, parentId?: 
   return created.id;
 }
 
-export async function ensureDriveFolderStructure(accessToken: string): Promise<DriveFolderBundle> {
-  const rootFolderId = await findOrCreateFolder(accessToken, 'Matara_LA_System');
+export async function ensureDriveFolderStructure(
+  accessToken: string,
+  rootFolderName = 'Matara_LA_System'
+): Promise<DriveFolderBundle> {
+  const cleanRootName = rootFolderName.trim() || 'Matara_LA_System';
+  const rootFolderId = await findOrCreateFolder(accessToken, cleanRootName);
   const [surveyPlansFolderId, photosFolderId, backupsFolderId, gazettesFolderId] = await Promise.all([
     findOrCreateFolder(accessToken, 'Survey_Plans', rootFolderId),
     findOrCreateFolder(accessToken, 'Parcel_Before_After_Photos', rootFolderId),
@@ -320,16 +336,24 @@ function mapNormalizedDataset(
         audit_log: [],
         payment_verifications: fallbackBase.payment_verifications || [],
         parcel_gis_media: {},
+        citizen_submissions: fallbackBase.citizen_submissions || [],
+        issued_documents: fallbackBase.issued_documents || [],
         custom_gn_divisions: fallbackBase.custom_gn_divisions || [],
         custom_statuses: fallbackBase.custom_statuses || [],
+        office_settings: fallbackBase.office_settings || createDefaultMataraOfficeSettings(),
       }
     : fallbackBase;
 
   const next: LandAcquisitionDataset = {
     ...baseData,
     parcel_gis_media: { ...baseData.parcel_gis_media },
+    citizen_submissions: [...(baseData.citizen_submissions || [])],
+    issued_documents: [...(baseData.issued_documents || [])],
     custom_gn_divisions: [...(baseData.custom_gn_divisions || [])],
     custom_statuses: [...(baseData.custom_statuses || [])],
+    office_settings: baseData.office_settings
+      ? { ...baseData.office_settings }
+      : createDefaultMataraOfficeSettings(),
   };
 
   const prevProjectsByCode = new Map<string, LandProject>();
@@ -356,8 +380,10 @@ function mapNormalizedDataset(
         id: `GAZ-SH-${idx}-${gIdx}`,
         name: g.name,
         url: g.url,
+        archivedToZipAt: g.archivedToZipAt,
+        archiveZipName: g.archiveZipName,
         uploadedAt: getStr(r, ['created_at']) || new Date().toISOString().slice(0, 10),
-        uploadedBy: 'Google Drive',
+        uploadedBy: g.archivedToZipAt ? 'ZIP Backup' : 'Google Drive',
       }));
       const mergedGazettes = [...sheetGazettes];
       for (const localGf of prevProj?.gazette_files || []) {
@@ -455,6 +481,14 @@ function mapNormalizedDataset(
           getStr(r, ['ds_deposited_date']) || prevParcel?.ds_deposited_date || '',
         receipt_number:
           getStr(r, ['receipt_number']) || prevParcel?.receipt_number || '',
+        boundary_north:
+          getStr(r, ['boundary_north', 'north_boundary', 'north', 'උතුර']) || prevParcel?.boundary_north || '',
+        boundary_east:
+          getStr(r, ['boundary_east', 'east_boundary', 'east', 'නැගෙනහිර']) || prevParcel?.boundary_east || '',
+        boundary_south:
+          getStr(r, ['boundary_south', 'south_boundary', 'south', 'දකුණ']) || prevParcel?.boundary_south || '',
+        boundary_west:
+          getStr(r, ['boundary_west', 'west_boundary', 'west', 'බටහිර']) || prevParcel?.boundary_west || '',
         sub_status: rawSubStatus || (rawStatus !== normalizedStage ? rawStatus : subDef?.subStatusSi || ''),
         podu_status:
           explicitPodu ||
@@ -750,6 +784,16 @@ function mapNormalizedDataset(
       verification_note: getStr(r, ['verification_note', 'notes']),
       verified_by: getStr(r, ['verified_by']),
       verified_at: getStr(r, ['verified_at', 'created_at']),
+      record_stage: getStr(r, ['record_stage']) === 'officer_note' ? 'officer_note' : getStr(r, ['record_stage']) === 'ds_verified' ? 'ds_verified' : undefined,
+      verification_method: ((): PaymentVerificationRecord['verification_method'] => {
+        const m = getStr(r, ['verification_method']);
+        return m === 'digital' || m === 'physical' ? m : '';
+      })(),
+      physical_ref: getStr(r, ['physical_ref']),
+      digital_signature_hash: getStr(r, ['digital_signature_hash']),
+      prepared_by: getStr(r, ['prepared_by']),
+      prepared_by_role: getStr(r, ['prepared_by_role']),
+      verified_by_role: getStr(r, ['verified_by_role']),
     }));
     const seenV = new Set(sheetVerifications.map((v) => v.id));
     const mergedV = [...sheetVerifications];
@@ -762,12 +806,21 @@ function mapNormalizedDataset(
   const gisRows = getTabRows(byTabNormalized, ['parcel_gis_media']);
   if (gisRows.length) {
     for (const row of gisRows) {
-      const pid = getStr(row, ['parcel_id']);
+      const pid = getStr(row, ['parcel_id', 'id']);
       if (!pid) continue;
       try {
         const parsed = JSON.parse(getStr(row, ['json_payload'], '{}')) as ParcelGisMeta;
-        if (parsed.parcel_id) {
-          next.parcel_gis_media[pid] = parsed;
+        const matchedParcel =
+          parcelLookup.get(pid.trim().toLowerCase()) ||
+          parcelLookup.get(pid.trim().replace(/\s+/g, '').toLowerCase());
+        const targetKey = matchedParcel?.id || parsed.parcel_id || pid;
+        if (parsed && (parsed.centroid || parsed.polygon?.length || parsed.media?.length)) {
+          next.parcel_gis_media[targetKey] = {
+            ...parsed,
+            parcel_id: targetKey,
+            media: Array.isArray(parsed.media) ? parsed.media : [],
+            polygon: Array.isArray(parsed.polygon) ? parsed.polygon : [],
+          };
         }
       } catch {
         // Ignore malformed optional extension row
@@ -775,18 +828,217 @@ function mapNormalizedDataset(
     }
   }
 
-  // Ensure GIS placeholders exist for loaded parcels so map & photo views never lose entries
+  const subRows = getTabRows(byTabNormalized, ['citizen_submissions', 'citizen-submissions']);
+  if (subRows.length) {
+    const parsedSubs: CitizenSubmission[] = subRows.map((r, idx): CitizenSubmission => {
+      let attachments: CitizenSubmissionAttachment[] = [];
+      try {
+        const rawAtt = getStr(r, ['attachments_json', 'attachments'], '[]');
+        const arr = JSON.parse(rawAtt);
+        if (Array.isArray(arr)) attachments = arr as CitizenSubmissionAttachment[];
+      } catch {
+        attachments = [];
+      }
+      const rawCat = getStr(r, ['category'], 'request') as CitizenSubmissionCategory;
+      const validCat: CitizenSubmissionCategory = ['idea', 'suggestion', 'objection', 'complaint', 'request'].includes(rawCat)
+        ? rawCat
+        : 'request';
+      const rawSt = getStr(r, ['status'], 'submitted') as CitizenSubmissionStatus;
+      const validSt: CitizenSubmissionStatus = [
+        'submitted',
+        'officer_reviewed',
+        'forwarded_to_ds',
+        'ds_action_taken',
+        'closed',
+      ].includes(rawSt)
+        ? rawSt
+        : 'submitted';
+      return {
+        id: getStr(r, ['id'], `SUB-SH-${idx + 1}`),
+        category: validCat,
+        source: getStr(r, ['source'], 'public') === 'landowner' ? 'landowner' : 'public',
+        submitter_name: getStr(r, ['submitter_name']),
+        submitter_nic: getStr(r, ['submitter_nic']),
+        submitter_phone: getStr(r, ['submitter_phone']),
+        submitter_email: getStr(r, ['submitter_email']),
+        submitter_address: getStr(r, ['submitter_address']),
+        project_code: getStr(r, ['project_code']),
+        project_name: getStr(r, ['project_name']),
+        parcel_id: getStr(r, ['parcel_id']),
+        parcel_number: getStr(r, ['parcel_number']),
+        subject: getStr(r, ['subject']),
+        description: getStr(r, ['description']),
+        attachments,
+        status: validSt,
+        officer_action_note: getStr(r, ['officer_action_note']),
+        officer_name: getStr(r, ['officer_name']),
+        officer_acted_at: getStr(r, ['officer_acted_at']),
+        forwarded_to_ds_at: getStr(r, ['forwarded_to_ds_at']),
+        ds_decision_note: getStr(r, ['ds_decision_note']),
+        ds_action_steps: getStr(r, ['ds_action_steps']),
+        ds_officer_name: getStr(r, ['ds_officer_name']),
+        ds_acted_at: getStr(r, ['ds_acted_at']),
+        email_sent_at: getStr(r, ['email_sent_at']),
+        email_sent_to: getStr(r, ['email_sent_to']),
+        letter_printed_at: getStr(r, ['letter_printed_at']),
+        created_at: getStr(r, ['created_at']) || new Date().toISOString(),
+        updated_at: getStr(r, ['updated_at']) || new Date().toISOString(),
+        sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2,
+      };
+    });
+    const seenSub = new Set(parsedSubs.map((s) => s.id));
+    const mergedSubs = [...parsedSubs];
+    for (const ls of fallbackBase.citizen_submissions || []) {
+      if (!seenSub.has(ls.id)) mergedSubs.push(ls);
+    }
+    mergedSubs.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    next.citizen_submissions = mergedSubs;
+  }
+
+  const docRows = getTabRows(byTabNormalized, ['issued_documents', 'issued-documents']);
+  if (docRows.length) {
+    const parsedDocs: IssuedDocumentRecord[] = docRows.map((r, idx): IssuedDocumentRecord => ({
+      id: getStr(r, ['id'], `DOC-SH-${idx + 1}`),
+      doc_kind: getStr(r, ['doc_kind'], 'letter') === 'notice' ? 'notice' : 'letter',
+      notice_section_code: getStr(r, ['notice_section_code']),
+      notice_section_label: getStr(r, ['notice_section_label']),
+      project_id: getStr(r, ['project_id']),
+      project_code: getStr(r, ['project_code']),
+      project_name: getStr(r, ['project_name']),
+      parcel_id: getStr(r, ['parcel_id']),
+      parcel_number: getStr(r, ['parcel_number']),
+      preliminary_plan_no: getStr(r, ['preliminary_plan_no']),
+      person_id: getStr(r, ['person_id']),
+      person_name: getStr(r, ['person_name']),
+      person_nic: getStr(r, ['person_nic']),
+      my_no: getStr(r, ['my_no']),
+      your_no: getStr(r, ['your_no']),
+      letter_date: getStr(r, ['letter_date']),
+      recipient_name: getStr(r, ['recipient_name']),
+      recipient_address: getStr(r, ['recipient_address']),
+      subject: getStr(r, ['subject']),
+      body_content: getStr(r, ['body_content']),
+      signatory_title: getStr(r, ['signatory_title']),
+      created_by: getStr(r, ['created_by']),
+      created_at: getStr(r, ['created_at']) || new Date().toISOString(),
+      updated_at: getStr(r, ['updated_at']) || new Date().toISOString(),
+      signature_status: ((): IssuedDocumentRecord['signature_status'] => {
+        const st = getStr(r, ['signature_status']);
+        if (st === 'pending_ds_sign' || st === 'digitally_signed') return st;
+        return 'none';
+      })(),
+      signature_target_role: ((): IssuedDocumentRecord['signature_target_role'] => {
+        const tr = getStr(r, ['signature_target_role']);
+        if (tr === 'divisional_secretary' || tr === 'assistant_divisional_secretary' || tr === 'either_ds_ads') return tr;
+        return '';
+      })(),
+      forwarded_for_sign_by: getStr(r, ['forwarded_for_sign_by']),
+      forwarded_for_sign_at: getStr(r, ['forwarded_for_sign_at']),
+      signed_by: getStr(r, ['signed_by']),
+      signed_role: getStr(r, ['signed_role']),
+      signed_at: getStr(r, ['signed_at']),
+      digital_signature_hash: getStr(r, ['digital_signature_hash']),
+      digital_signature_note: getStr(r, ['digital_signature_note']),
+      sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2,
+    }));
+    const seenDoc = new Set(parsedDocs.map((d) => d.id));
+    const mergedDocs = [...parsedDocs];
+    for (const ld of fallbackBase.issued_documents || []) {
+      if (!seenDoc.has(ld.id)) mergedDocs.push(ld);
+    }
+    mergedDocs.sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')));
+    next.issued_documents = mergedDocs;
+  }
+
+  const officeSettingsRows = getTabRows(byTabNormalized, ['office_settings', 'office-settings']);
+  if (officeSettingsRows.length > 0) {
+    const r = officeSettingsRows[0];
+    let parsedGns: string[] = [];
+    try {
+      const rawGn = getStr(r, ['gn_divisions_json', 'gn_divisions'], '[]');
+      const arr = JSON.parse(rawGn);
+      if (Array.isArray(arr)) {
+        parsedGns = arr.map((x) => String(x || '').trim()).filter(Boolean);
+      }
+    } catch {
+      parsedGns = [];
+    }
+    const rawMode = getStr(r, ['letterhead_mode'], 'custom_text_emblem');
+    const letterheadMode: OfficeLetterheadMode =
+      rawMode === 'default_matara' || rawMode === 'custom_image' || rawMode === 'custom_text_emblem'
+        ? rawMode
+        : 'custom_text_emblem';
+    const rawConfigured = getStr(r, ['is_configured'], 'true').toLowerCase();
+    const fallbackDef = createDefaultMataraOfficeSettings();
+    next.office_settings = {
+      id: getStr(r, ['id'], 'default'),
+      is_configured: rawConfigured !== 'false' && rawConfigured !== '0',
+      office_name_si: getStr(r, ['office_name_si'], fallbackDef.office_name_si),
+      office_name_ta: getStr(r, ['office_name_ta'], fallbackDef.office_name_ta),
+      office_name_en: getStr(r, ['office_name_en'], fallbackDef.office_name_en),
+      brand_title_si: getStr(r, ['brand_title_si']),
+      brand_title_ta: getStr(r, ['brand_title_ta']),
+      brand_title_en: getStr(r, ['brand_title_en']),
+      district_name: getStr(r, ['district_name']),
+      ds_division_code: getStr(r, ['ds_division_code'], 'DS'),
+      office_address: getStr(r, ['office_address']),
+      phone: getStr(r, ['phone']),
+      fax: getStr(r, ['fax']),
+      email: getStr(r, ['email']),
+      website: getStr(r, ['website']),
+      signatory_default_title: getStr(r, ['signatory_default_title']),
+      drive_root_folder_name: getStr(r, ['drive_root_folder_name'], 'DS_LA_System'),
+      map_center_lat: getNum(r, ['map_center_lat'], fallbackDef.map_center_lat),
+      map_center_lng: getNum(r, ['map_center_lng'], fallbackDef.map_center_lng),
+      gn_divisions: parsedGns,
+      letterhead_mode: letterheadMode,
+      letterhead_top_data_url: getStr(r, ['letterhead_top_data_url']),
+      letterhead_footer_data_url: getStr(r, ['letterhead_footer_data_url']),
+      updated_at: getStr(r, ['updated_at']),
+      updated_by: getStr(r, ['updated_by']),
+      sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : 2,
+    };
+  } else if (options?.cleanReplace && projectRows.length === 0 && parcelRows.length === 0) {
+    // Brand-new empty Google Sheet detected: trigger First-Time Office Setup Wizard for System Admin
+    next.office_settings = createBlankOfficeSettings();
+  }
+
+  const effectiveOffice = resolveOfficeSettings(next);
+
+  // Ensure GIS coordinates resolve from real KML, GPS `location` column, or fallback office center grid
   next.land_parcel.forEach((pcl, idx) => {
-    if (!next.parcel_gis_media[pcl.id]) {
-      const offset = (idx % 8) * 0.0007;
+    const existing = next.parcel_gis_media[pcl.id];
+    const gpsCoords = parseLatLngFromLocation(pcl.location);
+
+    if (existing?.boundaries) {
+      if (!pcl.boundary_north && existing.boundaries.north) pcl.boundary_north = existing.boundaries.north;
+      if (!pcl.boundary_east && existing.boundaries.east) pcl.boundary_east = existing.boundaries.east;
+      if (!pcl.boundary_south && existing.boundaries.south) pcl.boundary_south = existing.boundaries.south;
+      if (!pcl.boundary_west && existing.boundaries.west) pcl.boundary_west = existing.boundaries.west;
+    }
+
+    if (gpsCoords && (!existing?.kmlSourceName || existing.kmlSourceName === 'GPS (location)')) {
       next.parcel_gis_media[pcl.id] = {
         parcel_id: pcl.id,
-        centroid: { lat: 5.9485 + offset, lng: 80.5353 + offset },
+        centroid: gpsCoords,
+        polygon: buildPolygonFromCentroid(gpsCoords),
+        areaSqMeters: existing?.areaSqMeters,
+        kmlSourceName: 'GPS (location)',
+        boundaries: existing?.boundaries,
+        media: existing?.media || [],
+      };
+    } else if (!existing) {
+      const offset = (idx % 8) * 0.0007;
+      const baseLat = effectiveOffice.map_center_lat;
+      const baseLng = effectiveOffice.map_center_lng;
+      next.parcel_gis_media[pcl.id] = {
+        parcel_id: pcl.id,
+        centroid: { lat: baseLat + offset, lng: baseLng + offset },
         polygon: [
-          { lat: 5.9481 + offset, lng: 80.5349 + offset },
-          { lat: 5.9481 + offset, lng: 80.5357 + offset },
-          { lat: 5.9489 + offset, lng: 80.5357 + offset },
-          { lat: 5.9489 + offset, lng: 80.5349 + offset },
+          { lat: baseLat - 0.0004 + offset, lng: baseLng - 0.0004 + offset },
+          { lat: baseLat - 0.0004 + offset, lng: baseLng + 0.0004 + offset },
+          { lat: baseLat + 0.0004 + offset, lng: baseLng + 0.0004 + offset },
+          { lat: baseLat + 0.0004 + offset, lng: baseLng - 0.0004 + offset },
         ],
         media: [],
       };
@@ -796,8 +1048,11 @@ function mapNormalizedDataset(
   // Automatically generate Form බි-13 timeline alerts from active parcels when no separate alerts tab exists
   next.status_workflow_alerts = deriveParcelWorkflowAlerts(next);
 
-  // Collect custom GN divisions & custom statuses seen in sheet
-  const gnSet = new Set(next.custom_gn_divisions || []);
+  // Collect custom GN divisions & custom statuses seen in sheet + office settings
+  const gnSet = new Set([
+    ...(next.custom_gn_divisions || []),
+    ...(next.office_settings?.gn_divisions || []),
+  ]);
   for (const pr of next.Land_projects) {
     if (pr.gn_division?.trim()) gnSet.add(pr.gn_division.trim());
   }
@@ -904,11 +1159,149 @@ export async function mutateRecordInGoogleSheet(
   const targetSheet = sheets.find((s) =>
     normalizedTargets.includes(normalizeTabKey(s.properties?.title || ''))
   );
-  if (!targetSheet?.properties?.title) {
-    throw new Error(`Tab "${tabCandidates[0]}" was not found in the Google Sheet.`);
+  let tabName = targetSheet?.properties?.title || '';
+  let sheetId = targetSheet?.properties?.sheetId ?? 0;
+
+  if (!tabName) {
+    if (
+      normalizedTargets.includes('parcel_gis_media') &&
+      (action === 'appendRecord' || action === 'updateRecord')
+    ) {
+      const addRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            requests: [{ addSheet: { properties: { title: 'parcel_gis_media' } } }],
+          }),
+        }
+      );
+      if (!addRes.ok) {
+        throw new Error(`Failed creating "parcel_gis_media" tab (${addRes.status}): ${await addRes.text()}`);
+      }
+      const addJson = (await addRes.json()) as {
+        replies?: Array<{ addSheet?: { properties?: { sheetId?: number; title?: string } } }>;
+      };
+      tabName = addJson.replies?.[0]?.addSheet?.properties?.title || 'parcel_gis_media';
+      sheetId = addJson.replies?.[0]?.addSheet?.properties?.sheetId ?? 0;
+
+      const headerRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tabName}'!A1:D1`)}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ values: [['id', 'parcel_id', 'json_payload', 'updated_at']] }),
+        }
+      );
+      if (!headerRes.ok) {
+        throw new Error(`Failed writing headers for "${tabName}" (${headerRes.status})`);
+      }
+    } else if (
+      normalizedTargets.includes('citizen_submissions') &&
+      (action === 'appendRecord' || action === 'updateRecord')
+    ) {
+      const addRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            requests: [{ addSheet: { properties: { title: 'citizen_submissions' } } }],
+          }),
+        }
+      );
+      if (!addRes.ok) {
+        throw new Error(`Failed creating "citizen_submissions" tab (${addRes.status}): ${await addRes.text()}`);
+      }
+      const addJson = (await addRes.json()) as {
+        replies?: Array<{ addSheet?: { properties?: { sheetId?: number; title?: string } } }>;
+      };
+      tabName = addJson.replies?.[0]?.addSheet?.properties?.title || 'citizen_submissions';
+      sheetId = addJson.replies?.[0]?.addSheet?.properties?.sheetId ?? 0;
+
+      const subHeaders = [
+        'id','category','source','submitter_name','submitter_nic','submitter_phone','submitter_email','submitter_address',
+        'project_code','project_name','parcel_id','parcel_number','subject','description','attachments_json','status',
+        'officer_action_note','officer_name','officer_acted_at','forwarded_to_ds_at','ds_decision_note','ds_action_steps',
+        'ds_officer_name','ds_acted_at','email_sent_at','email_sent_to','letter_printed_at','created_at','updated_at'
+      ];
+      const endCol = colLetter(subHeaders.length - 1);
+      const headerRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tabName}'!A1:${endCol}1`)}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ values: [subHeaders] }),
+        }
+      );
+      if (!headerRes.ok) {
+        throw new Error(`Failed writing headers for "${tabName}" (${headerRes.status})`);
+      }
+    } else if (
+      normalizedTargets.includes('issued_documents') &&
+      (action === 'appendRecord' || action === 'updateRecord')
+    ) {
+      const addRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            requests: [{ addSheet: { properties: { title: 'issued_documents' } } }],
+          }),
+        }
+      );
+      if (!addRes.ok) {
+        throw new Error(`Failed creating "issued_documents" tab (${addRes.status}): ${await addRes.text()}`);
+      }
+      const addJson = (await addRes.json()) as {
+        replies?: Array<{ addSheet?: { properties?: { sheetId?: number; title?: string } } }>;
+      };
+      tabName = addJson.replies?.[0]?.addSheet?.properties?.title || 'issued_documents';
+      sheetId = addJson.replies?.[0]?.addSheet?.properties?.sheetId ?? 0;
+
+      const docHeaders = [
+        'id','doc_kind','notice_section_code','notice_section_label','project_id','project_code','project_name',
+        'parcel_id','parcel_number','preliminary_plan_no','person_id','person_name','person_nic','my_no','your_no',
+        'letter_date','recipient_name','recipient_address','subject','body_content','signatory_title','created_by',
+        'created_at','updated_at','signature_status','signature_target_role','forwarded_for_sign_by',
+        'forwarded_for_sign_at','signed_by','signed_role','signed_at','digital_signature_hash','digital_signature_note'
+      ];
+      const endCol = colLetter(docHeaders.length - 1);
+      const headerRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tabName}'!A1:${endCol}1`)}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ values: [docHeaders] }),
+        }
+      );
+      if (!headerRes.ok) {
+        throw new Error(`Failed writing headers for "${tabName}" (${headerRes.status})`);
+      }
+    } else {
+      throw new Error(`Tab "${tabCandidates[0]}" was not found in the Google Sheet.`);
+    }
   }
-  const tabName = targetSheet.properties.title;
-  const sheetId = targetSheet.properties.sheetId ?? 0;
 
   const valRes = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tabName}'!A1:Z5000`)}`,
@@ -1117,6 +1510,10 @@ export function serializeParcelForSheet(pcl: LandParcel, project?: LandProject):
     provisions_received_date: pcl.provisions_received_date || '',
     ds_deposited_date: pcl.ds_deposited_date || '',
     receipt_number: pcl.receipt_number || '',
+    boundary_north: pcl.boundary_north || '',
+    boundary_east: pcl.boundary_east || '',
+    boundary_south: pcl.boundary_south || '',
+    boundary_west: pcl.boundary_west || '',
     sub_status: pcl.sub_status || '',
     podu_status: pcl.podu_status || '',
     allowed_days: pcl.allowed_days || 14,
@@ -1250,6 +1647,196 @@ export function serializePaymentVerificationForSheet(v: PaymentVerificationRecor
     verification_note: v.verification_note,
     verified_by: v.verified_by,
     verified_at: v.verified_at,
+    record_stage: v.record_stage || '',
+    verification_method: v.verification_method || '',
+    physical_ref: v.physical_ref || '',
+    digital_signature_hash: v.digital_signature_hash || '',
+    prepared_by: v.prepared_by || '',
+    prepared_by_role: v.prepared_by_role || '',
+    verified_by_role: v.verified_by_role || '',
+  };
+}
+
+export function serializeParcelGisForSheet(
+  meta: ParcelGisMeta,
+  parcel?: LandParcel
+): Record<string, unknown> {
+  const canonicalId = parcel?.parcel_id || parcel?.id || meta.parcel_id;
+  const roundedCentroid = {
+    lat: Number(meta.centroid.lat.toFixed(6)),
+    lng: Number(meta.centroid.lng.toFixed(6)),
+  };
+  const rawPoly = meta.polygon || [];
+  const step = rawPoly.length > 350 ? Math.ceil(rawPoly.length / 350) : 1;
+  const compactPolygon = rawPoly
+    .filter((_, idx) => idx % step === 0)
+    .map((pt) => ({
+      lat: Number(pt.lat.toFixed(6)),
+      lng: Number(pt.lng.toFixed(6)),
+    }));
+  // Keep small compressed thumbnails (<= 11KB each) while keeping total json_payload safely under Google Sheets' 50,000-char cell limit
+  const MAX_SINGLE_THUMB_LEN = 11500;
+  const MAX_PAYLOAD_CHARS = 44000;
+  let compactMedia = (meta.media || []).map((m) => ({
+    ...m,
+    previewDataUrl:
+      m.previewDataUrl && m.previewDataUrl.length <= MAX_SINGLE_THUMB_LEN
+        ? m.previewDataUrl
+        : '',
+  }));
+
+  const boundaries = meta.boundaries || (parcel && (parcel.boundary_north || parcel.boundary_east || parcel.boundary_south || parcel.boundary_west)
+    ? {
+        north: parcel.boundary_north || '',
+        east: parcel.boundary_east || '',
+        south: parcel.boundary_south || '',
+        west: parcel.boundary_west || '',
+      }
+    : undefined);
+
+  const buildPayloadStr = (mediaArr: typeof compactMedia) => {
+    const compactMeta: ParcelGisMeta = {
+      parcel_id: canonicalId,
+      centroid: roundedCentroid,
+      polygon: compactPolygon,
+      areaSqMeters: meta.areaSqMeters,
+      kmlSourceName: meta.kmlSourceName,
+      ...(boundaries ? { boundaries } : {}),
+      media: mediaArr,
+    };
+    return JSON.stringify(compactMeta);
+  };
+
+  let payloadStr = buildPayloadStr(compactMedia);
+  if (payloadStr.length > MAX_PAYLOAD_CHARS) {
+    // Trim oldest thumbnails first until json_payload fits comfortably inside a Google Sheets cell
+    for (let i = compactMedia.length - 1; i >= 0 && payloadStr.length > MAX_PAYLOAD_CHARS; i--) {
+      if (compactMedia[i].previewDataUrl) {
+        compactMedia = compactMedia.map((item, idx) =>
+          idx === i ? { ...item, previewDataUrl: '' } : item
+        );
+        payloadStr = buildPayloadStr(compactMedia);
+      }
+    }
+  }
+
+  return {
+    id: canonicalId,
+    parcel_id: canonicalId,
+    json_payload: payloadStr,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+export function serializeCitizenSubmissionForSheet(sub: CitizenSubmission): Record<string, unknown> {
+  const compactAttachments = (sub.attachments || []).map((a) => ({
+    ...a,
+    previewDataUrl: a.previewDataUrl && a.previewDataUrl.length > 500 ? '' : a.previewDataUrl,
+  }));
+  return {
+    id: sub.id,
+    category: sub.category,
+    source: sub.source,
+    submitter_name: sub.submitter_name,
+    submitter_nic: sub.submitter_nic,
+    submitter_phone: sub.submitter_phone,
+    submitter_email: sub.submitter_email,
+    submitter_address: sub.submitter_address || '',
+    project_code: sub.project_code || '',
+    project_name: sub.project_name || '',
+    parcel_id: sub.parcel_id || '',
+    parcel_number: sub.parcel_number || '',
+    subject: sub.subject,
+    description: sub.description,
+    attachments_json: JSON.stringify(compactAttachments),
+    status: sub.status,
+    officer_action_note: sub.officer_action_note || '',
+    officer_name: sub.officer_name || '',
+    officer_acted_at: sub.officer_acted_at || '',
+    forwarded_to_ds_at: sub.forwarded_to_ds_at || '',
+    ds_decision_note: sub.ds_decision_note || '',
+    ds_action_steps: sub.ds_action_steps || '',
+    ds_officer_name: sub.ds_officer_name || '',
+    ds_acted_at: sub.ds_acted_at || '',
+    email_sent_at: sub.email_sent_at || '',
+    email_sent_to: sub.email_sent_to || '',
+    letter_printed_at: sub.letter_printed_at || '',
+    created_at: sub.created_at,
+    updated_at: sub.updated_at,
+  };
+}
+
+export function serializeIssuedDocumentForSheet(doc: IssuedDocumentRecord): Record<string, unknown> {
+  return {
+    id: doc.id,
+    doc_kind: doc.doc_kind,
+    notice_section_code: doc.notice_section_code || '',
+    notice_section_label: doc.notice_section_label || '',
+    project_id: doc.project_id,
+    project_code: doc.project_code,
+    project_name: doc.project_name,
+    parcel_id: doc.parcel_id,
+    parcel_number: doc.parcel_number,
+    preliminary_plan_no: doc.preliminary_plan_no,
+    person_id: doc.person_id || '',
+    person_name: doc.person_name || '',
+    person_nic: doc.person_nic || '',
+    my_no: doc.my_no,
+    your_no: doc.your_no || '',
+    letter_date: doc.letter_date,
+    recipient_name: doc.recipient_name,
+    recipient_address: doc.recipient_address,
+    subject: doc.subject,
+    body_content: doc.body_content,
+    signatory_title: doc.signatory_title || '',
+    created_by: doc.created_by,
+    created_at: doc.created_at,
+    updated_at: doc.updated_at,
+    signature_status: doc.signature_status || 'none',
+    signature_target_role: doc.signature_target_role || '',
+    forwarded_for_sign_by: doc.forwarded_for_sign_by || '',
+    forwarded_for_sign_at: doc.forwarded_for_sign_at || '',
+    signed_by: doc.signed_by || '',
+    signed_role: doc.signed_role || '',
+    signed_at: doc.signed_at || '',
+    digital_signature_hash: doc.digital_signature_hash || '',
+    digital_signature_note: doc.digital_signature_note || '',
+  };
+}
+
+export function serializeOfficeSettingsForSheet(settings: OfficeSettings): Record<string, unknown> {
+  return {
+    id: settings.id || 'default',
+    is_configured: settings.is_configured ? 'true' : 'false',
+    office_name_si: settings.office_name_si || '',
+    office_name_ta: settings.office_name_ta || '',
+    office_name_en: settings.office_name_en || '',
+    brand_title_si: settings.brand_title_si || '',
+    brand_title_ta: settings.brand_title_ta || '',
+    brand_title_en: settings.brand_title_en || '',
+    district_name: settings.district_name || '',
+    ds_division_code: settings.ds_division_code || '',
+    office_address: settings.office_address || '',
+    phone: settings.phone || '',
+    fax: settings.fax || '',
+    email: settings.email || '',
+    website: settings.website || '',
+    signatory_default_title: settings.signatory_default_title || '',
+    drive_root_folder_name: settings.drive_root_folder_name || 'DS_LA_System',
+    map_center_lat: settings.map_center_lat || 7.8731,
+    map_center_lng: settings.map_center_lng || 80.7718,
+    gn_divisions_json: JSON.stringify(settings.gn_divisions || []),
+    letterhead_mode: settings.letterhead_mode || 'custom_text_emblem',
+    letterhead_top_data_url:
+      settings.letterhead_top_data_url && settings.letterhead_top_data_url.length <= 45000
+        ? settings.letterhead_top_data_url
+        : '',
+    letterhead_footer_data_url:
+      settings.letterhead_footer_data_url && settings.letterhead_footer_data_url.length <= 45000
+        ? settings.letterhead_footer_data_url
+        : '',
+    updated_at: settings.updated_at || new Date().toISOString(),
+    updated_by: settings.updated_by || '',
   };
 }
 
@@ -1303,23 +1890,354 @@ export async function loadDatasetFromAppsScript(
 
   let quota: DriveQuotaInfo | null = null;
   if (quotaRes && quotaRes.ok) {
-    const q = (await quotaRes.json()) as Partial<DriveQuotaInfo>;
-    if (typeof q.remainingGb === 'number') {
-      const gbDiv = 1024 * 1024 * 1024;
-      quota = {
-        limitBytes: Number(q.limitBytes || 0),
-        usageBytes: Number(q.usageBytes || 0),
-        remainingBytes: Number(q.remainingBytes || 0),
-        remainingGb: q.remainingGb,
-        usedGb: Number(((q.usageBytes || 0) / gbDiv).toFixed(2)),
-        totalGb: Number(((q.limitBytes || 0) / gbDiv).toFixed(2)),
-        isUnlimited: Number(q.limitBytes || 0) === 0,
-        isLowSpaceWarning: Boolean(q.isLowSpaceWarning),
-      };
-    }
+    const q = (await quotaRes.json()) as Record<string, unknown>;
+    quota = normalizeDriveQuotaPayload(q);
   }
 
   return { dataset: next, quota };
+}
+
+export interface DriveAppFileEntry {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  updatedAt?: string;
+  url?: string;
+}
+
+export interface DriveAppFolderSummary {
+  key: string;
+  name: string;
+  folderId: string;
+  url?: string;
+  fileCount: number;
+  totalBytes: number;
+  files: DriveAppFileEntry[];
+}
+
+export interface DriveAppDirectoryListing {
+  rootFolderId: string;
+  rootFolderName: string;
+  rootFolderUrl?: string;
+  quota: DriveQuotaInfo | null;
+  folders: DriveAppFolderSummary[];
+}
+
+function normalizeDriveQuotaPayload(raw: Record<string, unknown> | null | undefined): DriveQuotaInfo | null {
+  if (!raw || typeof raw.remainingGb !== 'number') return null;
+  const gbDiv = 1024 * 1024 * 1024;
+  const limitBytes = Number(raw.limitBytes || 0);
+  const usageBytes = Number(raw.usageBytes ?? raw.usedBytes ?? 0);
+  const remainingBytes = Number(raw.remainingBytes || 0);
+  const isUnlimited = limitBytes === 0;
+  return {
+    limitBytes,
+    usageBytes,
+    remainingBytes,
+    remainingGb: raw.remainingGb,
+    usedGb:
+      typeof raw.usedGb === 'number'
+        ? raw.usedGb
+        : Number((usageBytes / gbDiv).toFixed(2)),
+    totalGb:
+      typeof raw.totalGb === 'number'
+        ? raw.totalGb
+        : isUnlimited
+          ? 0
+          : Number((limitBytes / gbDiv).toFixed(2)),
+    isUnlimited,
+    isLowSpaceWarning: Boolean(raw.isLowSpaceWarning),
+  };
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export async function fetchDriveFoldersViaAppsScript(
+  gasUrl: string
+): Promise<DriveAppDirectoryListing> {
+  if (!isValidAppsScriptUrl(gasUrl)) {
+    throw new Error('Invalid Apps Script Web App URL.');
+  }
+  const cleanBase = gasUrl.trim();
+  const res = await fetch(`${cleanBase}?action=listDriveFolders`);
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    if (errText.includes('Unknown GET action')) {
+      throw new Error(
+        'Apps Script (Code.gs) must be redeployed with the latest folder-download endpoints (Deployments tab -> New version).'
+      );
+    }
+    throw new Error(`Unable to list Drive folders via Apps Script (${res.status}).`);
+  }
+  const json = (await res.json()) as {
+    ok?: boolean;
+    error?: string;
+    rootFolderId?: string;
+    rootFolderName?: string;
+    rootFolderUrl?: string;
+    quota?: Record<string, unknown>;
+    folders?: DriveAppFolderSummary[];
+  };
+  if (json.error) {
+    throw new Error(json.error);
+  }
+  return {
+    rootFolderId: json.rootFolderId || '',
+    rootFolderName: json.rootFolderName || 'Matara_LA_System',
+    rootFolderUrl: json.rootFolderUrl,
+    quota: normalizeDriveQuotaPayload(json.quota),
+    folders: Array.isArray(json.folders) ? json.folders : [],
+  };
+}
+
+export async function downloadDriveFileViaAppsScript(
+  gasUrl: string,
+  fileId: string
+): Promise<{ name: string; mimeType: string; bytes: Uint8Array }> {
+  if (!isValidAppsScriptUrl(gasUrl)) {
+    throw new Error('Invalid Apps Script Web App URL.');
+  }
+  const cleanBase = gasUrl.trim();
+  const res = await fetch(`${cleanBase}?action=downloadDriveFile&fileId=${encodeURIComponent(fileId)}`);
+  if (!res.ok) {
+    throw new Error(`Unable to download file via Apps Script (${res.status}).`);
+  }
+  const json = (await res.json()) as {
+    ok?: boolean;
+    error?: string;
+    tooLarge?: boolean;
+    name?: string;
+    mimeType?: string;
+    base64Data?: string;
+  };
+  if (!json.ok || !json.base64Data) {
+    throw new Error(json.error || 'Unable to read file bytes from Google Drive.');
+  }
+  return {
+    name: json.name || `${fileId}.bin`,
+    mimeType: json.mimeType || 'application/octet-stream',
+    bytes: base64ToUint8Array(json.base64Data),
+  };
+}
+
+export async function fetchDriveFoldersViaOAuth(
+  accessToken: string,
+  folders: DriveFolderBundle
+): Promise<DriveAppDirectoryListing> {
+  const specs: Array<{ key: string; name: string; folderId: string }> = [
+    { key: 'survey_plans', name: 'Survey_Plans', folderId: folders.surveyPlansFolderId },
+    { key: 'photos', name: 'Parcel_Before_After_Photos', folderId: folders.photosFolderId },
+    { key: 'gazettes', name: 'Project_Gazettes', folderId: folders.gazettesFolderId },
+    { key: 'backups', name: 'Monthly_Backups', folderId: folders.backupsFolderId },
+  ];
+
+  const folderSummaries = await Promise.all(
+    specs.map(async (spec): Promise<DriveAppFolderSummary> => {
+      const q = `'${spec.folderId}' in parents and trashed=false`;
+      const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,size,modifiedTime,webViewLink)&pageSize=200`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!res.ok) {
+        return {
+          key: spec.key,
+          name: spec.name,
+          folderId: spec.folderId,
+          fileCount: 0,
+          totalBytes: 0,
+          files: [],
+        };
+      }
+      const data = (await res.json()) as {
+        files?: Array<{
+          id: string;
+          name: string;
+          mimeType?: string;
+          size?: string;
+          modifiedTime?: string;
+          webViewLink?: string;
+        }>;
+      };
+      const files: DriveAppFileEntry[] = (data.files || []).map((f) => ({
+        id: f.id,
+        name: f.name,
+        mimeType: f.mimeType || 'application/octet-stream',
+        size: Number(f.size || 0),
+        updatedAt: f.modifiedTime,
+        url: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+      }));
+      const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
+      return {
+        key: spec.key,
+        name: spec.name,
+        folderId: spec.folderId,
+        url: `https://drive.google.com/drive/folders/${spec.folderId}`,
+        fileCount: files.length,
+        totalBytes,
+        files,
+      };
+    })
+  );
+
+  return {
+    rootFolderId: folders.rootFolderId,
+    rootFolderName: 'Matara_LA_System',
+    rootFolderUrl: `https://drive.google.com/drive/folders/${folders.rootFolderId}`,
+    quota: null,
+    folders: folderSummaries,
+  };
+}
+
+export async function downloadDriveFileViaOAuth(
+  accessToken: string,
+  fileId: string,
+  fallbackName: string,
+  fallbackMime: string
+): Promise<{ name: string; mimeType: string; bytes: Uint8Array }> {
+  const isGoogleNative = fallbackMime.startsWith('application/vnd.google-apps.');
+  const endpoint = isGoogleNative
+    ? `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/export?mimeType=${encodeURIComponent(
+        fallbackMime === 'application/vnd.google-apps.spreadsheet'
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : 'application/pdf'
+      )}`
+    : `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
+  const res = await fetch(endpoint, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) {
+    throw new Error(`Unable to download "${fallbackName}" from Google Drive (${res.status}).`);
+  }
+  const buf = await res.arrayBuffer();
+  return {
+    name: fallbackName,
+    mimeType: fallbackMime || 'application/octet-stream',
+    bytes: new Uint8Array(buf),
+  };
+}
+
+export interface DriveCleanupResult {
+  ok: boolean;
+  deletedCount: number;
+  trashedCount: number;
+  freedBytes: number;
+  errors: string[];
+  quota: DriveQuotaInfo | null;
+  listing: DriveAppDirectoryListing | null;
+}
+
+export async function cleanupDriveFilesViaAppsScript(
+  gasUrl: string,
+  fileIds: string[]
+): Promise<DriveCleanupResult> {
+  if (!isValidAppsScriptUrl(gasUrl)) {
+    throw new Error('Invalid Apps Script Web App URL.');
+  }
+  const res = await fetch(gasUrl.trim(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'cleanupDownloadedFiles',
+      fileIds,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Apps Script cleanup failed (${res.status}).`);
+  }
+  const json = (await res.json()) as {
+    ok?: boolean;
+    error?: string;
+    deletedCount?: number;
+    trashedCount?: number;
+    freedBytes?: number;
+    errors?: string[];
+    quota?: Record<string, unknown>;
+    listing?: {
+      rootFolderId?: string;
+      rootFolderName?: string;
+      rootFolderUrl?: string;
+      quota?: Record<string, unknown>;
+      folders?: DriveAppFolderSummary[];
+    };
+  };
+  if (!json.ok && json.error) {
+    if (String(json.error).includes('Unknown POST action')) {
+      throw new Error(
+        'Apps Script (Code.gs) must be redeployed with the latest cleanup endpoint (Deployments tab -> New version).'
+      );
+    }
+    throw new Error(json.error);
+  }
+  const quota = normalizeDriveQuotaPayload(json.quota || json.listing?.quota);
+  const listing: DriveAppDirectoryListing | null = json.listing
+    ? {
+        rootFolderId: json.listing.rootFolderId || '',
+        rootFolderName: json.listing.rootFolderName || 'Matara_LA_System',
+        rootFolderUrl: json.listing.rootFolderUrl,
+        quota,
+        folders: Array.isArray(json.listing.folders) ? json.listing.folders : [],
+      }
+    : null;
+  return {
+    ok: Boolean(json.ok),
+    deletedCount: Number(json.deletedCount || 0),
+    trashedCount: Number(json.trashedCount || 0),
+    freedBytes: Number(json.freedBytes || 0),
+    errors: Array.isArray(json.errors) ? json.errors : [],
+    quota,
+    listing,
+  };
+}
+
+export async function cleanupDriveFilesViaOAuth(
+  accessToken: string,
+  files: Array<{ id: string; size: number }>,
+  folders: DriveFolderBundle
+): Promise<DriveCleanupResult> {
+  let deletedCount = 0;
+  let freedBytes = 0;
+  const errors: string[] = [];
+
+  for (const f of files) {
+    try {
+      const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (res.ok || res.status === 204 || res.status === 404) {
+        deletedCount++;
+        freedBytes += f.size || 0;
+      } else {
+        errors.push(`${f.id}: status ${res.status}`);
+      }
+    } catch (err) {
+      errors.push(`${f.id}: ${err instanceof Error ? err.message : 'delete failed'}`);
+    }
+  }
+
+  const [quota, listing] = await Promise.all([
+    fetchDriveQuota(accessToken).catch(() => null),
+    fetchDriveFoldersViaOAuth(accessToken, folders).catch(() => null),
+  ]);
+
+  return {
+    ok: deletedCount > 0 || errors.length === 0,
+    deletedCount,
+    trashedCount: 0,
+    freedBytes,
+    errors,
+    quota,
+    listing,
+  };
 }
 
 export async function mutateRecordViaAppsScript(
@@ -1346,7 +2264,13 @@ export async function mutateRecordViaAppsScript(
 
 export async function uploadMediaViaAppsScript(
   gasUrl: string,
-  category: 'survey_plan' | 'before_photo' | 'after_photo' | 'project_gazette',
+  category:
+    | 'survey_plan'
+    | 'before_photo'
+    | 'after_photo'
+    | 'project_gazette'
+    | 'citizen_submission'
+    | 'identity_verification',
   fileName: string,
   mimeType: string,
   file: File
@@ -1380,4 +2304,35 @@ export async function uploadMediaViaAppsScript(
     throw new Error(`Apps Script upload failed (${res.status})`);
   }
   return (await res.json()) as { id: string; url: string; folder: string };
+}
+
+export async function sendSubmissionEmailViaAppsScript(
+  gasUrl: string,
+  payload: {
+    to: string;
+    subject: string;
+    textBody: string;
+    htmlBody: string;
+    submissionId: string;
+  }
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isValidAppsScriptUrl(gasUrl)) {
+    return { ok: false, error: 'Apps Script Web App URL not configured.' };
+  }
+  const res = await fetch(gasUrl.trim(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'sendCitizenEmail',
+      to: payload.to,
+      subject: payload.subject,
+      textBody: payload.textBody,
+      htmlBody: payload.htmlBody,
+      submissionId: payload.submissionId,
+    }),
+  });
+  if (!res.ok) {
+    return { ok: false, error: `Email dispatch failed (${res.status})` };
+  }
+  return (await res.json()) as { ok: boolean; error?: string };
 }

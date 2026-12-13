@@ -8,6 +8,7 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
   FileSpreadsheet,
   FileText,
   FolderKanban,
@@ -17,11 +18,13 @@ import {
   LogOut,
   Map as MapIcon,
   Menu,
+  MessageSquarePlus,
   Moon,
   Plus,
   Printer,
   RefreshCw,
   Search,
+  Settings,
   Sheet,
   Shield,
   Sparkles,
@@ -36,6 +39,7 @@ import {
   AuthModal,
   LoginPortalPage,
   UserManagementView,
+  isSupervisoryRole,
   roleDisplayLabel,
   type AuthSessionUser,
 } from './components/AuthAndUsersView';
@@ -51,6 +55,14 @@ import { DriveMediaAndStorageView } from './components/DriveMediaAndStorageView'
 import { QuarterlyReportAndAlertsView } from './components/QuarterlyReportAndAlertsView';
 import { AppsScriptDeploymentView } from './components/AppsScriptDeploymentView';
 import { PaymentVerificationView } from './components/PaymentVerificationView';
+import { PublicPortalView } from './components/PublicPortalView';
+import { CitizenSubmissionsView } from './components/CitizenSubmissionsView';
+import { LettersAndNoticesView, type LetterComposerSeed } from './components/LettersAndNoticesView';
+import {
+  FirstTimeOfficeSetupModal,
+  OfficeSettingsView,
+} from './components/OfficeSettingsAndWizardView';
+import { StateEmblemWatermark } from './components/StateEmblemWatermark';
 import { createMataraSeedDataset } from './data/mataraSeedData';
 import { pickLang, stageLabel, stageResponsible, t } from './i18n/labels';
 import {
@@ -63,9 +75,13 @@ import {
   mutateRecordInGoogleSheet,
   mutateRecordViaAppsScript,
   serializeAuditLogForSheet,
+  serializeCitizenSubmissionForSheet,
   serializeCompensationForSheet,
   serializeInterestForSheet,
+  serializeIssuedDocumentForSheet,
+  serializeOfficeSettingsForSheet,
   serializeParcelForSheet,
+  serializeParcelGisForSheet,
   serializePaymentVerificationForSheet,
   serializePersonForSheet,
   serializeProjectForSheet,
@@ -83,19 +99,24 @@ import {
   INTEREST_STATUS_OPTIONS,
   OWNERSHIP_TYPE_OPTIONS,
   PERSON_STATUS_OPTIONS,
+  buildPolygonFromCentroid,
   computeSlaDueDate,
+  createEmptyDataset,
   deriveParcelWorkflowAlerts,
   formatOptionByLang,
   isPerson10_1aStatus,
   isRecordSettledStatus,
   parseExtentToHectares,
   parseFlexibleDateMs,
+  parseLatLngFromLocation,
   resolveParcelPoduStatus,
   resolveSubStatusDef,
   type AcquisitionStageCode,
   type AuditLogEntry,
   type BI13StatusOption,
+  type CitizenSubmission,
   type DriveMediaItem,
+  type IssuedDocumentRecord,
   type LandAcquisitionDataset,
   type LandCompensation,
   type LandInterest,
@@ -105,11 +126,14 @@ import {
   type LandProject,
   type Language,
   type LatLngPoint,
+  type OfficeSettings,
+  type ParcelGisMeta,
   type PaymentVerificationRecord,
   type ProjectGazetteFile,
   type ProjectStatus,
   type StatusWorkflowAlert,
   type ThemeMode,
+  resolveOfficeSettings,
 } from './types/landAcquisition';
 import { buildFullDatasetWorkbook, downloadBlob } from './utils/excelExport';
 
@@ -120,8 +144,11 @@ type NavTab =
   | 'map'
   | 'alerts'
   | 'reports'
+  | 'notices_letters'
   | 'media'
+  | 'submissions'
   | 'users'
+  | 'office_settings'
   | 'deploy';
 
 const LAST_BACKUP_STORAGE_KEY = 'matara_la_last_excel_backup_iso';
@@ -180,6 +207,8 @@ export default function App() {
   const [crudModal, setCrudModal] = useState<CrudModalTarget | null>(null);
   const [noticePrintTarget, setNoticePrintTarget] = useState<{ parcel: LandParcel; person?: LandPerson | null } | null>(null);
   const [gazettePreviewTarget, setGazettePreviewTarget] = useState<{ file: ProjectGazetteFile; project: LandProject } | null>(null);
+  const [editingIssuedDoc, setEditingIssuedDoc] = useState<IssuedDocumentRecord | null>(null);
+  const [letterSeed, setLetterSeed] = useState<LetterComposerSeed | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -192,6 +221,8 @@ export default function App() {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthSessionUser | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [officeSetupWizardOpen, setOfficeSetupWizardOpen] = useState(false);
+  const [wizardDismissedForSession, setWizardDismissedForSession] = useState(false);
 
   // Google Workspace & Apps Script State (Token kept in memory via googleWorkspace.ts)
   const [workspaceToken, setWorkspaceToken] = useState<string | null>(null);
@@ -282,11 +313,18 @@ export default function App() {
     }
   }, [gasUrlInput]);
 
+  const [initialParcelFilter] = useState<string>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('parcel') || '';
+  });
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('parcel')) {
       setPreviewMode(true);
-      setActiveTab('map');
+    }
+    if (isValidAppsScriptUrl(gasUrlInput)) {
+      void handleSyncFromAppsScript(true, gasUrlInput);
     }
   }, []);
 
@@ -310,6 +348,85 @@ export default function App() {
   const canMutateData = currentUser?.role === 'subject_officer';
   const canPrintData = currentUser?.role === 'subject_officer';
   const isLandowner = currentUser?.role === 'landowner';
+  const isSuperAdmin = currentUser?.role === 'super_admin';
+  const canManageOfficeSettings =
+    currentUser?.role === 'system_admin' || currentUser?.role === 'super_admin';
+
+  const officeSettings = useMemo(() => resolveOfficeSettings(dataset), [dataset]);
+
+  useEffect(() => {
+    if (activeTab === 'deploy' && !isSuperAdmin) {
+      setActiveTab('overview');
+    }
+    if (activeTab === 'office_settings' && !canManageOfficeSettings) {
+      setActiveTab('overview');
+    }
+  }, [activeTab, isSuperAdmin, canManageOfficeSettings]);
+
+  useEffect(() => {
+    if (
+      canManageOfficeSettings &&
+      dataset.office_settings?.is_configured === false &&
+      !wizardDismissedForSession
+    ) {
+      setOfficeSetupWizardOpen(true);
+    }
+  }, [canManageOfficeSettings, dataset.office_settings?.is_configured, wizardDismissedForSession]);
+
+  useEffect(() => {
+    const officeTitle =
+      lang === 'si'
+        ? officeSettings.office_name_si
+        : lang === 'ta'
+          ? officeSettings.office_name_ta || officeSettings.office_name_si
+          : officeSettings.office_name_en;
+    document.title = `${officeTitle} — Land Acquisition & Compensation`;
+  }, [lang, officeSettings.office_name_si, officeSettings.office_name_ta, officeSettings.office_name_en]);
+
+  useEffect(() => {
+    if (!authToken || !currentUser) return;
+    fetch('/api/submissions', {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((r) => (r.ok && r.headers.get('content-type')?.includes('application/json') ? r.json() : null))
+      .then((data: { submissions?: CitizenSubmission[] } | null) => {
+        if (!data?.submissions?.length) return;
+        setDataset((prev) => {
+          const existingMap = new Map<string, CitizenSubmission>();
+          for (const s of prev.citizen_submissions || []) existingMap.set(s.id, s);
+          for (const srv of data.submissions || []) existingMap.set(srv.id, srv);
+          const merged = Array.from(existingMap.values()).sort((a, b) =>
+            String(b.created_at || '').localeCompare(String(a.created_at || ''))
+          );
+          return { ...prev, citizen_submissions: merged };
+        });
+      })
+      .catch(() => {
+        // Ignore when running purely on static Cloudflare + GAS without Node backend
+      });
+
+    if (currentUser.role !== 'landowner') {
+      fetch('/api/issued-documents', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      })
+        .then((r) => (r.ok && r.headers.get('content-type')?.includes('application/json') ? r.json() : null))
+        .then((data: { documents?: IssuedDocumentRecord[] } | null) => {
+          if (!data?.documents?.length) return;
+          setDataset((prev) => {
+            const docMap = new Map<string, IssuedDocumentRecord>();
+            for (const d of prev.issued_documents || []) docMap.set(d.id, d);
+            for (const srv of data.documents || []) docMap.set(srv.id, srv);
+            const merged = Array.from(docMap.values()).sort((a, b) =>
+              String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || ''))
+            );
+            return { ...prev, issued_documents: merged };
+          });
+        })
+        .catch(() => {
+          // Ignore when running purely on static Cloudflare + GAS without Node backend
+        });
+    }
+  }, [authToken, currentUser?.id, currentUser?.role]);
 
   const makeAuditEntry = (
     action: string,
@@ -366,7 +483,7 @@ export default function App() {
       setWorkspaceEmail(user.email || user.displayName || 'Google User');
       const [quota, folders] = await Promise.all([
         fetchDriveQuota(accessToken),
-        ensureDriveFolderStructure(accessToken),
+        ensureDriveFolderStructure(accessToken, officeSettings.drive_root_folder_name),
       ]);
       setDriveQuota(quota);
       setDriveFolders(folders);
@@ -403,7 +520,13 @@ export default function App() {
     if (!silent) setSheetSyncStatus('Connecting to Google Apps Script Web App...');
     try {
       const result = await loadDatasetFromAppsScript(targetUrl, dataset, { cleanReplace: true });
-      if (!silent || result.dataset.Land_projects.length > 0 || result.dataset.land_parcel.length > 0) {
+      if (
+        !silent ||
+        result.dataset.Land_projects.length > 0 ||
+        result.dataset.land_parcel.length > 0 ||
+        Boolean(result.dataset.office_settings?.sheet_row) ||
+        result.dataset.office_settings?.is_configured === false
+      ) {
         setDataset(result.dataset);
       }
       if (result.quota) setDriveQuota(result.quota);
@@ -433,7 +556,11 @@ export default function App() {
   const handleDownloadFullExcelBackup = async (alsoUploadToDrive: boolean) => {
     const blob = buildFullDatasetWorkbook(dataset);
     const stamp = new Date().toISOString().slice(0, 10);
-    const filename = `Matara_DS_Land_Acquisition_Full_Backup_${stamp}.xlsx`;
+    const safePrefix =
+      officeSettings.ds_division_code === 'MTR'
+        ? 'Matara'
+        : (officeSettings.ds_division_code || 'DS').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const filename = `${safePrefix}_DS_Land_Acquisition_Full_Backup_${stamp}.xlsx`;
     downloadBlob(blob, filename);
 
     const nowIso = new Date().toISOString();
@@ -447,7 +574,7 @@ export default function App() {
     if (alsoUploadToDrive && workspaceToken) {
       let folders = driveFolders;
       if (!folders) {
-        folders = await ensureDriveFolderStructure(workspaceToken);
+        folders = await ensureDriveFolderStructure(workspaceToken, officeSettings.drive_root_folder_name);
         setDriveFolders(folders);
       }
       await uploadFileToDriveFolder(
@@ -459,6 +586,96 @@ export default function App() {
       );
       const q = await fetchDriveQuota(workspaceToken);
       setDriveQuota(q);
+    }
+  };
+
+  const hasUnsyncedSampleRecords = useMemo(
+    () =>
+      dataset.Land_projects.some(
+        (p) => !p.sheet_row && (p.id.startsWith('PRJ-') || p.project_code.startsWith('MTR-LA-'))
+      ),
+    [dataset.Land_projects]
+  );
+
+  const handleSaveOfficeSettings = async (
+    nextSettings: OfficeSettings,
+    options?: { clearLocalDemoData?: boolean }
+  ) => {
+    if (!canManageOfficeSettings) return;
+    const timestamp = new Date().toISOString();
+    const cleaned: OfficeSettings = {
+      ...nextSettings,
+      id: nextSettings.id || 'OFFICE-DEFAULT',
+      is_configured: true,
+      updated_at: timestamp,
+      updated_by: currentUser?.full_name || currentUser?.username || 'System Admin',
+    };
+
+    const existingRow = dataset.office_settings?.sheet_row || cleaned.sheet_row;
+
+    setDataset((prev) => {
+      const baseDataset = options?.clearLocalDemoData
+        ? {
+            ...createEmptyDataset(),
+            Users: prev.Users,
+            custom_statuses: prev.custom_statuses,
+            audit_log: prev.audit_log,
+          }
+        : prev;
+
+      const mergedGn = Array.from(
+        new Set([
+          ...(options?.clearLocalDemoData ? [] : prev.custom_gn_divisions || []),
+          ...(cleaned.gn_divisions || []),
+        ])
+      ).sort();
+
+      return {
+        ...baseDataset,
+        office_settings: {
+          ...cleaned,
+          sheet_row: existingRow,
+        },
+        custom_gn_divisions: mergedGn,
+        audit_log: [
+          makeAuditEntry(
+            'UPDATE',
+            'office-settings',
+            cleaned.id,
+            `Office settings saved: ${cleaned.office_name_si} (${cleaned.ds_division_code})${
+              options?.clearLocalDemoData ? ' [Local sample cleared]' : ''
+            }`
+          ),
+          ...(baseDataset.audit_log || []),
+        ],
+      };
+    });
+
+    setDriveFolders(null);
+    setSheetSyncStatus(`Office settings saved: ${cleaned.office_name_si}`);
+
+    const rowPayload = serializeOfficeSettingsForSheet(cleaned);
+    if (isValidAppsScriptUrl(gasUrlInput)) {
+      await mutateRecordViaAppsScript(
+        gasUrlInput,
+        existingRow ? 'updateRecord' : 'appendRecord',
+        'office_settings',
+        rowPayload,
+        cleaned.id,
+        existingRow
+      );
+    }
+    if (workspaceToken && spreadsheetInput.trim()) {
+      setPendingSheetMutation({
+        action: existingRow ? 'updateRecord' : 'appendRecord',
+        tabCandidates: ['office_settings', 'office-settings'],
+        rowObject: rowPayload,
+        matchCriteria: {
+          sheetRow: existingRow,
+          matchFields: [{ key: 'id', value: cleaned.id }],
+        },
+        label: `Office Settings (${cleaned.office_name_si})`,
+      });
     }
   };
 
@@ -491,20 +708,33 @@ export default function App() {
 
   const gnDivisions = useMemo(() => {
     const set = new Set([
+      ...(officeSettings.gn_divisions || []),
       ...(dataset.custom_gn_divisions || []),
       ...visibleProjects.map((p) => p.gn_division).filter(Boolean),
       ...visibleParcels.map((pcl) => pcl.GnDivision).filter(Boolean),
     ]);
     return ['All', ...Array.from(set).sort()];
-  }, [dataset.custom_gn_divisions, visibleProjects, visibleParcels]);
+  }, [officeSettings.gn_divisions, dataset.custom_gn_divisions, visibleProjects, visibleParcels]);
 
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return visibleProjects.filter((proj) => {
       if (statusFilter !== 'All' && proj.status !== statusFilter) return false;
-      if (gnFilter !== 'All' && proj.gn_division !== gnFilter) return false;
+      const projCodeNorm = (proj.project_code || '').trim().toLowerCase();
+      const projParcels = visibleParcels.filter(
+        (pcl) =>
+          pcl.project_id === proj.id ||
+          (Boolean(projCodeNorm) && (pcl.project_code || '').trim().toLowerCase() === projCodeNorm)
+      );
 
-      const projParcels = visibleParcels.filter((pcl) => pcl.project_id === proj.id);
+      if (
+        gnFilter !== 'All' &&
+        proj.gn_division !== gnFilter &&
+        !projParcels.some((pcl) => pcl.GnDivision === gnFilter)
+      ) {
+        return false;
+      }
+
       if (stageFilter !== 'All' && !projParcels.some((pcl) => pcl.current_status === stageFilter)) {
         return false;
       }
@@ -518,16 +748,37 @@ export default function App() {
       }
 
       if (!q) return true;
-      const projOwners = dataset.Land_person.filter((per) => projParcels.some((pcl) => pcl.id === per.parcel_id));
+      const projOwners = dataset.Land_person.filter((per) =>
+        projParcels.some(
+          (pcl) =>
+            per.parcel_id === pcl.id ||
+            per.parcel_id === pcl.parcel_id ||
+            per.parcel_id === pcl.parcel_number
+        )
+      );
       return (
-        proj.project_code.toLowerCase().includes(q) ||
-        proj.project_name.toLowerCase().includes(q) ||
-        proj.gn_division.toLowerCase().includes(q) ||
-        proj.gazette_number.toLowerCase().includes(q) ||
-        proj.acquisition_ref.toLowerCase().includes(q) ||
-        projParcels.some((pcl) => pcl.parcel_number.toLowerCase().includes(q)) ||
+        (proj.project_code || '').toLowerCase().includes(q) ||
+        (proj.project_name || '').toLowerCase().includes(q) ||
+        (proj.requesting_institution || '').toLowerCase().includes(q) ||
+        (proj.gn_division || '').toLowerCase().includes(q) ||
+        (proj.gazette_number || '').toLowerCase().includes(q) ||
+        (proj.acquisition_ref || '').toLowerCase().includes(q) ||
+        projParcels.some(
+          (pcl) =>
+            (pcl.id || '').toLowerCase().includes(q) ||
+            (pcl.parcel_id || '').toLowerCase().includes(q) ||
+            (pcl.parcel_number || '').toLowerCase().includes(q) ||
+            (pcl.preliminary_plan_no || '').toLowerCase().includes(q) ||
+            (pcl.surveyPlan || '').toLowerCase().includes(q) ||
+            (pcl.GnDivision || '').toLowerCase().includes(q)
+        ) ||
         projOwners.some(
-          (per) => per.person_name.toLowerCase().includes(q) || per.nic_number.toLowerCase().includes(q)
+          (per) =>
+            (per.id || '').toLowerCase().includes(q) ||
+            (per.person_id || '').toLowerCase().includes(q) ||
+            (per.personal_id || '').toLowerCase().includes(q) ||
+            (per.person_name || '').toLowerCase().includes(q) ||
+            (per.nic_number || '').toLowerCase().includes(q)
         )
       );
     });
@@ -732,7 +983,7 @@ export default function App() {
   const officerOptions = useMemo(() => {
     const names = new Set<string>();
     for (const u of dataset.Users) {
-      if (u.full_name?.trim() && (u.role === 'subject_officer' || u.role === 'administrative_officer_2')) {
+      if (u.full_name?.trim() && (u.role === 'subject_officer' || isSupervisoryRole(u.role))) {
         names.add(u.full_name.trim());
       }
     }
@@ -796,7 +1047,7 @@ export default function App() {
       if (workspaceToken) {
         let folders = driveFolders;
         if (!folders) {
-          folders = await ensureDriveFolderStructure(workspaceToken);
+          folders = await ensureDriveFolderStructure(workspaceToken, officeSettings.drive_root_folder_name);
           setDriveFolders(folders);
         }
         const uploaded = await uploadFileToDriveFolder(
@@ -1022,10 +1273,36 @@ export default function App() {
           }
         : null;
 
+    let syncedGisMeta: ParcelGisMeta | null = null;
+    const boundaryPayload =
+      enrichedParcel.boundary_north ||
+      enrichedParcel.boundary_east ||
+      enrichedParcel.boundary_south ||
+      enrichedParcel.boundary_west
+        ? {
+            north: enrichedParcel.boundary_north || '',
+            east: enrichedParcel.boundary_east || '',
+            south: enrichedParcel.boundary_south || '',
+            west: enrichedParcel.boundary_west || '',
+          }
+        : undefined;
+
     setDataset((prev) => {
       const nextGis = { ...prev.parcel_gis_media };
-      if (!nextGis[enrichedParcel.id]) {
-        nextGis[enrichedParcel.id] = {
+      const existingMeta = nextGis[enrichedParcel.id];
+      const gpsCoords = parseLatLngFromLocation(enrichedParcel.location);
+      if (gpsCoords && (!existingMeta?.kmlSourceName || existingMeta.kmlSourceName === 'GPS (location)')) {
+        syncedGisMeta = {
+          ...(existingMeta || { parcel_id: enrichedParcel.id, media: [] }),
+          parcel_id: enrichedParcel.id,
+          centroid: gpsCoords,
+          polygon: buildPolygonFromCentroid(gpsCoords),
+          kmlSourceName: 'GPS (location)',
+          ...(boundaryPayload ? { boundaries: boundaryPayload } : {}),
+        };
+        nextGis[enrichedParcel.id] = syncedGisMeta;
+      } else if (!existingMeta) {
+        syncedGisMeta = {
           parcel_id: enrichedParcel.id,
           centroid: { lat: 5.9485, lng: 80.5353 },
           polygon: [
@@ -1034,8 +1311,16 @@ export default function App() {
             { lat: 5.9489, lng: 80.5357 },
             { lat: 5.9489, lng: 80.5349 },
           ],
+          ...(boundaryPayload ? { boundaries: boundaryPayload } : {}),
           media: [],
         };
+        nextGis[enrichedParcel.id] = syncedGisMeta;
+      } else if (boundaryPayload) {
+        syncedGisMeta = {
+          ...existingMeta,
+          boundaries: boundaryPayload,
+        };
+        nextGis[enrichedParcel.id] = syncedGisMeta;
       }
       const gnSet = new Set(prev.custom_gn_divisions || []);
       if (enrichedParcel.GnDivision?.trim()) gnSet.add(enrichedParcel.GnDivision.trim());
@@ -1080,6 +1365,16 @@ export default function App() {
         matchFields: [{ key: 'parcel_id', value: enrichedParcel.parcel_id || enrichedParcel.id }],
       }
     );
+    if (boundaryPayload && syncedGisMeta && gasUrlInput.trim()) {
+      const canonicalParcelId = enrichedParcel.parcel_id || enrichedParcel.id;
+      void mutateRecordViaAppsScript(
+        gasUrlInput,
+        'updateRecord',
+        'parcel_gis_media',
+        serializeParcelGisForSheet(syncedGisMeta, enrichedParcel),
+        canonicalParcelId
+      );
+    }
     if (createdAlert && gasUrlInput.trim()) {
       void mutateRecordViaAppsScript(
         gasUrlInput,
@@ -1274,29 +1569,58 @@ export default function App() {
   };
 
   const handleSavePaymentVerification = (record: PaymentVerificationRecord) => {
-    if (isLandowner) return;
+    const role = currentUser?.role;
+    const isSo = role === 'subject_officer';
+    const isDs = role === 'divisional_secretary' || role === 'assistant_divisional_secretary';
+    if (!isSo && !isDs) return;
+    if (isSo && record.record_stage === 'ds_verified') return;
+
+    const normalizedRecord: PaymentVerificationRecord = isSo
+      ? {
+          ...record,
+          record_stage: 'officer_note',
+          verification_method: '',
+          digital_signature_hash: '',
+          physical_ref: '',
+          verification_status:
+            record.verification_status === 'Discrepancy Found' ? 'Discrepancy Found' : 'Pending Check',
+          prepared_by: currentUser?.full_name || record.verified_by,
+          prepared_by_role: 'subject_officer',
+        }
+      : {
+          ...record,
+          record_stage: 'ds_verified',
+          verified_by_role: role,
+        };
+
+    const auditAction = isSo
+      ? 'ADD_PAYMENT_NOTE'
+      : normalizedRecord.verification_method === 'physical'
+        ? 'VERIFY_PAYMENT_PHYSICAL'
+        : 'VERIFY_PAYMENT_DIGITAL';
+
     setDataset((prev) => ({
       ...prev,
-      payment_verifications: [record, ...(prev.payment_verifications || [])],
+      payment_verifications: [normalizedRecord, ...(prev.payment_verifications || [])],
       audit_log: [
         makeAuditEntry(
-          'VERIFY_PAYMENT',
+          auditAction,
           'payment_verifications',
-          record.id,
-          `${record.verification_status}: ${record.person_name} (${record.nic_number}) · Paid LKR ${record.total_paid.toLocaleString()} — ${record.verification_note}`,
+          normalizedRecord.id,
+          `${normalizedRecord.verification_status}: ${normalizedRecord.person_name} (${normalizedRecord.nic_number}) · Paid LKR ${normalizedRecord.total_paid.toLocaleString()} — ${normalizedRecord.verification_note}`,
           {
-            project_code: record.project_code,
-            parcel_id: record.parcel_id,
-            person_id: record.person_id || record.nic_number,
-            previous_value: `Due LKR ${record.balance_due.toLocaleString()}`,
+            project_code: normalizedRecord.project_code,
+            parcel_id: normalizedRecord.parcel_id,
+            person_id: normalizedRecord.person_id || normalizedRecord.nic_number,
+            previous_value: `Due LKR ${normalizedRecord.balance_due.toLocaleString()}`,
           }
         ),
         ...prev.audit_log,
       ],
     }));
-    const payload = serializePaymentVerificationForSheet(record);
+    const payload = serializePaymentVerificationForSheet(normalizedRecord);
     if (isValidAppsScriptUrl(gasUrlInput)) {
-      void mutateRecordViaAppsScript(gasUrlInput, 'appendRecord', 'payment_verifications', payload, record.id);
+      void mutateRecordViaAppsScript(gasUrlInput, 'appendRecord', 'payment_verifications', payload, normalizedRecord.id);
     } else if (workspaceToken && spreadsheetInput.trim()) {
       void mutateRecordInGoogleSheet(
         workspaceToken,
@@ -1639,42 +1963,667 @@ export default function App() {
     kmlSourceName: string
   ) => {
     if (!canMutateData) return;
+    const parcel = dataset.land_parcel.find((p) => p.id === parcelId);
+    const roundedCentroid: LatLngPoint = {
+      lat: Number(centroid.lat.toFixed(6)),
+      lng: Number(centroid.lng.toFixed(6)),
+    };
+    const roundedPolygon: LatLngPoint[] = polygon.map((pt) => ({
+      lat: Number(pt.lat.toFixed(6)),
+      lng: Number(pt.lng.toFixed(6)),
+    }));
+    const existing = dataset.parcel_gis_media[parcelId] || { parcel_id: parcelId, media: [] };
+    const nextMeta: ParcelGisMeta = {
+      ...existing,
+      parcel_id: parcelId,
+      polygon: roundedPolygon,
+      centroid: roundedCentroid,
+      areaSqMeters,
+      kmlSourceName,
+    };
+
+    const existingLoc = (parcel?.location || '').trim();
+    const shouldSyncLocation =
+      Boolean(parcel) &&
+      (!existingLoc ||
+        existingLoc.toLowerCase() === 'matara' ||
+        Boolean(parseLatLngFromLocation(existingLoc)));
+    const nextLocationStr = `${roundedCentroid.lat}, ${roundedCentroid.lng}`;
+    const updatedParcel =
+      parcel && shouldSyncLocation ? { ...parcel, location: nextLocationStr } : parcel;
+
     setDataset((prev) => ({
       ...prev,
+      land_parcel:
+        updatedParcel && shouldSyncLocation
+          ? prev.land_parcel.map((p) => (p.id === parcelId ? updatedParcel : p))
+          : prev.land_parcel,
       parcel_gis_media: {
         ...prev.parcel_gis_media,
-        [parcelId]: {
-          ...(prev.parcel_gis_media[parcelId] || { parcel_id: parcelId, media: [] }),
-          parcel_id: parcelId,
-          polygon,
-          centroid,
-          areaSqMeters,
-          kmlSourceName,
-        },
+        [parcelId]: nextMeta,
       },
+      audit_log: [
+        makeAuditEntry(
+          'UPDATE_KML',
+          'parcel_gis_media',
+          parcel?.parcel_id || parcelId,
+          `${kmlSourceName} (${nextLocationStr})`,
+          {
+            project_code: parcel?.project_code || '',
+            parcel_id: parcel?.parcel_id || parcelId,
+            previous_value: existing.kmlSourceName || existingLoc || '',
+          }
+        ),
+        ...prev.audit_log,
+      ],
     }));
+
+    const canonicalParcelId = parcel?.parcel_id || parcelId;
+    const gisPayload = serializeParcelGisForSheet(nextMeta, parcel);
+    syncSheetAndGas(
+      'updateRecord',
+      'parcel_gis_media',
+      ['parcel_gis_media'],
+      gisPayload,
+      `KML / GIS (${parcel?.parcel_number || canonicalParcelId})`,
+      canonicalParcelId,
+      {
+        matchFields: [{ key: 'parcel_id', value: canonicalParcelId }],
+      }
+    );
+    if (updatedParcel && shouldSyncLocation && gasUrlInput.trim()) {
+      const parentProj = dataset.Land_projects.find((pr) => pr.id === updatedParcel.project_id);
+      void mutateRecordViaAppsScript(
+        gasUrlInput,
+        'updateRecord',
+        'land_parcel',
+        serializeParcelForSheet(updatedParcel, parentProj),
+        canonicalParcelId,
+        updatedParcel.sheet_row
+      );
+    }
+  };
+
+  const handleClearParcelPolygon = (parcelId: string) => {
+    if (!canMutateData) return;
+    const parcelIdx = Math.max(0, dataset.land_parcel.findIndex((p) => p.id === parcelId));
+    const parcel = dataset.land_parcel.find((p) => p.id === parcelId);
+    const existing = dataset.parcel_gis_media[parcelId];
+    const offset = (parcelIdx % 8) * 0.0007;
+    const fallbackCentroid: LatLngPoint = {
+      lat: Number((5.9485 + offset).toFixed(6)),
+      lng: Number((80.5353 + offset).toFixed(6)),
+    };
+    const nextMeta: ParcelGisMeta = {
+      parcel_id: parcelId,
+      centroid: fallbackCentroid,
+      polygon: buildPolygonFromCentroid(fallbackCentroid),
+      media: existing?.media || [],
+      ...(existing?.boundaries ? { boundaries: existing.boundaries } : {}),
+    };
+
+    const hadGpsInLocation = Boolean(parcel && parseLatLngFromLocation(parcel.location));
+    const updatedParcel = parcel && hadGpsInLocation ? { ...parcel, location: '' } : parcel;
+
+    setDataset((prev) => ({
+      ...prev,
+      land_parcel:
+        updatedParcel && hadGpsInLocation
+          ? prev.land_parcel.map((p) => (p.id === parcelId ? updatedParcel : p))
+          : prev.land_parcel,
+      parcel_gis_media: {
+        ...prev.parcel_gis_media,
+        [parcelId]: nextMeta,
+      },
+      audit_log: [
+        makeAuditEntry(
+          'CLEAR_KML',
+          'parcel_gis_media',
+          parcel?.parcel_id || parcelId,
+          `Cleared KML / GIS location (${existing?.kmlSourceName || parcel?.location || 'Reset'})`,
+          {
+            project_code: parcel?.project_code || '',
+            parcel_id: parcel?.parcel_id || parcelId,
+            previous_value: existing?.kmlSourceName || parcel?.location || '',
+          }
+        ),
+        ...prev.audit_log,
+      ],
+    }));
+
+    const canonicalParcelId = parcel?.parcel_id || parcelId;
+    syncSheetAndGas(
+      'updateRecord',
+      'parcel_gis_media',
+      ['parcel_gis_media'],
+      serializeParcelGisForSheet(nextMeta, updatedParcel || parcel),
+      `Clear KML / GIS (${parcel?.parcel_number || canonicalParcelId})`,
+      canonicalParcelId,
+      {
+        matchFields: [{ key: 'parcel_id', value: canonicalParcelId }],
+      }
+    );
+    if (updatedParcel && hadGpsInLocation && gasUrlInput.trim()) {
+      const parentProj = dataset.Land_projects.find((pr) => pr.id === updatedParcel.project_id);
+      void mutateRecordViaAppsScript(
+        gasUrlInput,
+        'updateRecord',
+        'land_parcel',
+        serializeParcelForSheet(updatedParcel, parentProj),
+        canonicalParcelId,
+        updatedParcel.sheet_row
+      );
+    }
   };
 
   const handleAddMedia = (parcelId: string, item: DriveMediaItem) => {
     if (!canMutateData) return;
+    const parcel = dataset.land_parcel.find((p) => p.id === parcelId);
+    const gpsFallback = parseLatLngFromLocation(parcel?.location) || { lat: 5.9485, lng: 80.5353 };
+    const existing = dataset.parcel_gis_media[parcelId] || {
+      parcel_id: parcelId,
+      centroid: gpsFallback,
+      polygon: [],
+      media: [],
+    };
+    const nextMeta: ParcelGisMeta = {
+      ...existing,
+      media: [item, ...existing.media],
+    };
+
+    setDataset((prev) => ({
+      ...prev,
+      parcel_gis_media: {
+        ...prev.parcel_gis_media,
+        [parcelId]: nextMeta,
+      },
+    }));
+
+    const canonicalParcelId = parcel?.parcel_id || parcelId;
+    syncSheetAndGas(
+      'updateRecord',
+      'parcel_gis_media',
+      ['parcel_gis_media'],
+      serializeParcelGisForSheet(nextMeta, parcel),
+      `Media (${item.name})`,
+      canonicalParcelId,
+      {
+        matchFields: [{ key: 'parcel_id', value: canonicalParcelId }],
+      }
+    );
+  };
+
+  const handleArchiveDriveMediaAfterCleanup = (
+    archivedItems: Array<{ driveFileId: string; thumbnailDataUrl?: string }>,
+    zipFileName: string,
+    removedFromDrive: boolean
+  ) => {
+    if (archivedItems.length === 0) return;
+    const byId = new Map(archivedItems.map((it) => [it.driveFileId.trim(), it]));
+    const today = new Date().toISOString().slice(0, 10);
+
+    const extractIdFromUrl = (url?: string) => {
+      if (!url) return '';
+      const m1 = url.match(/\/d\/([a-zA-Z0-9_-]+)/);
+      if (m1?.[1]) return m1[1];
+      const m2 = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+      return m2?.[1] || '';
+    };
+
+    const changedParcelGis: Array<{ parcel?: LandParcel; meta: ParcelGisMeta }> = [];
+    const changedProjects: LandProject[] = [];
+
     setDataset((prev) => {
-      const existing = prev.parcel_gis_media[parcelId] || {
-        parcel_id: parcelId,
-        centroid: { lat: 5.9485, lng: 80.5353 },
-        polygon: [],
-        media: [],
-      };
+      const nextGis = { ...prev.parcel_gis_media };
+      for (const [parcelId, meta] of Object.entries(prev.parcel_gis_media)) {
+        let parcelChanged = false;
+        const nextMedia = (meta.media || []).map((m) => {
+          const idCandidate = (m.driveFileId || extractIdFromUrl(m.webViewLink)).trim();
+          const match = idCandidate ? byId.get(idCandidate) : undefined;
+          if (!match) return m;
+          const nextThumb = m.previewDataUrl || match.thumbnailDataUrl || undefined;
+          if (removedFromDrive) {
+            parcelChanged = true;
+            return {
+              ...m,
+              previewDataUrl: nextThumb,
+              archivedDriveFileId: idCandidate,
+              driveFileId: undefined,
+              webViewLink: undefined,
+              archivedToZipAt: today,
+              archiveZipName: zipFileName,
+            };
+          }
+          if (nextThumb && nextThumb !== m.previewDataUrl) {
+            parcelChanged = true;
+            return { ...m, previewDataUrl: nextThumb };
+          }
+          return m;
+        });
+
+        if (parcelChanged) {
+          const updatedMeta: ParcelGisMeta = { ...meta, media: nextMedia };
+          nextGis[parcelId] = updatedMeta;
+          const pcl = prev.land_parcel.find((p) => p.id === parcelId);
+          changedParcelGis.push({ parcel: pcl, meta: updatedMeta });
+        }
+      }
+
+      const nextProjects = prev.Land_projects.map((proj) => {
+        let projChanged = false;
+        const nextGazettes = (proj.gazette_files || []).map((gf) => {
+          const idCandidate = (gf.driveFileId || extractIdFromUrl(gf.url)).trim();
+          const match = idCandidate ? byId.get(idCandidate) : undefined;
+          if (!match) return gf;
+          const nextThumb = gf.previewDataUrl || match.thumbnailDataUrl || undefined;
+          if (removedFromDrive) {
+            projChanged = true;
+            return {
+              ...gf,
+              previewDataUrl: nextThumb,
+              archivedDriveFileId: idCandidate,
+              driveFileId: undefined,
+              url: '',
+              archivedToZipAt: today,
+              archiveZipName: zipFileName,
+            };
+          }
+          if (nextThumb && nextThumb !== gf.previewDataUrl) {
+            projChanged = true;
+            return { ...gf, previewDataUrl: nextThumb };
+          }
+          return gf;
+        });
+        if (!projChanged) return proj;
+        const updatedProj: LandProject = { ...proj, gazette_files: nextGazettes };
+        changedProjects.push(updatedProj);
+        return updatedProj;
+      });
+
       return {
         ...prev,
-        parcel_gis_media: {
-          ...prev.parcel_gis_media,
-          [parcelId]: {
-            ...existing,
-            media: [item, ...existing.media],
-          },
-        },
+        parcel_gis_media: nextGis,
+        Land_projects: nextProjects,
       };
     });
+
+    if (gasUrlInput.trim()) {
+      for (const item of changedParcelGis) {
+        const canonicalId = item.parcel?.parcel_id || item.meta.parcel_id;
+        void mutateRecordViaAppsScript(
+          gasUrlInput,
+          'updateRecord',
+          'parcel_gis_media',
+          serializeParcelGisForSheet(item.meta, item.parcel),
+          canonicalId
+        );
+      }
+      for (const proj of changedProjects) {
+        void mutateRecordViaAppsScript(
+          gasUrlInput,
+          'updateRecord',
+          'land-projects',
+          serializeProjectForSheet(proj),
+          proj.project_code || proj.id,
+          proj.sheet_row
+        );
+      }
+    }
+  };
+
+  const handleCreateSubmission = async (
+    payload: Omit<CitizenSubmission, 'id' | 'status' | 'created_at' | 'updated_at'>
+  ): Promise<CitizenSubmission> => {
+    let created: CitizenSubmission | null = null;
+    try {
+      const res = await fetch('/api/submissions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      }).catch(() => null);
+      if (res && res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as { submission?: CitizenSubmission };
+        if (data.submission) created = data.submission;
+      }
+    } catch {
+      // Fallback to GAS / local creation
+    }
+
+    if (!created) {
+      const now = new Date().toISOString();
+      created = {
+        ...payload,
+        id: `SUB-${Date.now()}`,
+        status: 'submitted',
+        created_at: now,
+        updated_at: now,
+      };
+    }
+
+    const finalSub = created;
+    setDataset((prev) => ({
+      ...prev,
+      citizen_submissions: [
+        finalSub,
+        ...(prev.citizen_submissions || []).filter((s) => s.id !== finalSub.id),
+      ],
+      ...(currentUser
+        ? {
+            audit_log: [
+              makeAuditEntry(
+                'SUBMIT_FEEDBACK',
+                'citizen_submissions',
+                finalSub.id,
+                `${finalSub.category}: ${finalSub.subject}`,
+                {
+                  project_code: finalSub.project_code,
+                  parcel_id: finalSub.parcel_id,
+                }
+              ),
+              ...prev.audit_log,
+            ],
+          }
+        : {}),
+    }));
+
+    const sheetPayload = serializeCitizenSubmissionForSheet(finalSub);
+    if (currentUser) {
+      syncSheetAndGas(
+        'appendRecord',
+        'citizen_submissions',
+        ['citizen_submissions', 'citizen-submissions'],
+        sheetPayload,
+        `Submission ${finalSub.id}`,
+        finalSub.id
+      );
+    } else if (gasUrlInput.trim()) {
+      void mutateRecordViaAppsScript(
+        gasUrlInput,
+        'appendRecord',
+        'citizen_submissions',
+        sheetPayload,
+        finalSub.id
+      );
+    }
+    return finalSub;
+  };
+
+  const handleUpdateSubmission = async (
+    id: string,
+    patch: Partial<CitizenSubmission>,
+    auditLabel: string
+  ): Promise<void> => {
+    const existing = (dataset.citizen_submissions || []).find((s) => s.id === id);
+    if (!existing) return;
+    let updated: CitizenSubmission = {
+      ...existing,
+      ...patch,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (authToken) {
+      try {
+        const res = await fetch(`/api/submissions/${id}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify(patch),
+        }).catch(() => null);
+        if (res && res.ok && res.headers.get('content-type')?.includes('application/json')) {
+          const data = (await res.json()) as { submission?: CitizenSubmission };
+          if (data.submission) updated = { ...existing, ...data.submission };
+        }
+      } catch {
+        // Ignore network errors if running static GAS mode
+      }
+    }
+
+    setDataset((prev) => ({
+      ...prev,
+      citizen_submissions: (prev.citizen_submissions || []).map((s) => (s.id === id ? updated : s)),
+      audit_log: [
+        makeAuditEntry('SUBMISSION_ACTION', 'citizen_submissions', id, auditLabel, {
+          project_code: updated.project_code,
+          parcel_id: updated.parcel_id,
+          previous_value: existing.status,
+        }),
+        ...prev.audit_log,
+      ],
+    }));
+
+    syncSheetAndGas(
+      'updateRecord',
+      'citizen_submissions',
+      ['citizen_submissions', 'citizen-submissions'],
+      serializeCitizenSubmissionForSheet(updated),
+      auditLabel,
+      id,
+      {
+        sheetRow: updated.sheet_row,
+        matchFields: [{ key: 'id', value: id }],
+      }
+    );
+  };
+
+  const handleLookupPublicSubmission = async (refId: string, nic: string): Promise<CitizenSubmission[]> => {
+    const cleanRef = refId.trim().toUpperCase();
+    const cleanNic = nic.trim().toUpperCase();
+    try {
+      const res = await fetch(
+        `/api/submissions?ref=${encodeURIComponent(cleanRef)}&nic=${encodeURIComponent(cleanNic)}`
+      ).catch(() => null);
+      if (res && res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as { submissions?: CitizenSubmission[] };
+        if (Array.isArray(data.submissions)) return data.submissions;
+      }
+    } catch {
+      // Fallback to local/GAS-synced dataset
+    }
+    return (dataset.citizen_submissions || []).filter(
+      (s) => s.id.toUpperCase() === cleanRef && (s.submitter_nic || '').toUpperCase() === cleanNic
+    );
+  };
+
+  const handleSaveIssuedDocument = async (doc: IssuedDocumentRecord): Promise<void> => {
+    if (currentUser?.role !== 'subject_officer') return;
+    const exists = (dataset.issued_documents || []).some((d) => d.id === doc.id);
+    let savedDoc: IssuedDocumentRecord = {
+      ...doc,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (authToken) {
+      try {
+        const endpoint = exists ? `/api/issued-documents/${encodeURIComponent(doc.id)}` : '/api/issued-documents';
+        const res = await fetch(endpoint, {
+          method: exists ? 'PATCH' : 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify(doc),
+        }).catch(() => null);
+        if (res && res.ok && res.headers.get('content-type')?.includes('application/json')) {
+          const data = (await res.json()) as { document?: IssuedDocumentRecord };
+          if (data.document) savedDoc = { ...doc, ...data.document };
+        }
+      } catch {
+        // Continue with GAS / local save
+      }
+    }
+
+    setDataset((prev) => {
+      const nextList = exists
+        ? (prev.issued_documents || []).map((d) => (d.id === savedDoc.id ? savedDoc : d))
+        : [savedDoc, ...(prev.issued_documents || [])];
+      return {
+        ...prev,
+        issued_documents: nextList,
+        audit_log: [
+          makeAuditEntry(
+            exists ? 'UPDATE_DOCUMENT' : 'CREATE_DOCUMENT',
+            'issued_documents',
+            savedDoc.id,
+            `${savedDoc.doc_kind.toUpperCase()} · ${savedDoc.my_no} · ${savedDoc.subject || savedDoc.notice_section_label || ''}`,
+            {
+              project_code: savedDoc.project_code,
+              parcel_id: savedDoc.parcel_id,
+              person_id: savedDoc.person_id,
+            }
+          ),
+          ...prev.audit_log,
+        ],
+      };
+    });
+
+    syncSheetAndGas(
+      exists ? 'updateRecord' : 'appendRecord',
+      'issued_documents',
+      ['issued_documents', 'issued-documents'],
+      serializeIssuedDocumentForSheet(savedDoc),
+      `${savedDoc.doc_kind === 'notice' ? 'Notice' : 'Letter'} ${savedDoc.my_no}`,
+      savedDoc.id,
+      {
+        sheetRow: savedDoc.sheet_row,
+        matchFields: [{ key: 'id', value: savedDoc.id }],
+      }
+    );
+  };
+
+  const handleSignIssuedDocument = async (
+    doc: IssuedDocumentRecord,
+    note: string
+  ): Promise<IssuedDocumentRecord | void> => {
+    const role = currentUser?.role;
+    if (role !== 'divisional_secretary' && role !== 'assistant_divisional_secretary') return;
+    if (
+      (doc.signature_target_role === 'divisional_secretary' && role !== 'divisional_secretary') ||
+      (doc.signature_target_role === 'assistant_divisional_secretary' &&
+        role !== 'assistant_divisional_secretary')
+    ) {
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let signedDoc: IssuedDocumentRecord = {
+      ...doc,
+      signature_status: 'digitally_signed',
+      signed_by: currentUser?.full_name || currentUser?.username || 'Signatory Officer',
+      signed_role: role,
+      signed_at: nowIso,
+      digital_signature_hash:
+        doc.digital_signature_hash ||
+        `DSIG-${Math.random().toString(16).slice(2, 10).toUpperCase()}`,
+      digital_signature_note: note,
+      updated_at: nowIso,
+    };
+
+    if (authToken) {
+      try {
+        const res = await fetch(`/api/issued-documents/${encodeURIComponent(doc.id)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            signature_status: 'digitally_signed',
+            digital_signature_note: note,
+          }),
+        }).catch(() => null);
+        if (res && res.ok && res.headers.get('content-type')?.includes('application/json')) {
+          const data = (await res.json()) as { document?: IssuedDocumentRecord };
+          if (data.document) signedDoc = { ...signedDoc, ...data.document };
+        }
+      } catch {
+        // Fallback to local/Sheet sync
+      }
+    }
+
+    setDataset((prev) => ({
+      ...prev,
+      issued_documents: (prev.issued_documents || []).map((d) =>
+        d.id === signedDoc.id ? signedDoc : d
+      ),
+      audit_log: [
+        makeAuditEntry(
+          'DIGITAL_SIGN_DOCUMENT',
+          'issued_documents',
+          signedDoc.id,
+          `Digitally signed ${signedDoc.my_no} (${signedDoc.digital_signature_hash})`,
+          {
+            project_code: signedDoc.project_code,
+            parcel_id: signedDoc.parcel_id,
+            person_id: signedDoc.person_id,
+          }
+        ),
+        ...prev.audit_log,
+      ],
+    }));
+
+    syncSheetAndGas(
+      'updateRecord',
+      'issued_documents',
+      ['issued_documents', 'issued-documents'],
+      serializeIssuedDocumentForSheet(signedDoc),
+      `Digitally Signed ${signedDoc.my_no}`,
+      signedDoc.id,
+      {
+        sheetRow: signedDoc.sheet_row,
+        matchFields: [{ key: 'id', value: signedDoc.id }],
+      }
+    );
+
+    return signedDoc;
+  };
+
+  const handleDeleteIssuedDocument = async (docId: string): Promise<void> => {
+    if (currentUser?.role !== 'subject_officer') return;
+    const existing = (dataset.issued_documents || []).find((d) => d.id === docId);
+    if (!existing) return;
+
+    if (authToken) {
+      await fetch(`/api/issued-documents/${encodeURIComponent(docId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => null);
+    }
+
+    setDataset((prev) => ({
+      ...prev,
+      issued_documents: (prev.issued_documents || []).filter((d) => d.id !== docId),
+      audit_log: [
+        makeAuditEntry(
+          'DELETE_DOCUMENT',
+          'issued_documents',
+          docId,
+          `Removed ${existing.doc_kind} ${existing.my_no}`,
+          {
+            project_code: existing.project_code,
+            parcel_id: existing.parcel_id,
+          }
+        ),
+        ...prev.audit_log,
+      ],
+    }));
+
+    syncSheetAndGas(
+      'deleteRecord',
+      'issued_documents',
+      ['issued_documents', 'issued-documents'],
+      { id: docId },
+      `Document ${existing.my_no}`,
+      docId,
+      {
+        sheetRow: existing.sheet_row,
+        matchFields: [{ key: 'id', value: docId }],
+      }
+    );
   };
 
   const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; chipClass: string }> = [
@@ -1718,11 +2667,27 @@ export default function App() {
       icon: <FileSpreadsheet className="h-4 w-4" />,
       chipClass: 'from-sky-500 to-indigo-600 text-white',
     },
+    ...(!isLandowner
+      ? [
+          {
+            id: 'notices_letters' as NavTab,
+            label: t(lang, 'navNoticesLetters'),
+            icon: <FileText className="h-4 w-4" />,
+            chipClass: 'from-amber-500 to-yellow-600 text-violet-950',
+          },
+        ]
+      : []),
     {
       id: 'media',
       label: t(lang, 'navMedia'),
       icon: <HardDrive className="h-4 w-4" />,
       chipClass: 'from-fuchsia-500 to-purple-600 text-white',
+    },
+    {
+      id: 'submissions',
+      label: t(lang, 'navSubmissions'),
+      icon: <MessageSquarePlus className="h-4 w-4" />,
+      chipClass: 'from-amber-500 to-rose-500 text-white',
     },
     ...(!isLandowner
       ? [
@@ -1734,7 +2699,17 @@ export default function App() {
           },
         ]
       : []),
-    ...(!isLandowner
+    ...(canManageOfficeSettings
+      ? [
+          {
+            id: 'office_settings' as NavTab,
+            label: t(lang, 'navOfficeSettings'),
+            icon: <Settings className="h-4 w-4" />,
+            chipClass: 'from-violet-600 to-fuchsia-600 text-white',
+          },
+        ]
+      : []),
+    ...(isSuperAdmin
       ? [
           {
             id: 'deploy' as NavTab,
@@ -1759,17 +2734,102 @@ export default function App() {
       return;
     }
     const projMatchesDirectly =
-      proj.project_code.toLowerCase().includes(q) ||
-      proj.project_name.toLowerCase().includes(q) ||
-      proj.gn_division.toLowerCase().includes(q) ||
-      proj.gazette_number.toLowerCase().includes(q) ||
-      proj.acquisition_ref.toLowerCase().includes(q);
+      (proj.project_code || '').toLowerCase().includes(q) ||
+      (proj.project_name || '').toLowerCase().includes(q) ||
+      (proj.requesting_institution || '').toLowerCase().includes(q) ||
+      (proj.gn_division || '').toLowerCase().includes(q) ||
+      (proj.gazette_number || '').toLowerCase().includes(q) ||
+      (proj.acquisition_ref || '').toLowerCase().includes(q);
     if (projMatchesDirectly) {
       setDossierSearch('');
       return;
     }
     setDossierSearch(searchQuery.trim());
   };
+
+  const gazettePreviewModal = gazettePreviewTarget ? (
+    <div
+      className="no-print fixed inset-0 z-50 flex items-center justify-center bg-violet-950/75 p-4 backdrop-blur-sm"
+      onClick={() => setGazettePreviewTarget(null)}
+    >
+      <div
+        className="royal-glass flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-3 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+          <div>
+            <h4 className="text-sm font-bold text-violet-950 dark:text-white">
+              {gazettePreviewTarget.project.project_code} · {gazettePreviewTarget.file.name}
+            </h4>
+            <p className="text-[11px] text-violet-600 dark:text-violet-300">
+              {gazettePreviewTarget.project.gazette_number || gazettePreviewTarget.project.project_name}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {gazettePreviewTarget.file.url && (
+              <a
+                href={gazettePreviewTarget.file.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Google Drive
+              </a>
+            )}
+            {(gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url) && (
+              <a
+                href={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
+                download={gazettePreviewTarget.file.name}
+                className="inline-flex items-center gap-1 rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-900 dark:border-violet-700 dark:text-amber-200"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {pickLang(lang, 'බාගන්න', 'பதிவிறக்கு', 'Download')}
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setGazettePreviewTarget(null)}
+              className="rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 dark:border-violet-700 dark:text-violet-200"
+            >
+              {t(lang, 'close')}
+            </button>
+          </div>
+        </div>
+        <div className="flex-1 overflow-auto rounded-xl bg-slate-100 p-2 dark:bg-violet-950">
+          {(gazettePreviewTarget.file.mimeType || '').startsWith('image/') &&
+          (gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url) ? (
+            <img
+              src={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
+              alt={gazettePreviewTarget.file.name}
+              className="mx-auto max-h-[70vh] rounded-lg object-contain"
+            />
+          ) : gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url ? (
+            <iframe
+              title={gazettePreviewTarget.file.name}
+              src={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
+              className="h-[70vh] w-full rounded-lg border-0 bg-white"
+            />
+          ) : (
+            <div className="flex h-56 flex-col items-center justify-center p-6 text-center text-xs text-violet-900 dark:text-violet-100">
+              <FileText className="mb-2 h-8 w-8 text-amber-600 dark:text-amber-400" />
+              <p className="font-bold">
+                {pickLang(
+                  lang,
+                  'මෙම ගැසට් ගොනුව ZIP Backup ලෙස බාගත කර ඇත',
+                  'இந்த வர்த்தமானி கோப்பு ZIP காப்பாகப் பதிவிறக்கப்பட்டுள்ளது',
+                  'This Gazette file has been archived to an offline ZIP Backup'
+                )}
+              </p>
+              <p className="mt-1 text-violet-700 dark:text-violet-300">
+                {gazettePreviewTarget.file.archiveZipName || gazettePreviewTarget.file.archivedToZipAt || ''}
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  ) : null;
 
   // Show eye-catching Login Page first when unauthenticated and not in guest preview
   if (!currentUser && !previewMode) {
@@ -1780,10 +2840,47 @@ export default function App() {
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         onAuthenticated={handleAuthenticatedUser}
-        onEnterPreview={() => setPreviewMode(true)}
+        onEnterPreview={() => {
+          setPreviewMode(true);
+          if (isValidAppsScriptUrl(gasUrlInput)) {
+            void handleSyncFromAppsScript(true, gasUrlInput);
+          }
+        }}
         gasUrlInput={gasUrlInput}
         onGasUrlInputChange={setGasUrlInput}
+        officeSettings={officeSettings}
       />
+    );
+  }
+
+  // Public read-only status portal (strictly non-sensitive project/parcel/claimant/gazette/status data)
+  if (!currentUser && previewMode) {
+    return (
+      <>
+        <PublicPortalView
+          lang={lang}
+          onChangeLang={setLang}
+          theme={theme}
+          onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+          dataset={dataset}
+          initialParcelFilter={initialParcelFilter}
+          gasUrlInput={gasUrlInput}
+          onOpenSignIn={() => setAuthModalOpen(true)}
+          onBackToLogin={() => setPreviewMode(false)}
+          onPreviewGazette={(file, project) => setGazettePreviewTarget({ file, project })}
+          onSubmitFeedback={handleCreateSubmission}
+          onLookupSubmissionStatus={handleLookupPublicSubmission}
+        />
+        <AuthModal
+          isOpen={authModalOpen}
+          onClose={() => setAuthModalOpen(false)}
+          lang={lang}
+          onAuthenticated={handleAuthenticatedUser}
+          gasUrlInput={gasUrlInput}
+          onGasUrlInputChange={setGasUrlInput}
+        />
+        {gazettePreviewModal}
+      </>
     );
   }
 
@@ -1798,17 +2895,26 @@ export default function App() {
 
   return (
     <div className="royal-ambient-bg min-h-screen text-violet-950 dark:text-violet-50">
+      <StateEmblemWatermark />
       <div className="flex min-h-screen">
         {/* Desktop Colorful Royal Violet + Gold Glass Sidebar */}
         <aside className="no-print royal-glass hidden w-68 shrink-0 flex-col border-r border-violet-200/70 lg:flex dark:border-amber-400/20">
           <div className="border-b border-violet-200/70 px-5 py-5 dark:border-amber-400/20">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-violet-700 via-purple-700 to-amber-500 text-white shadow-md">
-                <Landmark className="h-5 w-5" />
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/95 p-1 shadow-md ring-1 ring-amber-400/50">
+                <img
+                  src="/assets/aistudio/images_7190501d.png"
+                  alt="ශ්‍රී ලංකා රාජ්‍ය ලාංඡනය"
+                  className="h-full w-full object-contain"
+                />
               </div>
               <div className="min-w-0">
                 <h1 className="truncate text-sm font-extrabold tracking-tight text-violet-950 dark:text-amber-100">
-                  {t(lang, 'brandTitle')}
+                  {lang === 'si'
+                    ? officeSettings.brand_title_si
+                    : lang === 'ta'
+                      ? officeSettings.brand_title_ta || officeSettings.brand_title_si
+                      : officeSettings.brand_title_en}
                 </h1>
                 <p className="truncate text-[11px] text-violet-700/80 dark:text-violet-300">
                   {t(lang, 'subBrand')}
@@ -1843,9 +2949,15 @@ export default function App() {
           </nav>
 
           <div className="border-t border-violet-200/70 p-4 text-xs dark:border-amber-400/20">
-            <p className="font-bold text-violet-950 dark:text-amber-200">{t(lang, 'dsFullName')}</p>
+            <p className="font-bold text-violet-950 dark:text-amber-200">
+              {lang === 'si'
+                ? officeSettings.office_name_si
+                : lang === 'ta'
+                  ? officeSettings.office_name_ta || officeSettings.office_name_si
+                  : officeSettings.office_name_en}
+            </p>
             <p className="mt-0.5 text-[11px] text-violet-700/80 dark:text-violet-300">
-              landacquisition.lk · {visibleProjects.length} {pickLang(lang, 'ව්‍යාපෘති', 'திட்டங்கள்', 'Projects')}
+              {visibleProjects.length} {pickLang(lang, 'ව්‍යාපෘති', 'திட்டங்கள்', 'Projects')}
             </p>
           </div>
         </aside>
@@ -1856,7 +2968,22 @@ export default function App() {
             <div className="fixed inset-0 bg-violet-950/60 backdrop-blur-xs" onClick={() => setMobileMenuOpen(false)} />
             <div className="royal-glass relative z-10 flex w-72 flex-col p-4 shadow-2xl">
               <div className="mb-4 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
-                <span className="text-sm font-bold text-violet-950 dark:text-amber-100">{t(lang, 'brandTitle')}</span>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/95 p-1 shadow-sm ring-1 ring-amber-400/50">
+                    <img
+                      src="/assets/aistudio/images_7190501d.png"
+                      alt="ශ්‍රී ලංකා රාජ්‍ය ලාංඡනය"
+                      className="h-full w-full object-contain"
+                    />
+                  </div>
+                  <span className="truncate text-sm font-bold text-violet-950 dark:text-amber-100">
+                    {lang === 'si'
+                      ? officeSettings.brand_title_si
+                      : lang === 'ta'
+                        ? officeSettings.brand_title_ta || officeSettings.brand_title_si
+                        : officeSettings.brand_title_en}
+                  </span>
+                </div>
                 <button type="button" onClick={() => setMobileMenuOpen(false)} className="p-1 text-violet-700 dark:text-amber-300">
                   <X className="h-5 w-5" />
                 </button>
@@ -1901,7 +3028,13 @@ export default function App() {
                 <Menu className="h-4 w-4" />
               </button>
               <div className="truncate text-xs text-violet-700 dark:text-violet-300">
-                <span>{t(lang, 'dsFullName')}</span>
+                <span>
+                  {lang === 'si'
+                    ? officeSettings.office_name_si
+                    : lang === 'ta'
+                      ? officeSettings.office_name_ta || officeSettings.office_name_si
+                      : officeSettings.office_name_en}
+                </span>
                 <span className="mx-1.5" aria-hidden="true">/</span>
                 <span className="font-bold text-violet-950 dark:text-amber-200">
                   {navItems.find((n) => n.id === activeTab)?.label}
@@ -1975,9 +3108,11 @@ export default function App() {
 
           {/* Role Permission & Operational Alerts Banner */}
           <div className="no-print space-y-2 px-4 pt-4 sm:px-6">
-            {currentUser?.role === 'administrative_officer_2' && (
+            {currentUser && isSupervisoryRole(currentUser.role) && (
               <div className="royal-glass-gold flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5 text-xs text-violet-950 dark:text-amber-100">
-                <span className="font-semibold">{t(lang, 'viewOnlyAo2')}</span>
+                <span className="font-semibold">
+                  {roleDisplayLabel(lang, currentUser.role)} — {t(lang, 'viewOnlyAo2')}
+                </span>
                 <span className="font-mono text-[11px] opacity-80">NIC: {currentUser.nic_number || currentUser.username}</span>
               </div>
             )}
@@ -2228,31 +3363,41 @@ export default function App() {
 
                   {!isLandowner && (
                     <div className="royal-glass rounded-2xl p-5 lg:col-span-5">
-                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <UserCheck className="h-4 w-4 text-violet-700 dark:text-amber-400" />
-                            <h3 className="text-sm font-bold text-violet-950 dark:text-white">
+                      <div className="mb-3 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <UserCheck className="h-4 w-4 text-violet-700 dark:text-amber-400" />
+                              <h3 className="text-sm font-bold text-violet-950 dark:text-white">
+                                {pickLang(
+                                  lang,
+                                  'විෂය නිලධාරියාගේ නම අනුව කාර්යසාධනය (Audit Log)',
+                                  'விடய அலுவலர் செயல்திறன் (Audit Log)',
+                                  'Subject Officer Performance (Audit Log)'
+                                )}
+                              </h3>
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-violet-700/85 dark:text-violet-300">
                               {pickLang(
                                 lang,
-                                'විෂය නිලධාරියාගේ නම අනුව කාර්යසාධනය (Audit Log)',
-                                'விடய அலுவலர் செயல்திறன் (Audit Log)',
-                                'Subject Officer Performance (Audit Log)'
+                                'ප්‍රාදේශීය ලේකම්, සහකාර ප්‍රා.ලේ., ඉඩම් නිලධාරී, අංශ ප්‍රධානී, පද්ධති පරිපාලක සහ විෂය නිලධාරීන් සඳහා විවෘතයි',
+                                'அனைத்து மேற்பார்வை மற்றும் விடய அலுவலர்களுக்கு திறந்தது',
+                                'Open to DS, Asst. DS, Land Officer, Section Head, Admin & Subject Officers'
                               )}
-                            </h3>
+                            </p>
                           </div>
-                          <p className="mt-0.5 text-[11px] text-violet-700/85 dark:text-violet-300">
-                            {pickLang(
-                              lang,
-                              'සියලුම පද්ධති පරිපාලක, පරිපාලන නිලධාරී සහ විෂය නිලධාරීන් සඳහා විවෘතයි',
-                              'அனைத்து அதிகாரிகளுக்கும் செயல்திறன் விவரம்',
-                              'Visible across System Admin, Admin Officers & all Subject Officers'
-                            )}
-                          </p>
+                          <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums dark:text-amber-300">
+                            {metrics.officerPerformance.length} {pickLang(lang, 'නිලධාරීන්', 'அலுவலர்கள்', 'Officers')}
+                          </span>
                         </div>
-                        <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums dark:text-amber-300">
-                          {metrics.officerPerformance.length} {pickLang(lang, 'නිලධාරීන්', 'அலுவலர்கள்', 'Officers')}
-                        </span>
+
+                        <div className="mt-2.5 flex items-center justify-between rounded-xl border border-violet-200/80 bg-violet-100/70 px-3.5 py-2 text-xs font-bold text-violet-950 dark:border-amber-400/25 dark:bg-violet-950/70 dark:text-amber-200">
+                          <span>{pickLang(lang, 'මුළු පද්ධති සාරාංශය', 'மொத்த சுருக்கம்', 'System Totals')}</span>
+                          <span className="font-mono tabular-nums">
+                            {visibleProjects.length} {pickLang(lang, 'ව්‍යාපෘති', 'திட்டங்கள்', 'Projects')} ·{' '}
+                            {visibleParcels.length} {pickLang(lang, 'බිම් කොටස්', 'காணிகள்', 'Parcels')}
+                          </span>
+                        </div>
                       </div>
 
                       <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
@@ -2273,9 +3418,6 @@ export default function App() {
                                   {item.todayActionsCount > 0
                                     ? ` · ${item.todayActionsCount} ${pickLang(lang, 'අද දින', 'இன்று', 'today')}`
                                     : ''}
-                                  {' · '}
-                                  {item.auditProjectsCount || item.projectsCount} {pickLang(lang, 'ව්‍යාපෘති', 'திட்டம்', 'projects')} ·{' '}
-                                  {item.auditParcelsCount || item.parcelsCount} {pickLang(lang, 'බිම් කොටස්', 'காணிகள்', 'parcels')}
                                 </p>
                                 {item.topModules && (
                                   <p className="mt-0.5 truncate font-mono text-[10px] text-amber-800 dark:text-amber-300">
@@ -2379,9 +3521,9 @@ export default function App() {
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder={pickLang(
                           lang,
-                          'ව්‍යාපෘති අංකය, ඉඩම් හිමියා, NIC, ගැසට් අංකය සොයන්න...',
-                          'திட்டம், உரிமையாளர், NIC, வர்த்தமானி தேடுக...',
-                          'Search project code, parcel, owner name, NIC, or gazette...'
+                          'Project Code, Person ID, Land ID, ව්‍යාපෘති නම, පිඹුරු අංකය, ඉල්ලුම්කාර ආයතනය, GN වසම, හිමිකරු නම, NIC සොයන්න...',
+                          'திட்டக் குறியீடு, நபர் ID, காணி ID, திட்டப் பெயர், வரைபட இல., நிறுவனம், GN, பெயர், NIC தேடுக...',
+                          'Search project code, person ID, land ID, project name, plan no, agency, GN, person name, NIC...'
                         )}
                         className="w-full rounded-xl border border-violet-200 bg-white/90 py-2 pl-9 pr-3 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
                       />
@@ -2595,7 +3737,23 @@ export default function App() {
                                   <div>{proj.gazette_number || '—'}</div>
                                   <div className="mt-1 flex flex-wrap items-center gap-1.5 font-sans">
                                     {(proj.gazette_files || []).map((gf) =>
-                                      gf.url ? (
+                                      gf.archivedToZipAt ? (
+                                        <button
+                                          key={gf.id}
+                                          type="button"
+                                          onClick={() => setGazettePreviewTarget({ file: gf, project: proj })}
+                                          className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200"
+                                          title={gf.archiveZipName || gf.archivedToZipAt}
+                                        >
+                                          <FileText className="h-3 w-3" />
+                                          {pickLang(
+                                            lang,
+                                            `ZIP Backup (${gf.name})`,
+                                            `ZIP காப்பு (${gf.name})`,
+                                            `ZIP Backup (${gf.name})`
+                                          )}
+                                        </button>
+                                      ) : gf.url ? (
                                         <a
                                           key={gf.id}
                                           href={gf.url}
@@ -2709,19 +3867,32 @@ export default function App() {
                           matchesParcelRef(pcl, per.parcel_id)
                         );
                         return (
+                          (pcl.id || '').toLowerCase().includes(dq) ||
                           (pcl.parcel_id || '').toLowerCase().includes(dq) ||
                           (pcl.parcel_number || '').toLowerCase().includes(dq) ||
+                          (pcl.preliminary_plan_no || '').toLowerCase().includes(dq) ||
+                          (pcl.surveyPlan || '').toLowerCase().includes(dq) ||
                           (pcl.lotNo || '').toLowerCase().includes(dq) ||
                           (pcl.GnDivision || '').toLowerCase().includes(dq) ||
                           pOwners.some(
                             (o) =>
+                              (o.id || '').toLowerCase().includes(dq) ||
+                              (o.person_id || '').toLowerCase().includes(dq) ||
+                              (o.personal_id || '').toLowerCase().includes(dq) ||
                               o.person_name.toLowerCase().includes(dq) ||
-                              o.nic_number.toLowerCase().includes(dq) ||
-                              (o.personal_id || '').toLowerCase().includes(dq)
+                              o.nic_number.toLowerCase().includes(dq)
                           )
                         );
                       })
                     : allProjectParcels;
+
+                  const projectIssuedDocs = (dataset.issued_documents || []).filter(
+                    (d) =>
+                      d.project_id === inspectedProject.id ||
+                      (Boolean(inspectedProject.project_code) &&
+                        (d.project_code || '').trim().toLowerCase() ===
+                          inspectedProject.project_code.trim().toLowerCase())
+                  );
 
                   return (
                     <div
@@ -2757,7 +3928,17 @@ export default function App() {
                             )}
                             <div className="mt-2 flex flex-wrap items-center gap-2">
                               {(inspectedProject.gazette_files || []).map((gf) =>
-                                gf.url ? (
+                                gf.archivedToZipAt ? (
+                                  <button
+                                    key={gf.id}
+                                    type="button"
+                                    onClick={() => setGazettePreviewTarget({ file: gf, project: inspectedProject })}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200"
+                                  >
+                                    <FileText className="h-3.5 w-3.5" />
+                                    {gf.name} ({pickLang(lang, 'ZIP Backup ලෙස බාගත කර ඇත', 'ZIP காப்பு', 'Archived in ZIP')})
+                                  </button>
+                                ) : gf.url ? (
                                   <a
                                     key={gf.id}
                                     href={gf.url}
@@ -2859,6 +4040,66 @@ export default function App() {
                         </div>
 
                         <div className="flex-1 space-y-4 overflow-y-auto p-5">
+                          {!isLandowner && (
+                            <div className="rounded-2xl border border-amber-300/70 bg-amber-50/70 p-3.5 text-xs dark:border-amber-500/30 dark:bg-amber-950/30">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 font-bold text-amber-950 dark:text-amber-200">
+                                  <FileText className="h-4 w-4" />
+                                  <span>
+                                    {pickLang(
+                                      lang,
+                                      `මෙම ව්‍යාපෘතියට නිකුත් කළ ලිපි හා දැන්වීම් (${projectIssuedDocs.length})`,
+                                      `திட்டக் கடிதங்கள் & அறிவிப்புகள் (${projectIssuedDocs.length})`,
+                                      `Issued Letters & Notices for Project (${projectIssuedDocs.length})`
+                                    )}
+                                  </span>
+                                </div>
+                                {canMutateData && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingIssuedDoc(null);
+                                      setLetterSeed({ projectId: inspectedProject.id, docKind: 'letter' });
+                                      setInspectedProjectId(null);
+                                      setActiveTab('notices_letters');
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-violet-700 to-amber-600 px-2.5 py-1 text-[11px] font-bold text-white"
+                                  >
+                                    <Plus className="h-3 w-3" />
+                                    {pickLang(lang, 'ලිපියක් / දැන්වීමක් සකසන්න', 'புதிய கடிதம்/அறிவிப்பு', 'Compose Letter / Notice')}
+                                  </button>
+                                )}
+                              </div>
+                              {projectIssuedDocs.length > 0 && (
+                                <div className="mt-2.5 flex flex-wrap gap-2">
+                                  {projectIssuedDocs.map((doc) => (
+                                    <button
+                                      key={doc.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setLetterSeed(null);
+                                        setEditingIssuedDoc(doc);
+                                        setInspectedProjectId(null);
+                                        setActiveTab('notices_letters');
+                                      }}
+                                      className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-violet-950 hover:border-amber-500 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-950 dark:text-amber-200"
+                                    >
+                                      <span className="font-mono font-bold">
+                                        [{doc.doc_kind === 'notice' ? doc.notice_section_code || 'දැන්වීම' : 'ලිපිය'}] {doc.my_no}
+                                      </span>
+                                      <span className="max-w-[180px] truncate opacity-80">· {doc.subject || doc.recipient_name}</span>
+                                      {canMutateData ? (
+                                        <Edit3 className="h-3 w-3 shrink-0 opacity-75" />
+                                      ) : (
+                                        <Eye className="h-3 w-3 shrink-0 opacity-75" />
+                                      )}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                           {shownProjectParcels.length === 0 ? (
                             <div className="rounded-2xl border border-dashed border-violet-300 p-8 text-center text-xs text-violet-700 dark:border-violet-700 dark:text-violet-300">
                               {allProjectParcels.length === 0
@@ -2909,6 +4150,15 @@ export default function App() {
                                         {pcl.provisions_received_date ? ` · ප්‍රතිපාදන: ${pcl.provisions_received_date}` : ''}
                                         {pcl.ds_deposited_date ? ` · තැන්පත්: ${pcl.ds_deposited_date}` : ''}
                                       </p>
+                                      {(pcl.boundary_north || pcl.boundary_east || pcl.boundary_south || pcl.boundary_west) && (
+                                        <p className="mt-1 text-[11px] text-violet-800/90 dark:text-violet-200/90">
+                                          <span className="font-semibold">හතර මායිම්:</span>{' '}
+                                          {pcl.boundary_north ? `උ: ${pcl.boundary_north}` : ''}
+                                          {pcl.boundary_east ? ` · නැ: ${pcl.boundary_east}` : ''}
+                                          {pcl.boundary_south ? ` · ද: ${pcl.boundary_south}` : ''}
+                                          {pcl.boundary_west ? ` · බ: ${pcl.boundary_west}` : ''}
+                                        </p>
+                                      )}
                                       {pcl.sub_status && (
                                         <p className="mt-1 text-[11px] font-semibold text-violet-950 dark:text-amber-100">
                                           බි-13: {pcl.sub_status}
@@ -3172,6 +4422,87 @@ export default function App() {
                                       )}
                                     </div>
                                   </div>
+
+                                  {!isLandowner && (() => {
+                                    const parcelDocs = projectIssuedDocs.filter(
+                                      (d) =>
+                                        d.parcel_id === pcl.id ||
+                                        (pcl.parcel_id && d.parcel_id === pcl.parcel_id) ||
+                                        (pcl.parcel_number && d.parcel_number === pcl.parcel_number)
+                                    );
+                                    return (
+                                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-violet-200/60 pt-2.5 dark:border-violet-800/70">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="font-bold text-violet-900 dark:text-amber-200">
+                                            {pickLang(
+                                              lang,
+                                              `නිකුත් කළ ලිපි / දැන්වීම් (${parcelDocs.length}):`,
+                                              `கடிதங்கள் / அறிவிப்புகள் (${parcelDocs.length}):`,
+                                              `Issued Letters & Notices (${parcelDocs.length}):`
+                                            )}
+                                          </span>
+                                          {parcelDocs.length === 0 ? (
+                                            <span className="text-[11px] text-violet-500 dark:text-violet-400">
+                                              {pickLang(lang, 'තවම නැත', 'இல்லை', 'None')}
+                                            </span>
+                                          ) : (
+                                            parcelDocs.map((doc) => (
+                                              <button
+                                                key={doc.id}
+                                                type="button"
+                                                onClick={() => {
+                                                  setLetterSeed(null);
+                                                  setEditingIssuedDoc(doc);
+                                                  setInspectedProjectId(null);
+                                                  setActiveTab('notices_letters');
+                                                }}
+                                                className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-950 hover:bg-violet-100 dark:border-violet-700 dark:bg-violet-900/70 dark:text-amber-200"
+                                              >
+                                                <FileText className="h-3 w-3" />
+                                                {doc.my_no} · {doc.doc_kind === 'notice' ? doc.notice_section_code || 'Notice' : 'Letter'}
+                                              </button>
+                                            ))
+                                          )}
+                                        </div>
+                                        {canMutateData && (
+                                          <div className="flex items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditingIssuedDoc(null);
+                                                setLetterSeed({
+                                                  projectId: inspectedProject.id,
+                                                  parcelId: pcl.id,
+                                                  docKind: 'letter',
+                                                });
+                                                setInspectedProjectId(null);
+                                                setActiveTab('notices_letters');
+                                              }}
+                                              className="rounded-lg border border-violet-300 px-2 py-0.5 text-[11px] font-bold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
+                                            >
+                                              + {pickLang(lang, 'ලිපියක්', 'கடிதம்', 'Letter')}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditingIssuedDoc(null);
+                                                setLetterSeed({
+                                                  projectId: inspectedProject.id,
+                                                  parcelId: pcl.id,
+                                                  docKind: 'notice',
+                                                });
+                                                setInspectedProjectId(null);
+                                                setActiveTab('notices_letters');
+                                              }}
+                                              className="rounded-lg border border-amber-400 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-950 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200"
+                                            >
+                                              + {pickLang(lang, 'දැන්වීමක්', 'அறிவிப்பு', 'Notice')}
+                                            </button>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
                                 </div>
                               );
                             })
@@ -3187,7 +4518,7 @@ export default function App() {
                   <div className="hidden print-only rounded-none bg-white p-4 text-xs text-slate-900">
                     <div className="border-b-2 border-slate-800 pb-3 text-center">
                       <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                        මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය · ඉඩම් අත්පත් කර ගැනීමේ අංශය (Divisional Secretariat – Matara)
+                        {officeSettings.office_name_si} · ඉඩම් අත්පත් කර ගැනීමේ අංශය ({officeSettings.office_name_en})
                       </p>
                       <h2 className="mt-1 text-base font-extrabold text-slate-900">
                         පෙරහන් කළ ව්‍යාපෘති සහ බිම් කොටස් ප්‍රගති වාර්තාව (Filtered Projects Progress Report)
@@ -3350,8 +4681,8 @@ export default function App() {
 
                           <div className="mt-10 grid grid-cols-3 gap-6 text-center text-[11px] text-slate-700">
                             <div className="border-t border-slate-400 pt-1.5">සකස් කළේ (විෂය නිලධාරී)</div>
-                            <div className="border-t border-slate-400 pt-1.5">පරීක්ෂා කළේ (පරිපාලන නිලධාරී)</div>
-                            <div className="border-t border-slate-400 pt-1.5">ප්‍රාදේශීය ලේකම් (මාතර)</div>
+                            <div className="border-t border-slate-400 pt-1.5">පරීක්ෂා කළේ (අංශ ප්‍රධානී / ඉඩම් නිලධාරී)</div>
+                            <div className="border-t border-slate-400 pt-1.5">{officeSettings.signatory_default_title}</div>
                           </div>
                         </>
                       );
@@ -3377,8 +4708,13 @@ export default function App() {
                 lang={lang}
                 dataset={dataset}
                 currentOfficerName={currentUser?.full_name || currentUser?.username || 'Officer'}
-                canVerify={!isLandowner}
-                canPrint={!isLandowner}
+                currentUserRole={currentUser?.role}
+                canVerify={
+                  currentUser?.role === 'subject_officer' ||
+                  currentUser?.role === 'divisional_secretary' ||
+                  currentUser?.role === 'assistant_divisional_secretary'
+                }
+                canPrint={canPrintData}
                 onSaveVerification={handleSavePaymentVerification}
               />
             )}
@@ -3392,7 +4728,9 @@ export default function App() {
                 selectedParcelId={selectedParcelId}
                 onSelectParcel={setSelectedParcelId}
                 onUpdateParcelPolygon={handleUpdateParcelPolygon}
+                onClearParcelPolygon={handleClearParcelPolygon}
                 canEdit={canMutateData}
+                defaultCenter={[officeSettings.map_center_lat, officeSettings.map_center_lng]}
               />
             )}
 
@@ -3407,10 +4745,40 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'notices_letters' && !isLandowner && (
+              <LettersAndNoticesView
+                lang={lang}
+                dataset={dataset}
+                currentUser={currentUser}
+                initialDocToEdit={editingIssuedDoc}
+                initialSeed={letterSeed}
+                onClearInitialSeed={() => {
+                  setEditingIssuedDoc(null);
+                  setLetterSeed(null);
+                }}
+                onSaveDocument={handleSaveIssuedDocument}
+                onSignDocument={handleSignIssuedDocument}
+                onDeleteDocument={canMutateData ? handleDeleteIssuedDocument : undefined}
+              />
+            )}
+
             {activeTab === 'media' && (
               <DriveMediaAndStorageView
                 lang={lang}
+                projects={visibleProjects}
                 parcels={visibleParcels}
+                persons={
+                  isLandowner
+                    ? dataset.Land_person.filter((per) =>
+                        visibleParcels.some(
+                          (pcl) =>
+                            pcl.id === per.parcel_id ||
+                            pcl.parcel_id === per.parcel_id ||
+                            pcl.parcel_number === per.parcel_id
+                        )
+                      )
+                    : dataset.Land_person
+                }
                 gisMap={dataset.parcel_gis_media}
                 selectedParcelId={selectedParcelId}
                 onSelectParcel={setSelectedParcelId}
@@ -3430,7 +4798,25 @@ export default function App() {
                 onUpdateDriveQuota={setDriveQuota}
                 driveFolders={driveFolders}
                 onUpdateDriveFolders={setDriveFolders}
+                onArchiveDriveMedia={handleArchiveDriveMediaAfterCleanup}
                 canEdit={canMutateData}
+                isSuperAdmin={isSuperAdmin}
+                rootFolderName={officeSettings.drive_root_folder_name}
+              />
+            )}
+
+            {activeTab === 'submissions' && (
+              <CitizenSubmissionsView
+                lang={lang}
+                currentUser={currentUser}
+                submissions={dataset.citizen_submissions || []}
+                projects={visibleProjects}
+                parcels={visibleParcels}
+                gasUrlInput={gasUrlInput}
+                workspaceToken={workspaceToken}
+                driveFolders={driveFolders}
+                onCreateSubmission={handleCreateSubmission}
+                onUpdateSubmission={handleUpdateSubmission}
               />
             )}
 
@@ -3445,7 +4831,23 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'deploy' && !isLandowner && <AppsScriptDeploymentView lang={lang} />}
+            {activeTab === 'office_settings' && canManageOfficeSettings && (
+              <OfficeSettingsView
+                lang={lang}
+                officeSettings={officeSettings}
+                gasUrlInput={gasUrlInput}
+                onGasUrlInputChange={setGasUrlInput}
+                onSyncFromGas={() => handleSyncFromAppsScript(false)}
+                onSaveSettings={handleSaveOfficeSettings}
+                hasDemoRecords={hasUnsyncedSampleRecords}
+                onLaunchWizard={() => {
+                  setWizardDismissedForSession(false);
+                  setOfficeSetupWizardOpen(true);
+                }}
+              />
+            )}
+
+            {activeTab === 'deploy' && isSuperAdmin && <AppsScriptDeploymentView lang={lang} />}
           </main>
         </div>
       </div>
@@ -3534,73 +4936,7 @@ export default function App() {
         </div>
       )}
 
-      {gazettePreviewTarget && (
-        <div
-          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-violet-950/75 p-4 backdrop-blur-sm"
-          onClick={() => setGazettePreviewTarget(null)}
-        >
-          <div
-            className="royal-glass flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-3 flex items-center justify-between border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
-              <div>
-                <h4 className="text-sm font-bold text-violet-950 dark:text-white">
-                  {gazettePreviewTarget.project.project_code} · {gazettePreviewTarget.file.name}
-                </h4>
-                <p className="text-[11px] text-violet-600 dark:text-violet-300">
-                  {gazettePreviewTarget.project.gazette_number || gazettePreviewTarget.project.project_name}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {gazettePreviewTarget.file.url && (
-                  <a
-                    href={gazettePreviewTarget.file.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    Google Drive
-                  </a>
-                )}
-                {(gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url) && (
-                  <a
-                    href={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
-                    download={gazettePreviewTarget.file.name}
-                    className="inline-flex items-center gap-1 rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-900 dark:border-violet-700 dark:text-amber-200"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    {pickLang(lang, 'බාගන්න', 'பதிவிறக்கு', 'Download')}
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setGazettePreviewTarget(null)}
-                  className="rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 dark:border-violet-700 dark:text-violet-200"
-                >
-                  {t(lang, 'close')}
-                </button>
-              </div>
-            </div>
-            <div className="flex-1 overflow-auto rounded-xl bg-slate-100 p-2 dark:bg-violet-950">
-              {(gazettePreviewTarget.file.mimeType || '').startsWith('image/') ? (
-                <img
-                  src={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
-                  alt={gazettePreviewTarget.file.name}
-                  className="mx-auto max-h-[70vh] rounded-lg object-contain"
-                />
-              ) : (
-                <iframe
-                  title={gazettePreviewTarget.file.name}
-                  src={gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url}
-                  className="h-[70vh] w-full rounded-lg border-0 bg-white"
-                />
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {gazettePreviewModal}
 
       <OfficialNoticePrintModal
         parcel={noticePrintTarget?.parcel || null}
@@ -3609,8 +4945,24 @@ export default function App() {
         owners={dataset.Land_person.filter((per) => per.parcel_id === noticePrintTarget?.parcel?.id)}
         comps={dataset.land_compensation.filter((c) => c.parcel_id === noticePrintTarget?.parcel?.id)}
         lang={lang}
+        officeSettings={officeSettings}
         onAfterPrintAdvance10_1a={handleAdvance10_1aAfterPrint}
         onClose={() => setNoticePrintTarget(null)}
+      />
+
+      <FirstTimeOfficeSetupModal
+        isOpen={officeSetupWizardOpen && canManageOfficeSettings}
+        lang={lang}
+        initialSettings={officeSettings}
+        gasUrlInput={gasUrlInput}
+        onGasUrlInputChange={setGasUrlInput}
+        onSyncFromGas={() => handleSyncFromAppsScript(false)}
+        onSaveSettings={handleSaveOfficeSettings}
+        hasDemoRecords={hasUnsyncedSampleRecords}
+        onClose={() => {
+          setOfficeSetupWizardOpen(false);
+          setWizardDismissedForSession(true);
+        }}
       />
     </div>
   );
