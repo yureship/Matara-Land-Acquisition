@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Cloud, Code2, Copy, Download, Github } from 'lucide-react';
+import { Check, Code2, Copy, Download } from 'lucide-react';
 import { pickLang } from '../i18n/labels';
 import type { Language } from '../types/landAcquisition';
 
@@ -960,99 +960,37 @@ export function AppsScriptDeploymentView({ lang }: { lang: Language }) {
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="royal-glass rounded-2xl p-5 lg:col-span-5">
-          <div className="mb-3 flex items-center gap-2 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
-            <Cloud className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+      <div className="royal-glass rounded-2xl p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+          <div className="flex items-center gap-2">
+            <Code2 className="h-4 w-4 text-violet-700 dark:text-amber-400" />
             <h3 className="text-sm font-bold text-violet-950 dark:text-white">
-              {pickLang(
-                lang,
-                'GitHub + Cloudflare Pages + Google Apps Script (Google Cloud නොමැතිව)',
-                'GitHub + Cloudflare Pages + Google Apps Script அமைப்பு',
-                'GitHub + Cloudflare Pages + Google Apps Script Setup'
-              )}
+              Code.gs (Google Apps Script CRUD + Drive + Auth)
             </h3>
           </div>
-          <ol className="list-decimal space-y-3 pl-4 text-xs leading-relaxed text-violet-900 dark:text-violet-200">
-            <li>
-              <span className="font-bold text-violet-950 dark:text-amber-300">
-                {pickLang(lang, '1. Google Sheet & Code.gs:', '1. Google Sheet & Code.gs:', '1. Google Sheet & Code.gs:')}
-              </span>{' '}
-              {pickLang(
-                lang,
-                'ඔබගේ දැනට පවතින 14-වගු Google Sheet එකේ Extensions → Apps Script වෙත ගොස් Code.gs අලවා Spreadsheet ID යොදන්න. Deploy → New Deployment → Web App (Anyone) ලෙස ප්‍රකාශයට පත් කරන්න.',
-                'உங்கள் Google Sheet இல் Extensions → Apps Script சென்று Code.gs ஐ ஒட்டி Web App (Anyone) ஆக Deploy செய்யவும்.',
-                'Open your existing 14-tab Google Sheet → Extensions → Apps Script, paste Code.gs, set SPREADSHEET_ID, and Deploy as Web App (Execute as Me, Who has access: Anyone).'
-              )}
-            </li>
-            <li>
-              <span className="font-bold text-violet-950 dark:text-amber-300">
-                {pickLang(lang, '2. GitHub Repository:', '2. GitHub Repository:', '2. GitHub Repository:')}
-              </span>{' '}
-              {pickLang(
-                lang,
-                'මෙම ව්‍යාපෘතිය GitHub වෙත Push කරන්න. .github/workflows/cloudflare-pages.yml සහ public/_redirects ගොනු දැනටමත් ඇතුළත් කර ඇත.',
-                'இந்த திட்டத்தை GitHub இல் Push செய்யவும். Cloudflare Pages workflow ஏற்கனவே உள்ளது.',
-                'Push this project to GitHub. Ready-to-use .github/workflows/cloudflare-pages.yml and public/_redirects SPA rules are already included.'
-              )}
-            </li>
-            <li>
-              <span className="font-bold text-violet-950 dark:text-amber-300">
-                {pickLang(lang, '3. Cloudflare Pages & Zero-Click Login:', '3. Cloudflare Pages:', '3. Cloudflare Pages & Zero-Click Login:')}
-              </span>{' '}
-              {pickLang(
-                lang,
-                'Cloudflare Dashboard → Workers & Pages → Settings → Environment Variables හි VITE_GAS_WEBAPP_URL ලෙස ඔබේ Apps Script Web App URL එක සකසා Build: npm run build, Output: dist දෙන්න. එවිට කිසිදු පරිශීලකයෙකුට Login පිටුවේ URL ඇතුළත් කිරීමට අවශ්‍ය නොවේ!',
-                'Cloudflare Settings → Environment Variables இல் VITE_GAS_WEBAPP_URL சேர்க்கவும். பயனர்கள் URL உள்ளிடத் தேவையில்லை!',
-                'In Cloudflare Pages → Settings → Environment Variables, add VITE_GAS_WEBAPP_URL with your Web App URL and redeploy (npm run build → dist). Staff will then sign in directly with NIC + Password without ever pasting a URL!'
-              )}
-            </li>
-            <li className="flex items-start gap-2 rounded-xl border border-violet-200 bg-violet-50/70 p-2.5 dark:border-violet-700 dark:bg-violet-950/60">
-              <Github className="mt-0.5 h-4 w-4 shrink-0 text-violet-700 dark:text-amber-400" />
-              <span>
-                {pickLang(
-                  lang,
-                  'සැඟවුණු Super Admin සඳහා Apps Script Script Properties හි SUPER_ADMIN_USERNAME සහ SUPER_ADMIN_HASH (SHA-256) සකසන්න.',
-                  'மறைக்கப்பட்ட Super Admin க்கு Script Properties இல் SUPER_ADMIN_USERNAME & SUPER_ADMIN_HASH அமைக்கவும்.',
-                  'Set SUPER_ADMIN_USERNAME and SUPER_ADMIN_HASH in Apps Script Project Settings → Script Properties so Super Admin stays hidden from Users.'
-                )}
-              </span>
-            </li>
-          </ol>
-        </div>
-
-        <div className="royal-glass rounded-2xl p-5 lg:col-span-7">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
-            <div className="flex items-center gap-2">
-              <Code2 className="h-4 w-4 text-violet-700 dark:text-amber-400" />
-              <h3 className="text-sm font-bold text-violet-950 dark:text-white">
-                Code.gs (Google Apps Script CRUD + Drive + Auth)
-              </h3>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
-              >
-                {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                {copied ? pickLang(lang, 'පිටපත් විය', 'நகலெடுக்கப்பட்டது', 'Copied') : pickLang(lang, 'කේතය පිටපත් කරන්න', 'நகலெடு', 'Copy Code.gs')}
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadGs}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:opacity-95"
-              >
-                <Download className="h-3.5 w-3.5" />
-                {pickLang(lang, 'Code.gs බාගන්න', 'பதிவிறக்கு', 'Download Code.gs')}
-              </button>
-            </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-200"
+            >
+              {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+              {copied ? pickLang(lang, 'පිටපත් විය', 'நகலெடுக்கப்பட்டது', 'Copied') : pickLang(lang, 'කේතය පිටපත් කරන්න', 'நகலெடு', 'Copy Code.gs')}
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadGs}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:opacity-95"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {pickLang(lang, 'Code.gs බාගන්න', 'பதிவிறக்கு', 'Download Code.gs')}
+            </button>
           </div>
-
-          <pre className="max-h-[430px] overflow-auto rounded-xl bg-violet-950 p-4 font-mono text-[11px] leading-relaxed text-violet-100">
-            <code>{GOOGLE_APPS_SCRIPT_CODE}</code>
-          </pre>
         </div>
+
+        <pre className="max-h-[560px] overflow-auto rounded-xl bg-violet-950 p-4 font-mono text-[11px] leading-relaxed text-violet-100">
+          <code>{GOOGLE_APPS_SCRIPT_CODE}</code>
+        </pre>
       </div>
     </div>
   );
