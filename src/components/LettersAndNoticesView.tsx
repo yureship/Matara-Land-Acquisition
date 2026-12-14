@@ -8,6 +8,7 @@ import {
   FileText,
   FolderOpen,
   Lock,
+  Newspaper,
   PenTool,
   Printer,
   RotateCcw,
@@ -19,13 +20,17 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
   X,
+  XCircle,
 } from 'lucide-react';
 import { pickLang } from '../i18n/labels';
 import {
+  GAZETTE_CATEGORY_OPTIONS,
   OWNERSHIP_TYPE_OPTIONS,
   formatOptionByLang,
   resolveOfficeSettings,
+  type GazetteCategoryCode,
   type IssuedDocumentRecord,
   type LandAcquisitionDataset,
   type LandParcel,
@@ -33,6 +38,7 @@ import {
   type LandProject,
   type Language,
   type OfficeSettings,
+  type ProjectGazetteFile,
 } from '../types/landAcquisition';
 import { downloadBlob } from '../utils/excelExport';
 
@@ -54,6 +60,19 @@ interface LettersAndNoticesViewProps {
   onSaveDocument: (doc: IssuedDocumentRecord) => Promise<void> | void;
   onSignDocument?: (doc: IssuedDocumentRecord, note: string) => Promise<IssuedDocumentRecord | void> | void;
   onDeleteDocument?: (docId: string) => Promise<void> | void;
+  onUploadProjectGazette?: (
+    project: LandProject,
+    file: File,
+    meta?: {
+      gazette_type?: GazetteCategoryCode;
+      gazette_no?: string;
+      gazette_date?: string;
+      is_amended?: boolean;
+      amendment_note?: string;
+    }
+  ) => Promise<ProjectGazetteFile | null>;
+  onUpdateProjectGazettes?: (project: LandProject, nextGazettes: ProjectGazetteFile[]) => Promise<void> | void;
+  onPreviewGazette?: (gf: ProjectGazetteFile, project: LandProject) => void;
 }
 
 function formatSignatoryRoleLabel(role?: string): string {
@@ -727,6 +746,61 @@ function buildPrintableHtmlDocument(
     </html>`;
 }
 
+type OfficialLetterTemplateCode = 'custom' | 'state_registration' | 'sec44_transfer';
+
+function buildOfficialLetterTemplate({
+  templateCode,
+  project,
+  parcel,
+  owners,
+  officeSettings,
+}: {
+  templateCode: OfficialLetterTemplateCode;
+  project?: LandProject;
+  parcel?: LandParcel;
+  owners: LandPerson[];
+  officeSettings: OfficeSettings;
+}): { recipientName: string; recipientAddress: string; subject: string; body: string } | null {
+  if (templateCode === 'custom') return null;
+
+  const ownerText = owners.length
+    ? owners.map((o) => `${o.person_name} (NIC: ${o.nic_number || '—'})`).join(', ')
+    : 'හිමිකරු විස්තර ගොනුවේ පරිදි';
+  const planNo = parcel?.preliminary_plan_no || parcel?.surveyPlan || '—';
+  const lotText = parcel?.lotNo || parcel?.parcel_number || '—';
+  const landName = parcel?.land_name ? ` (${parcel.land_name})` : '';
+  const extent = parcel?.land_extent || project?.total_land_extent || '—';
+  const gn = parcel?.GnDivision || project?.gn_division || '—';
+  const village = parcel?.village || project?.village_name || '—';
+  const gazetteNo = parcel?.gazette_reference_no || project?.gazette_number || '—';
+  const boundaries = [
+    parcel?.boundary_north ? `උතුර: ${parcel.boundary_north}` : '',
+    parcel?.boundary_east ? `නැගෙනහිර: ${parcel.boundary_east}` : '',
+    parcel?.boundary_south ? `දකුණ: ${parcel.boundary_south}` : '',
+    parcel?.boundary_west ? `බටහිර: ${parcel.boundary_west}` : '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  if (templateCode === 'state_registration') {
+    return {
+      recipientName: 'දිස්ත්‍රික් ඉඩම් රෙජිස්ට්‍රාර්තුමා / මිනුම් අධිකාරිතුමා',
+      recipientAddress: `දිස්ත්‍රික් ඉඩම් ලියාපදිංචි කාර්යාලය,\n${officeSettings.district_name || 'මාතර'}.`,
+      subject: `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනත යටතේ රජයේ අයිතිය ලියාපදිංචි කිරීම - ${project?.project_name || 'ව්‍යාපෘතිය'} (${parcel?.parcel_number || project?.project_code || ''})`,
+      body: `මහත්මයාණෙනි / මහත්මියනි,\n\n${project?.project_name || 'අදාළ සංවර්ධන ව්‍යාපෘතිය'} (ව්‍යාපෘති කේතය: ${project?.project_code || '—'}) සඳහා ඉඩම් අත්පත් කර ගැනීමේ පනතේ විධිවිධාන පරිදි 38 වගන්තිය / 38(අ) අතුරු විධාන යටතේ පවරා ගන්නා ලද පහත සඳහන් ඉඩම් කොටස ශ්‍රී ලංකා ජනරජය නමින් ලියාපදිංචි කර අදාළ ආකෘති පත්‍රය මෙම කාර්යාලය වෙත එවන මෙන් කාරුණිකව දන්වමි.\n\nඉඩම් උපලේඛනය:\n• ව්‍යාපෘතිය හා ගම / GN වසම: ${project?.project_name || '—'} | ගම: ${village} | GN වසම: ${gn}\n• ගැසට් අංකය: ${gazetteNo}\n• පිඹුරු අංකය (PP / Plan): ${planNo}\n• කැබලි අංකය හා ඉඩමේ නම: ${lotText}${landName} (${parcel?.parcel_number || '—'})\n• භූමි ප්‍රමාණය: ${extent}\n• හතර මායිම්: ${boundaries || 'සිතියම / පිඹුර පරිදි'}\n• හිටපු හිමිකරු: ${ownerText}\n\nමෙය සමඟ අදාළ ගැසට් නිවේදන පිටපත් හා පිඹුරු පිටපත් අමුණා එවන අතර, රජයේ අයිතිය ලියාපදිංචි කිරීමෙන් පසු ආපසු එවන ලද ආකෘති පත්‍රය හැකි ඉක්මනින් මෙම කාර්යාලය වෙත ලබා දෙන මෙන් ඉල්ලා සිටිමි.`,
+    };
+  }
+
+  // sec44_transfer
+  const inst = project?.funding_institution || project?.requesting_institution || 'අදාළ සංස්ථාව / මණ්ඩලය / දෙපාර්තමේන්තුව';
+  return {
+    recipientName: `සභාපති / අධ්‍යක්ෂ / ලේකම්,\n${inst}`,
+    recipientAddress: `${inst},\n${officeSettings.district_name || 'ශ්‍රී ලංකාව'}.`,
+    subject: `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 44 වගන්තිය යටතේ ඉඩම් පැවරීම - ${project?.project_name || ''} (${parcel?.parcel_number || project?.project_code || ''})`,
+    body: `මහත්මයාණෙනි / මහත්මියනි,\n\n${inst} හි ඉල්ලීම පරිදි ක්‍රියාත්මක "${project?.project_name || 'සංවර්ධන ව්‍යාපෘතිය'}" (කේතය: ${project?.project_code || '—'}) වෙනුවෙන් 1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනත යටතේ අත්පත් කර ගෙන රජයට පවරා ගන්නා ලද පහත උපලේඛනගත ඉඩම් කොටස එම පනතේ 44 වගන්තිය ප්‍රකාරව ඔබ ආයතනය වෙත පැවරීමට කටයුතු සලසා ඇති බව කාරුණිකව දන්වමි.\n\nපවරනු ලබන ඉඩමේ විස්තර:\n• ව්‍යාපෘති කේතය: ${project?.project_code || '—'}\n• පිඹුරු අංකය: ${planNo}\n• කැබලි අංකය හා ඉඩමේ නම: ${lotText}${landName} (${parcel?.parcel_number || '—'})\n• භූමි ප්‍රමාණය: ${extent}\n• ගම හා GN වසම: ${village} / ${gn}\n• ගැසට් අංකය: ${gazetteNo}\n• හතර මායිම්: ${boundaries || 'පිඹුර පරිදි'}\n\nමෙම 44 වගන්තිය යටතේ පැවරීම පිළිගන්නා බවට ඔබ ආයතනයේ නිල ලිපියක් මෙම කාර්යාලය වෙත යොමු කරන මෙන්ද, භුක්තිය භාර ගැනීමට අදාළ ඉදිරි කටයුතු සම්බන්ධීකරණය කරන මෙන්ද කාරුණිකව දන්වා සිටිමි.`,
+  };
+}
+
 export function LettersAndNoticesView({
   lang,
   dataset,
@@ -737,6 +811,9 @@ export function LettersAndNoticesView({
   onSaveDocument,
   onSignDocument,
   onDeleteDocument,
+  onUploadProjectGazette,
+  onUpdateProjectGazettes,
+  onPreviewGazette,
 }: LettersAndNoticesViewProps) {
   const officeSettings = useMemo(() => resolveOfficeSettings(dataset), [dataset]);
   const isSubjectOfficer = currentUser?.role === 'subject_officer';
@@ -744,9 +821,13 @@ export function LettersAndNoticesView({
     currentUser?.role === 'divisional_secretary' ||
     currentUser?.role === 'assistant_divisional_secretary';
 
-  const [subTab, setSubTab] = useState<'compose' | 'view'>(isSubjectOfficer ? 'compose' : 'view');
+  const [subTab, setSubTab] = useState<'compose' | 'view' | 'gazettes'>(isSubjectOfficer ? 'compose' : 'view');
   const [docKind, setDocKind] = useState<'letter' | 'notice'>('letter');
+  const [letterTemplateCode, setLetterTemplateCode] = useState<OfficialLetterTemplateCode>('custom');
   const [editingDocId, setEditingDocId] = useState<string | null>(null);
+  const [supersedesDocId, setSupersedesDocId] = useState<string>('');
+  const [draftRevisionNo, setDraftRevisionNo] = useState<number>(1);
+  const [draftRevisionStatus, setDraftRevisionStatus] = useState<'active' | 'cancelled' | 'amended'>('active');
 
   // Linked Project / Parcel / Person
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
@@ -773,10 +854,32 @@ export function LettersAndNoticesView({
   const [signNote, setSignNote] = useState<string>('');
   const [busySigning, setBusySigning] = useState(false);
 
-  // View tab filters & preview modal
+  // 10(1) Notice Cancellation & Amended Re-issuance state
+  const [cancellingDocTarget, setCancellingDocTarget] = useState<IssuedDocumentRecord | null>(null);
+  const [cancelReasonInput, setCancelReasonInput] = useState<string>('');
+
+  // View tab filters & preview modal (separate Project and Land Parcel filters)
   const [viewSearch, setViewSearch] = useState<string>('');
-  const [viewKindFilter, setViewKindFilter] = useState<'all' | 'letter' | 'notice' | 'pending_sign'>('all');
+  const [viewProjectId, setViewProjectId] = useState<string>('');
+  const [viewParcelId, setViewParcelId] = useState<string>('');
+  const [viewKindFilter, setViewKindFilter] = useState<'all' | 'letter' | 'notice' | 'pending_sign' | 'revisions'>('all');
   const [previewDoc, setPreviewDoc] = useState<IssuedDocumentRecord | null>(null);
+
+  // Gazettes tab state
+  const [gazetteFilterProjectId, setGazetteFilterProjectId] = useState<string>('');
+  const [gazetteFilterParcelId, setGazetteFilterParcelId] = useState<string>('');
+  const [gazetteFilterType, setGazetteFilterType] = useState<string>('all');
+  const [gazetteSearch, setGazetteSearch] = useState<string>('');
+  const [uploadGazProjId, setUploadGazProjId] = useState<string>(() => dataset.Land_projects[0]?.id || '');
+  const [uploadGazType, setUploadGazType] = useState<GazetteCategoryCode>('38a_proviso');
+  const [uploadGazNo, setUploadGazNo] = useState<string>('');
+  const [uploadGazDate, setUploadGazDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [busyGazUpload, setBusyGazUpload] = useState<boolean>(false);
+  const [amendGazTarget, setAmendGazTarget] = useState<{ project: LandProject; gazette: ProjectGazetteFile } | null>(null);
+  const [amendGazType, setAmendGazType] = useState<GazetteCategoryCode>('38a_proviso');
+  const [amendGazNo, setAmendGazNo] = useState<string>('');
+  const [amendGazDate, setAmendGazDate] = useState<string>('');
+  const [amendGazNote, setAmendGazNote] = useState<string>('');
 
   // Hidden Blob iframe for portrait A4 PDF print without window.open
   const printIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -876,7 +979,11 @@ export function LettersAndNoticesView({
     }
     setSubTab('compose');
     setEditingDocId(doc.id);
+    setSupersedesDocId(doc.supersedes_doc_id || '');
+    setDraftRevisionNo(doc.revision_no || 1);
+    setDraftRevisionStatus(doc.revision_status || 'active');
     setDocKind(doc.doc_kind);
+    setLetterTemplateCode('custom');
     setNoticeSectionCode(doc.notice_section_code || 'SEC_2');
     setSelectedProjectId(doc.project_id || '');
     setSelectedParcelId(doc.parcel_id || '');
@@ -921,6 +1028,9 @@ export function LettersAndNoticesView({
     }
     setSubTab('compose');
     setEditingDocId(null);
+    setSupersedesDocId('');
+    setDraftRevisionNo(1);
+    setDraftRevisionStatus('active');
     setDocKind(initialSeed.docKind || 'letter');
     if (initialSeed.projectId) setSelectedProjectId(initialSeed.projectId);
     if (initialSeed.parcelId) setSelectedParcelId(initialSeed.parcelId);
@@ -958,6 +1068,10 @@ export function LettersAndNoticesView({
 
   const handleResetComposer = () => {
     setEditingDocId(null);
+    setSupersedesDocId('');
+    setDraftRevisionNo(1);
+    setDraftRevisionStatus('active');
+    setLetterTemplateCode('custom');
     setSelectedProjectId('');
     setSelectedParcelId('');
     setSelectedPersonId('');
@@ -1133,8 +1247,81 @@ export function LettersAndNoticesView({
       signed_at: keepSigned ? existing?.signed_at || '' : '',
       digital_signature_hash: keepSigned ? existing?.digital_signature_hash || '' : '',
       digital_signature_note: keepSigned ? existing?.digital_signature_note || '' : '',
+      revision_status: existing?.revision_status || draftRevisionStatus,
+      revision_no: existing?.revision_no || draftRevisionNo,
+      supersedes_doc_id: existing?.supersedes_doc_id || supersedesDocId || '',
+      superseded_by_doc_id: existing?.superseded_by_doc_id || '',
+      cancellation_reason: existing?.cancellation_reason || '',
+      cancelled_at: existing?.cancelled_at || '',
+      cancelled_by: existing?.cancelled_by || '',
       sheet_row: existing?.sheet_row,
     };
+  };
+
+  const handleApplyLetterTemplate = (code: OfficialLetterTemplateCode) => {
+    setLetterTemplateCode(code);
+    const tpl = buildOfficialLetterTemplate({
+      templateCode: code,
+      project: selectedProject,
+      parcel: selectedParcel,
+      owners: parcelOwners,
+      officeSettings,
+    });
+    if (!tpl) return;
+    setRecipientName(tpl.recipientName);
+    setRecipientAddress(tpl.recipientAddress);
+    setSubject(tpl.subject);
+    setBodyContent(tpl.body);
+  };
+
+  const handleConfirmCancelAndAmendNotice = async () => {
+    if (!cancellingDocTarget || !isSubjectOfficer) return;
+    const oldDoc = cancellingDocTarget;
+    const reason = cancelReasonInput.trim() || '10(1) නිවේදනය සංශෝධනය කිරීම සඳහා අවලංගු කරන ලදී';
+    const nowIso = new Date().toISOString();
+    const cancelledRecord: IssuedDocumentRecord = {
+      ...oldDoc,
+      revision_status: 'cancelled',
+      cancellation_reason: reason,
+      cancelled_at: nowIso,
+      cancelled_by: currentUser?.full_name || 'Subject Officer',
+      updated_at: nowIso,
+    };
+    await onSaveDocument(cancelledRecord);
+
+    // Open fresh amended notice in composer prefilled with previous notice content
+    setCancellingDocTarget(null);
+    setCancelReasonInput('');
+    setPreviewDoc(null);
+    setSubTab('compose');
+    setEditingDocId(null);
+    setSupersedesDocId(oldDoc.id);
+    setDraftRevisionNo((oldDoc.revision_no || 1) + 1);
+    setDraftRevisionStatus('amended');
+    setDocKind(oldDoc.doc_kind);
+    setNoticeSectionCode(oldDoc.notice_section_code || 'SEC_10_1A');
+    setSelectedProjectId(oldDoc.project_id || '');
+    setSelectedParcelId(oldDoc.parcel_id || '');
+    setSelectedPersonId(oldDoc.person_id || '');
+    setMyNo(oldDoc.my_no ? `${oldDoc.my_no}/R${(oldDoc.revision_no || 1) + 1}` : '');
+    setYourNo(oldDoc.your_no || '');
+    setLetterDate(new Date().toISOString().slice(0, 10));
+    setRecipientName(oldDoc.recipient_name || '');
+    setRecipientAddress(oldDoc.recipient_address || '');
+    setSubject(`[සංශෝධිත නිවේදනය #${(oldDoc.revision_no || 1) + 1}] ${oldDoc.subject || ''}`);
+    setBodyContent(
+      `[අවලංගු කළ පෙර නිවේදනය: ${oldDoc.my_no} (${oldDoc.letter_date}) · හේතුව: ${reason}]\n\n${oldDoc.body_content || ''}`
+    );
+    setSignatoryTitle(oldDoc.signatory_title || officeSettings.signatory_default_title);
+    setSignatureTargetRole('none');
+    setSaveFeedback(
+      pickLang(
+        lang,
+        `පෙර නිවේදනය (${oldDoc.my_no}) අවලංගු කරන ලදී. දැන් සංශෝධිත නව නිවේදනය සකසා සුරකින්න.`,
+        `முந்தைய அறிவிப்பு ரத்து செய்யப்பட்டது. இப்போது திருத்தப்பட்டதைச் சேமிக்கவும்.`,
+        `Previous notice (${oldDoc.my_no}) marked cancelled. Edit and save the amended replacement below.`
+      )
+    );
   };
 
   const validateDraft = (): string | null => {
@@ -1169,6 +1356,12 @@ export function LettersAndNoticesView({
     try {
       const record = buildCurrentDraftRecord();
       await onSaveDocument(record);
+      if (record.supersedes_doc_id) {
+        const oldDoc = (dataset.issued_documents || []).find((d) => d.id === record.supersedes_doc_id);
+        if (oldDoc && !oldDoc.superseded_by_doc_id) {
+          await onSaveDocument({ ...oldDoc, superseded_by_doc_id: record.id });
+        }
+      }
       setEditingDocId(record.id);
       setSaveFeedback(
         record.signature_status === 'pending_ds_sign'
@@ -1284,11 +1477,29 @@ export function LettersAndNoticesView({
   const filteredIssuedDocs = useMemo(() => {
     const docs = dataset.issued_documents || [];
     const q = viewSearch.trim().toLowerCase();
+    const selProjObj = viewProjectId ? dataset.Land_projects.find((p) => p.id === viewProjectId) : undefined;
+    const selParcelObj = viewParcelId ? dataset.land_parcel.find((pcl) => pcl.id === viewParcelId) : undefined;
+
     return docs.filter((doc) => {
       if (viewKindFilter === 'pending_sign') {
         if (doc.signature_status !== 'pending_ds_sign') return false;
+      } else if (viewKindFilter === 'revisions') {
+        if (doc.revision_status !== 'cancelled' && doc.revision_status !== 'amended') return false;
       } else if (viewKindFilter !== 'all' && doc.doc_kind !== viewKindFilter) {
         return false;
+      }
+      if (viewProjectId) {
+        const matchesProj =
+          doc.project_id === viewProjectId ||
+          (selProjObj?.project_code && doc.project_code === selProjObj.project_code);
+        if (!matchesProj) return false;
+      }
+      if (viewParcelId) {
+        const matchesParcel =
+          doc.parcel_id === viewParcelId ||
+          (selParcelObj?.parcel_id && doc.parcel_id === selParcelObj.parcel_id) ||
+          (selParcelObj?.parcel_number && doc.parcel_number === selParcelObj.parcel_number);
+        if (!matchesParcel) return false;
       }
       if (!q) return true;
 
@@ -1337,7 +1548,129 @@ export function LettersAndNoticesView({
         (doc.id || '').toLowerCase().includes(q)
       );
     });
-  }, [dataset.issued_documents, dataset.Land_projects, dataset.land_parcel, dataset.Land_person, viewSearch, viewKindFilter]);
+  }, [dataset.issued_documents, dataset.Land_projects, dataset.land_parcel, dataset.Land_person, viewSearch, viewKindFilter, viewProjectId, viewParcelId]);
+
+  const allProjectGazetteItems = useMemo(() => {
+    const items: Array<{ project: LandProject; gazette: ProjectGazetteFile }> = [];
+    for (const pr of dataset.Land_projects) {
+      for (const gf of pr.gazette_files || []) {
+        items.push({ project: pr, gazette: gf });
+      }
+    }
+    return items;
+  }, [dataset.Land_projects]);
+
+  const filteredGazetteItems = useMemo(() => {
+    const parcelObj = gazetteFilterParcelId ? dataset.land_parcel.find((p) => p.id === gazetteFilterParcelId) : undefined;
+    const q = gazetteSearch.trim().toLowerCase();
+    return allProjectGazetteItems.filter(({ project, gazette }) => {
+      if (gazetteFilterProjectId && project.id !== gazetteFilterProjectId) return false;
+      if (parcelObj) {
+        const sameProj =
+          project.id === parcelObj.project_id ||
+          (parcelObj.project_code && project.project_code === parcelObj.project_code);
+        if (!sameProj) return false;
+      }
+      if (gazetteFilterType !== 'all' && (gazette.gazette_type || 'other') !== gazetteFilterType) return false;
+      if (!q) return true;
+      return (
+        project.project_code.toLowerCase().includes(q) ||
+        project.project_name.toLowerCase().includes(q) ||
+        gazette.name.toLowerCase().includes(q) ||
+        (gazette.gazette_no || '').toLowerCase().includes(q) ||
+        (gazette.amendment_note || '').toLowerCase().includes(q)
+      );
+    });
+  }, [allProjectGazetteItems, dataset.land_parcel, gazetteFilterProjectId, gazetteFilterParcelId, gazetteFilterType, gazetteSearch]);
+
+  const printGazetteDirect = (project: LandProject, gf: ProjectGazetteFile) => {
+    if (onPreviewGazette) {
+      onPreviewGazette(gf, project);
+      return;
+    }
+    const src = gf.previewDataUrl || gf.url;
+    if (!src) return;
+    const iframe = printIframeRef.current;
+    if (!iframe) return;
+    const html = `<!doctype html><html><head><meta charset="utf-8" /><title>${escapeHtml(gf.name)}</title><style>@page{size:A4 portrait;margin:10mm;}body{font-family:'Noto Sans Sinhala',sans-serif;margin:0;padding:12px;}h3{margin:0 0 6px 0;font-size:13px;}p{margin:0 0 10px 0;font-size:11px;color:#475569;}img{max-width:100%;height:auto;}</style></head><body><h3>${escapeHtml(project.project_code)} · ${escapeHtml(project.project_name)}</h3><p>${escapeHtml(gf.name)} ${gf.gazette_no ? `| ගැසට් අංකය: ${escapeHtml(gf.gazette_no)}` : ''}</p>${src.startsWith('data:image/') ? `<img src="${src}" />` : `<embed src="${src}" width="100%" height="960px" />`}</body></html>`;
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    if (printBlobUrlRef.current) URL.revokeObjectURL(printBlobUrlRef.current);
+    printBlobUrlRef.current = url;
+    iframe.onload = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        // ignore
+      }
+    };
+    iframe.src = url;
+  };
+
+  const handleGazetteTabUpload = async (e: React.ChangeEvent<HTMLInputElement>, replaceTarget?: { project: LandProject; gazette: ProjectGazetteFile }) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const proj = replaceTarget?.project || dataset.Land_projects.find((p) => p.id === uploadGazProjId) || dataset.Land_projects[0];
+    if (!proj) return;
+    setBusyGazUpload(true);
+    try {
+      const meta = replaceTarget
+        ? {
+            gazette_type: amendGazType,
+            gazette_no: amendGazNo.trim(),
+            gazette_date: amendGazDate,
+            is_amended: true,
+            amendment_note: amendGazNote.trim() || 'සංශෝධිත ගැසට්පත උඩුගත කළා',
+          }
+        : {
+            gazette_type: uploadGazType,
+            gazette_no: uploadGazNo.trim(),
+            gazette_date: uploadGazDate,
+            is_amended: false,
+          };
+      let uploaded: ProjectGazetteFile | null = null;
+      if (onUploadProjectGazette) {
+        uploaded = await onUploadProjectGazette(proj, file, meta);
+      }
+      if (!uploaded) {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(file);
+        });
+        uploaded = {
+          id: replaceTarget ? replaceTarget.gazette.id : `GAZ-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+          name: file.name,
+          mimeType: file.type || 'application/pdf',
+          url: '',
+          previewDataUrl: dataUrl,
+          uploadedAt: new Date().toISOString().slice(0, 10),
+          uploadedBy: currentUser?.full_name || 'Subject Officer',
+          ...meta,
+          ...(replaceTarget ? { amended_at: new Date().toISOString().slice(0, 10), amended_by: currentUser?.full_name || '' } : {}),
+        };
+      } else {
+        uploaded = {
+          ...uploaded,
+          ...meta,
+          ...(replaceTarget ? { amended_at: new Date().toISOString().slice(0, 10), amended_by: currentUser?.full_name || '' } : {}),
+        };
+      }
+      const nextList = replaceTarget
+        ? (proj.gazette_files || []).map((x) => (x.id === replaceTarget.gazette.id ? uploaded! : x))
+        : [...(proj.gazette_files || []), uploaded];
+      if (onUpdateProjectGazettes) {
+        await onUpdateProjectGazettes(proj, nextList);
+      }
+      if (replaceTarget) setAmendGazTarget(null);
+      else setUploadGazNo('');
+    } finally {
+      setBusyGazUpload(false);
+      e.target.value = '';
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -1348,42 +1681,42 @@ export function LettersAndNoticesView({
         className="pointer-events-none fixed -left-[9999px] top-0 h-0 w-0 border-0 opacity-0"
       />
 
-      {/* Top Navigation Switcher between Print/Compose and View All */}
+      {/* Top Navigation Switcher between Print/Compose, View All, and Gazettes */}
       <div className="no-print royal-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
         <div>
           <h2 className="text-base font-bold text-violet-950 dark:text-white">
             {pickLang(
               lang,
-              'දැන්වීම් හා ලිපි මුද්‍රණය හා බැලීම',
-              'அறிவிப்புகள் மற்றும் கடிதங்கள் அச்சிடல் & பார்வை',
-              'Notices & Official Letters Print and Archive'
+              'දැන්වීම්, ගැසට්, නිවේදන හා ලිපි මුද්‍රණය හා බැලීම',
+              'அறிவிப்புகள், வர்த்தமானிகள் & கடிதங்கள் அச்சிடல் & பார்வை',
+              'Notices, Gazettes, Notifications & Official Letters'
             )}
           </h2>
           <p className="text-xs text-violet-700/80 dark:text-violet-300">
             {isSubjectOfficer
               ? pickLang(
                   lang,
-                  'විෂය භාර නිලධාරි (Subject Officer) සඳහා ලිපි / දැන්වීම් සකස් කිරීම, මුද්‍රණය සහ ප්‍රාදේශීය ලේකම් / සහකාර ප්‍රා.ලේ. Digital අත්සනට යොමු කිරීම.',
-                  'பாட அலுவலர் கடிதங்கள் / அறிவிப்புகளை அச்சிடவும் டிஜிட்டல் கையொப்பத்திற்கு அனுப்பவும்.',
-                  'Subject Officer composer & printing — optionally forward letters/notices to DS or Asst. DS for digital signature.'
+                  'විෂය භාර නිලධාරි (Subject Officer) සඳහා ලිපි / දැන්වීම් සකස් කිරීම, 10(1) සංශෝධන, ගැසට් වර්ග 7 හා ප්‍රාදේශීය ලේකම් Digital අත්සනට යොමු කිරීම.',
+                  'பாட அலுவலர் கடிதங்கள் / அறிவிப்புகள் / வர்த்தமானிகளை நிர்வகிக்கவும்.',
+                  'Subject Officer workspace for official letters, 10(1) revisions, 7 statutory gazettes, and digital signature routing.'
                 )
               : isDsOrAds
                 ? pickLang(
                     lang,
-                    'නිකුත් කළ සියලු ලිපි හා දැන්වීම් පරීක්ෂා කර ප්‍රාදේශීය ලේකම් / සහකාර ප්‍රා.ලේ. Digital අත්සන යොදන්න. (මුද්‍රණය Subject Officer සඳහා පමණි)',
-                    'அனைத்து கடிதங்களையும் பார்வையிட்டு டிஜிட்டல் கையொப்பமிடவும்.',
-                    'View all issued letters & notices and apply Digital Signature where requested. (Printing is restricted to Subject Officer.)'
+                    'නිකුත් කළ සියලු ලිපි, දැන්වීම් හා ගැසට් පත්‍ර පරීක්ෂා කර Digital අත්සන යොදන්න. (මුද්‍රණය Subject Officer සඳහා පමණි)',
+                    'அனைத்து கடிதங்களையும் வர்த்தமானிகளையும் பார்வையிட்டு டிஜிட்டல் கையொப்பமிடவும்.',
+                    'View all issued letters, notices & gazettes and apply Digital Signature where requested.'
                   )
                 : pickLang(
                     lang,
-                    'සියලු නිකුත් කළ ලිපි හා දැන්වීම් කියවීමට/බැලීමට පමණි. (මුද්‍රණය Subject Officer හට පමණක් සීමා කර ඇත)',
-                    'அனைத்து கடிதங்கள் மற்றும் அறிவிப்புகளைப் பார்வையிட மட்டும்.',
-                    'Read-only archive of all issued letters & notices. (Printing is restricted to Subject Officer.)'
+                    'සියලු නිකුත් කළ ලිපි, දැන්වීම් හා ගැසට් පත්‍ර කියවීමට/බැලීමට පමණි.',
+                    'அனைத்து கடிதங்கள், அறிவிப்புகள் மற்றும் வர்த்தமானிகளைப் பார்வையிட மட்டும்.',
+                    'Read-only archive of all issued letters, notices, and project gazettes.'
                   )}
           </p>
         </div>
 
-        <div className="flex items-center gap-1 rounded-xl border border-violet-200/80 bg-violet-100/70 p-1 dark:border-violet-800 dark:bg-violet-950/70">
+        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-violet-200/80 bg-violet-100/70 p-1 dark:border-violet-800 dark:bg-violet-950/70">
           {isSubjectOfficer ? (
             <button
               type="button"
@@ -1395,7 +1728,7 @@ export function LettersAndNoticesView({
               }`}
             >
               <FilePlus2 className="h-3.5 w-3.5" />
-              {pickLang(lang, 'ලිපි හා දැන්වීම් මුද්‍රණය', 'கடிதங்கள் & அறிவிப்புகள் அச்சு', 'Print / Compose Letters & Notices')}
+              {pickLang(lang, 'ලිපි හා නිවේදන මුද්‍රණය', 'கடிதங்கள் & அறிவிப்புகள் அச்சு', 'Compose / Print')}
             </button>
           ) : (
             <span className="inline-flex items-center gap-1 rounded-lg bg-slate-200/80 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:bg-violet-900/60 dark:text-violet-200">
@@ -1413,8 +1746,20 @@ export function LettersAndNoticesView({
             }`}
           >
             <FolderOpen className="h-3.5 w-3.5" />
-            {pickLang(lang, 'ලිපි හා දැන්වීම් බැලීම', 'கடிதங்கள் & அறிவிப்புகள் பார்வை', 'View Issued Letters & Notices')} (
+            {pickLang(lang, 'ලිපි හා නිවේදන බැලීම', 'கடிதங்கள் & அறிவிப்புகள் பார்வை', 'Letters & Notices')} (
             {(dataset.issued_documents || []).length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('gazettes')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition-all ${
+              subTab === 'gazettes'
+                ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-sm'
+                : 'text-violet-900 hover:bg-white/60 dark:text-violet-200 dark:hover:bg-violet-900/50'
+            }`}
+          >
+            <Newspaper className="h-3.5 w-3.5" />
+            {pickLang(lang, 'ගැසට් පත්‍ර (වර්ග 7)', 'வர்த்தமானிகள் (7 வகை)', 'Gazettes (7 Types)')} ({allProjectGazetteItems.length})
           </button>
         </div>
       </div>
@@ -1551,6 +1896,36 @@ export function LettersAndNoticesView({
                 </select>
               </div>
             </div>
+
+            {/* Official Letter Template Selector (State Registration / Sec 44 Transfer) */}
+            {docKind === 'letter' && (
+              <div className="space-y-2 rounded-xl border border-indigo-200/80 bg-indigo-50/70 p-3.5 dark:border-indigo-500/30 dark:bg-indigo-950/35">
+                <label className="block text-xs font-bold text-indigo-950 dark:text-indigo-200">
+                  {pickLang(lang, 'නිල ලිපි ආකෘතියක් තෝරන්න (Letter Template)', 'அதிகாரபூர்வ கடித வடிவம்', 'Official Letter Format Template')}
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    value={letterTemplateCode}
+                    onChange={(e) => handleApplyLetterTemplate(e.target.value as OfficialLetterTemplateCode)}
+                    className="flex-1 rounded-xl border border-indigo-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 dark:border-indigo-700 dark:bg-violet-950 dark:text-white"
+                  >
+                    <option value="custom">සාමාන්‍ය නිල ලිපිය (Custom Letter)</option>
+                    <option value="state_registration">රජයේ අයිතිය ලියාපදිංචිය සඳහා යවන ලිපිය (State Title Registration)</option>
+                    <option value="sec44_transfer">44 වගන්තිය යටතේ සංස්ථා / මණ්ඩල / දෙපාර්තමේන්තු ඉඩම් පැවරීමේ ලිපිය</option>
+                  </select>
+                  {letterTemplateCode !== 'custom' && (
+                    <button
+                      type="button"
+                      onClick={() => handleApplyLetterTemplate(letterTemplateCode)}
+                      className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      {pickLang(lang, 'ආකෘතිය පුරවන්න', 'வடிவத்தை நிரப்பு', 'Fill Format')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Statutory Notice Section Picker & Auto-Generate */}
             {docKind === 'notice' && (
@@ -2004,25 +2379,56 @@ export function LettersAndNoticesView({
       {/* ===================================================================== */}
       {subTab === 'view' && (
         <div className="royal-glass space-y-4 rounded-2xl p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-violet-200/70 pb-3 dark:border-violet-800">
-            <div className="relative min-w-[260px] flex-1 max-w-xl">
-              <Search className="absolute left-3 top-2.5 h-4 w-4 text-violet-400" />
-              <input
-                type="text"
-                value={viewSearch}
-                onChange={(e) => setViewSearch(e.target.value)}
-                placeholder={pickLang(
-                  lang,
-                  'ව්‍යාපෘති නම (කොටසක්), Land ID, හිමිකරු නම (කොටසක්), NIC, පිඹුරු අංකය (කොටසක්) මගින් සොයන්න...',
-                  'திட்டப் பெயர், Land ID, நபர் பெயர், NIC, வரைபட இல. மூலம் தேடுக...',
-                  'Search partial project name, land ID, person name, NIC, or partial plan no...'
-                )}
-                className="w-full rounded-xl border border-violet-200 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-              />
+          <div className="space-y-3 border-b border-violet-200/70 pb-3 dark:border-violet-800">
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-4">
+              <div className="relative md:col-span-2">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-violet-400" />
+                <input
+                  type="text"
+                  value={viewSearch}
+                  onChange={(e) => setViewSearch(e.target.value)}
+                  placeholder={pickLang(
+                    lang,
+                    'මගේ අංකය, විෂය, හිමිකරු, NIC, පිඹුරු අංකය මගින් සොයන්න...',
+                    'எனது இல., பொருள், நபர், NIC மூலம் தேடுக...',
+                    'Search ref no, subject, person, NIC, plan no...'
+                  )}
+                  className="w-full rounded-xl border border-violet-200 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+              </div>
+              <select
+                value={viewProjectId}
+                onChange={(e) => {
+                  setViewProjectId(e.target.value);
+                  setViewParcelId('');
+                }}
+                className="rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              >
+                <option value="">{pickLang(lang, 'සියලු ව්‍යාපෘති (Project අනුව)', 'அனைத்து திட்டங்களும்', 'Filter by Project (All)')}</option>
+                {dataset.Land_projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.project_code} · {p.project_name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={viewParcelId}
+                onChange={(e) => setViewParcelId(e.target.value)}
+                className="rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              >
+                <option value="">{pickLang(lang, 'සියලු බිම් කොටස් (Lot අනුව)', 'அனைத்து காணிகளும்', 'Filter by Land Parcel (All)')}</option>
+                {dataset.land_parcel
+                  .filter((pcl) => !viewProjectId || pcl.project_id === viewProjectId)
+                  .map((pcl) => (
+                    <option key={pcl.id} value={pcl.id}>
+                      {pcl.parcel_number || pcl.id} {pcl.land_name ? `(${pcl.land_name})` : ''}
+                    </option>
+                  ))}
+              </select>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {(['all', 'letter', 'notice', 'pending_sign'] as const).map((kind) => (
+              {(['all', 'letter', 'notice', 'revisions', 'pending_sign'] as const).map((kind) => (
                 <button
                   key={kind}
                   type="button"
@@ -2038,13 +2444,15 @@ export function LettersAndNoticesView({
                     : kind === 'letter'
                       ? pickLang(lang, 'ලිපි පමණක්', 'கடிதங்கள்', 'Letters')
                       : kind === 'notice'
-                        ? pickLang(lang, 'දැන්වීම් පමණක්', 'அறிவிப்புகள்', 'Notices')
-                        : pickLang(
-                            lang,
-                            `Digital අත්සනට (${pendingSignatureCount})`,
-                            `டிஜிட்டல் கையொப்பம் (${pendingSignatureCount})`,
-                            `Pending Digital Sign (${pendingSignatureCount})`
-                          )}
+                        ? pickLang(lang, 'නිවේදන පමණක්', 'அறிவிப்புகள்', 'Notices')
+                        : kind === 'revisions'
+                          ? pickLang(lang, 'අවලංගු හා සංශෝධිත', 'ரத்து & திருத்தப்பட்டவை', 'Cancelled & Amended')
+                          : pickLang(
+                              lang,
+                              `Digital අත්සනට (${pendingSignatureCount})`,
+                              `டிஜிட்டல் கையொப்பம் (${pendingSignatureCount})`,
+                              `Pending Digital Sign (${pendingSignatureCount})`
+                            )}
                 </button>
               ))}
             </div>
@@ -2054,7 +2462,7 @@ export function LettersAndNoticesView({
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-violet-200/70 bg-violet-100/50 text-violet-800 dark:border-violet-800 dark:bg-violet-950/60 dark:text-amber-200">
-                  <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'වර්ගය / වගන්තිය', 'வகை / பிரிவு', 'Kind / Section')}</th>
+                  <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'වර්ගය / වගන්තිය / තත්ත්වය', 'வகை / பிரிவு', 'Kind / Section / Status')}</th>
                   <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'මගේ අංකය හා දිනය', 'எனது இல. & திகதி', 'My No & Date')}</th>
                   <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'ව්‍යාපෘතිය', 'திட்டம்', 'Project')}</th>
                   <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'බිම් කොටස / පිඹුරු අංකය', 'காணி / வரைபட இல.', 'Parcel & Plan No')}</th>
@@ -2078,7 +2486,10 @@ export function LettersAndNoticesView({
                 ) : (
                   filteredIssuedDocs.map((doc) => {
                     const targetRole = doc.signature_target_role || '';
+                    const isCancelled = doc.revision_status === 'cancelled';
+                    const isAmended = doc.revision_status === 'amended';
                     const canCurrentDsSign =
+                      !isCancelled &&
                       isDsOrAds &&
                       Boolean(onSignDocument) &&
                       doc.signature_status !== 'digitally_signed' &&
@@ -2086,19 +2497,43 @@ export function LettersAndNoticesView({
                         targetRole === 'either_ds_ads' ||
                         targetRole === currentUser?.role);
                     return (
-                      <tr key={doc.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
+                      <tr
+                        key={doc.id}
+                        className={
+                          isCancelled
+                            ? 'bg-rose-50/45 opacity-80 dark:bg-rose-950/20'
+                            : 'hover:bg-violet-50/50 dark:hover:bg-violet-900/25'
+                        }
+                      >
                         <td className="px-3 py-2.5">
-                          <span
-                            className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-bold ${
-                              doc.doc_kind === 'notice'
-                                ? 'bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-200'
-                                : 'bg-violet-100 text-violet-900 dark:bg-violet-800 dark:text-violet-100'
-                            }`}
-                          >
-                            {doc.doc_kind === 'notice'
-                              ? doc.notice_section_label || doc.notice_section_code || 'දැන්වීම'
-                              : 'නිල ලිපිය'}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span
+                              className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                doc.doc_kind === 'notice'
+                                  ? 'bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-200'
+                                  : 'bg-violet-100 text-violet-900 dark:bg-violet-800 dark:text-violet-100'
+                              }`}
+                            >
+                              {doc.doc_kind === 'notice'
+                                ? doc.notice_section_label || doc.notice_section_code || 'දැන්වීම'
+                                : 'නිල ලිපිය'}
+                            </span>
+                            {isCancelled && (
+                              <span className="rounded-md bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                අවලංගු කළ (Cancelled)
+                              </span>
+                            )}
+                            {isAmended && (
+                              <span className="rounded-md bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                සංශෝධිත #{doc.revision_no || 2}
+                              </span>
+                            )}
+                          </div>
+                          {doc.cancellation_reason && (
+                            <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                              හේතුව: {doc.cancellation_reason}
+                            </p>
+                          )}
                           <div className="mt-1">
                             {doc.signature_status === 'digitally_signed' ? (
                               <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200">
@@ -2118,7 +2553,7 @@ export function LettersAndNoticesView({
                           </div>
                         </td>
                         <td className="px-3 py-2.5 font-mono">
-                          <p className="font-bold text-violet-950 dark:text-amber-200">{doc.my_no}</p>
+                          <p className={`font-bold text-violet-950 dark:text-amber-200 ${isCancelled ? 'line-through' : ''}`}>{doc.my_no}</p>
                           <p className="text-[11px] text-violet-600 dark:text-violet-300">{doc.letter_date}</p>
                         </td>
                         <td className="px-3 py-2.5">
@@ -2140,7 +2575,9 @@ export function LettersAndNoticesView({
                           )}
                         </td>
                         <td className="max-w-[220px] px-3 py-2.5">
-                          <p className="line-clamp-2 font-medium text-violet-900 dark:text-violet-100">{doc.subject || '—'}</p>
+                          <p className={`line-clamp-2 font-medium text-violet-900 dark:text-violet-100 ${isCancelled ? 'line-through' : ''}`}>
+                            {doc.subject || '—'}
+                          </p>
                           <p className="text-[10px] text-violet-500 dark:text-violet-400">
                             {doc.created_by}
                           </p>
@@ -2169,6 +2606,20 @@ export function LettersAndNoticesView({
                             )}
                             {isSubjectOfficer && (
                               <>
+                                {!isCancelled && doc.doc_kind === 'notice' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCancellingDocTarget(doc);
+                                      setCancelReasonInput('');
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-800 hover:bg-rose-100 dark:border-rose-700 dark:bg-rose-950/50 dark:text-rose-200"
+                                    title={pickLang(lang, 'නිවේදනය අවලංගු කර සංශෝධිත නිවේදනයක් නිකුත් කරන්න', 'ரத்து செய்து திருத்து', 'Cancel & Re-issue Amended Notice')}
+                                  >
+                                    <XCircle className="h-3 w-3" />
+                                    {pickLang(lang, 'අවලංගු කර සංශෝධන', 'ரத்து & திருத்தம்', 'Cancel & Amend')}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => loadDocIntoComposer(doc)}
@@ -2217,6 +2668,344 @@ export function LettersAndNoticesView({
         </div>
       )}
 
+      {/* ===================================================================== */}
+      {/* SUB-TAB 3: 7 GAZETTE TYPES ARCHIVE, UPLOAD, AMEND & PRINT             */}
+      {/* ===================================================================== */}
+      {subTab === 'gazettes' && (
+        <div className="space-y-4">
+          {isSubjectOfficer && (
+            <div className="royal-glass rounded-2xl p-4">
+              <p className="mb-2.5 text-xs font-bold text-violet-950 dark:text-amber-200">
+                {pickLang(
+                  lang,
+                  'ව්‍යාපෘතියට ගැසට් පත්‍ර වර්ග 7 උඩුගත කරන්න (Upload Gazette by Project & Category)',
+                  '7 வகையான வர்த்தமானி பதிவேற்றம்',
+                  'Upload Gazette by Project & Category'
+                )}
+              </p>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-5">
+                <select
+                  value={uploadGazProjId}
+                  onChange={(e) => setUploadGazProjId(e.target.value)}
+                  className="sm:col-span-2 rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                >
+                  {dataset.Land_projects.map((pr) => (
+                    <option key={pr.id} value={pr.id}>
+                      {pr.project_code} · {pr.project_name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={uploadGazType}
+                  onChange={(e) => setUploadGazType(e.target.value as GazetteCategoryCode)}
+                  className="rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                >
+                  {GAZETTE_CATEGORY_OPTIONS.map((opt) => (
+                    <option key={opt.code} value={opt.code}>
+                      {pickLang(lang, opt.si, opt.ta, opt.en)}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  value={uploadGazNo}
+                  onChange={(e) => setUploadGazNo(e.target.value)}
+                  placeholder={pickLang(lang, 'ගැසට් අංකය', 'வர்த்தமானி எண்', 'Gazette No')}
+                  className="rounded-xl border border-violet-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+                <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-3 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{busyGazUpload ? 'Uploading...' : pickLang(lang, 'ගැසට් Upload', 'பதிவேற்று', 'Upload Gazette')}</span>
+                  <input
+                    type="file"
+                    accept=".pdf,image/*"
+                    disabled={busyGazUpload}
+                    onChange={(e) => void handleGazetteTabUpload(e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+
+          <div className="royal-glass space-y-4 rounded-2xl p-5">
+            <div className="grid grid-cols-1 gap-2.5 border-b border-violet-200/70 pb-3 md:grid-cols-4 dark:border-violet-800">
+              <div className="relative">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-violet-400" />
+                <input
+                  type="text"
+                  value={gazetteSearch}
+                  onChange={(e) => setGazetteSearch(e.target.value)}
+                  placeholder={pickLang(lang, 'ගැසට් අංකය / ගොනු නම...', 'தேடுக...', 'Search gazette no / filename...')}
+                  className="w-full rounded-xl border border-violet-200 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                />
+              </div>
+              <select
+                value={gazetteFilterProjectId}
+                onChange={(e) => {
+                  setGazetteFilterProjectId(e.target.value);
+                  setGazetteFilterParcelId('');
+                }}
+                className="rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              >
+                <option value="">{pickLang(lang, 'සියලු ව්‍යාපෘති (Project අනුව)', 'அனைத்து திட்டங்களும்', 'All Projects')}</option>
+                {dataset.Land_projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.project_code} · {p.project_name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={gazetteFilterParcelId}
+                onChange={(e) => setGazetteFilterParcelId(e.target.value)}
+                className="rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              >
+                <option value="">{pickLang(lang, 'බිම් කොටස අනුව (All Lots)', 'காணித் துண்டு மூலம்', 'Filter by Land Parcel')}</option>
+                {dataset.land_parcel.map((pcl) => (
+                  <option key={pcl.id} value={pcl.id}>
+                    {pcl.parcel_number || pcl.id} {pcl.land_name ? `(${pcl.land_name})` : ''}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={gazetteFilterType}
+                onChange={(e) => setGazetteFilterType(e.target.value)}
+                className="rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              >
+                <option value="all">{pickLang(lang, 'ගැසට් වර්ග 7 ම (All Types)', 'அனைத்து வகைகளும்', 'All 7 Gazette Types')}</option>
+                {GAZETTE_CATEGORY_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {pickLang(lang, opt.si, opt.ta, opt.en)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-violet-200/70 bg-violet-100/50 text-violet-800 dark:border-violet-800 dark:bg-violet-950/60 dark:text-amber-200">
+                    <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'ගැසට් වර්ගය', 'வர்த்தமானி வகை', 'Gazette Category')}</th>
+                    <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'ව්‍යාපෘතිය', 'திட்டம்', 'Project')}</th>
+                    <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'ගැසට් අංකය / දිනය', 'எண் & திகதி', 'Gazette No / Date')}</th>
+                    <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'ගොනුව / සංශෝධන', 'கோப்பு', 'File / Amendments')}</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">{pickLang(lang, 'ක්‍රියා', 'செயல்கள்', 'Actions')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
+                  {filteredGazetteItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-violet-500">
+                        {pickLang(lang, 'උඩුගත කළ ගැසට් පත්‍ර හමු නොවීය.', 'வர்த்தமானிகள் இல்லை.', 'No uploaded gazettes match your filter.')}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredGazetteItems.map(({ project, gazette }) => {
+                      const catMeta = GAZETTE_CATEGORY_OPTIONS.find((c) => c.code === gazette.gazette_type);
+                      return (
+                        <tr key={`${project.id}-${gazette.id}`} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
+                          <td className="px-3 py-2.5">
+                            <span className="inline-block rounded-md bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-900 dark:bg-violet-800 dark:text-amber-200">
+                              {catMeta ? pickLang(lang, catMeta.si, catMeta.ta, catMeta.en) : pickLang(lang, 'වෙනත් / සාමාන්‍ය ගැසට්', 'பொது', 'General Gazette')}
+                            </span>
+                            {gazette.is_amended && (
+                              <span className="ml-1 inline-block rounded-md bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                සංශෝධිත
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <p className="font-semibold text-violet-950 dark:text-white">{project.project_name}</p>
+                            <p className="font-mono text-[10px] text-violet-600 dark:text-violet-300">{project.project_code}</p>
+                          </td>
+                          <td className="px-3 py-2.5 font-mono">
+                            <p className="font-bold text-violet-950 dark:text-amber-200">{gazette.gazette_no || project.gazette_number || '—'}</p>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300">{gazette.gazette_date || gazette.uploadedAt?.slice(0, 10) || '—'}</p>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <p className="font-medium text-violet-950 dark:text-white">{gazette.name}</p>
+                            {gazette.amendment_note && (
+                              <p className="text-[10px] text-amber-700 dark:text-amber-300">සංශෝධන: {gazette.amendment_note}</p>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => printGazetteDirect(project, gazette)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+                              >
+                                <Printer className="h-3 w-3" />
+                                {pickLang(lang, 'බලන්න / මුද්‍රණය', 'பார் / அச்சு', 'View / Print')}
+                              </button>
+                              {isSubjectOfficer && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAmendGazTarget({ project, gazette });
+                                      setAmendGazType((gazette.gazette_type || '38a_proviso') as GazetteCategoryCode);
+                                      setAmendGazNo(gazette.gazette_no || '');
+                                      setAmendGazDate(gazette.gazette_date || new Date().toISOString().slice(0, 10));
+                                      setAmendGazNote(gazette.amendment_note || '');
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-200"
+                                  >
+                                    <Edit3 className="h-3 w-3" />
+                                    {pickLang(lang, 'සංශෝධනය', 'திருத்து', 'Amend')}
+                                  </button>
+                                  {onUpdateProjectGazettes && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void onUpdateProjectGazettes(
+                                          project,
+                                          (project.gazette_files || []).filter((x) => x.id !== gazette.id)
+                                        )
+                                      }
+                                      className="rounded-lg border border-rose-300 p-1.5 text-rose-700 hover:bg-rose-50 dark:text-rose-400"
+                                      title="Delete Gazette"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Amend Gazette Modal */}
+      {amendGazTarget && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-violet-950/75 p-4 backdrop-blur-sm">
+          <div className="royal-glass w-full max-w-lg space-y-3 rounded-2xl p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-violet-200 pb-2 dark:border-violet-800">
+              <h3 className="text-sm font-bold text-violet-950 dark:text-white">
+                {pickLang(lang, 'ගැසට් පත්‍රය සංශෝධනය කිරීම', 'வர்த்தமானி திருத்தம்', 'Amend Gazette Details')}
+              </h3>
+              <button type="button" onClick={() => setAmendGazTarget(null)} className="rounded-lg p-1 text-violet-700 dark:text-violet-200">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-violet-700 dark:text-violet-300">
+              {amendGazTarget.project.project_code} · {amendGazTarget.gazette.name}
+            </p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <select
+                value={amendGazType}
+                onChange={(e) => setAmendGazType(e.target.value as GazetteCategoryCode)}
+                className="rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              >
+                {GAZETTE_CATEGORY_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {pickLang(lang, opt.si, opt.ta, opt.en)}
+                  </option>
+                ))}
+              </select>
+              <input
+                value={amendGazNo}
+                onChange={(e) => setAmendGazNo(e.target.value)}
+                placeholder="ගැසට් අංකය"
+                className="rounded-xl border border-violet-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              />
+            </div>
+            <input
+              value={amendGazNote}
+              onChange={(e) => setAmendGazNote(e.target.value)}
+              placeholder="සංශෝධනයට හේතුව / සටහන..."
+              className="w-full rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-violet-700 px-3 py-2 text-xs font-bold text-white hover:bg-violet-800">
+                <Upload className="h-3.5 w-3.5" />
+                <span>{pickLang(lang, 'නව PDF/රූප ගොනුවක් මගින් ප්‍රතිස්ථාපනය කරන්න', 'கோப்பை மாற்று', 'Replace File')}</span>
+                <input
+                  type="file"
+                  accept=".pdf,image/*"
+                  onChange={(e) => void handleGazetteTabUpload(e, amendGazTarget)}
+                  className="hidden"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!onUpdateProjectGazettes) return;
+                  const nextList = (amendGazTarget.project.gazette_files || []).map((x) =>
+                    x.id === amendGazTarget.gazette.id
+                      ? {
+                          ...x,
+                          gazette_type: amendGazType,
+                          gazette_no: amendGazNo.trim(),
+                          gazette_date: amendGazDate,
+                          is_amended: true,
+                          amendment_note: amendGazNote.trim() || 'සංශෝධනය කරන ලදී',
+                          amended_at: new Date().toISOString().slice(0, 10),
+                          amended_by: currentUser?.full_name || '',
+                        }
+                      : x
+                  );
+                  await onUpdateProjectGazettes(amendGazTarget.project, nextList);
+                  setAmendGazTarget(null);
+                }}
+                className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-violet-950 hover:bg-amber-600"
+              >
+                {pickLang(lang, 'සංශෝධන සුරකින්න', 'சேமி', 'Save Amendment')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cancel & Re-issue 10(1) Notice Modal */}
+      {cancellingDocTarget && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-violet-950/75 p-4 backdrop-blur-sm">
+          <div className="royal-glass w-full max-w-md space-y-3 rounded-2xl p-5 shadow-2xl">
+            <h3 className="text-sm font-bold text-rose-800 dark:text-rose-200">
+              {pickLang(
+                lang,
+                'නිවේදනය අවලංගු කර සංශෝධිත නිවේදනයක් නිකුත් කිරීම',
+                'அறிவிப்பை ரத்து செய்து திருத்தப்பட்டதை வெளியிடுக',
+                'Cancel Notice & Issue Amended Replacement'
+              )}
+            </h3>
+            <p className="text-xs text-violet-800 dark:text-violet-200">
+              <strong>{cancellingDocTarget.my_no}</strong> · {cancellingDocTarget.subject}
+            </p>
+            <textarea
+              rows={3}
+              value={cancelReasonInput}
+              onChange={(e) => setCancelReasonInput(e.target.value)}
+              placeholder={pickLang(lang, 'අවලංගු කිරීමට / සංශෝධනයට හේතුව සඳහන් කරන්න...', 'காரணம்...', 'Enter reason for cancellation / amendment...')}
+              className="w-full rounded-xl border border-rose-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-rose-700 dark:bg-violet-950 dark:text-white"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCancellingDocTarget(null)}
+                className="rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 dark:text-violet-200"
+              >
+                {pickLang(lang, 'අවලංගු කරන්න', 'ரத்து', 'Back')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmCancelAndAmendNotice()}
+                className="rounded-xl bg-rose-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
+              >
+                {pickLang(lang, 'අවලංගු කර නව සංශෝධිත නිවේදනය අරඹන්න', 'ரத்து செய்து புதியதைத் திற', 'Cancel & Compose Amended Notice')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Preview Modal from View Tab */}
       {previewDoc && (
         <div
@@ -2241,6 +3030,19 @@ export function LettersAndNoticesView({
               <div className="flex flex-wrap items-center gap-2">
                 {isSubjectOfficer && (
                   <>
+                    {previewDoc.revision_status !== 'cancelled' && previewDoc.doc_kind === 'notice' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCancellingDocTarget(previewDoc);
+                          setCancelReasonInput('');
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-400 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-900 dark:bg-rose-950/40 dark:text-rose-200"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        {pickLang(lang, 'අවලංගු කර සංශෝධන', 'ரத்து & திருத்தம்', 'Cancel & Amend')}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

@@ -6,6 +6,7 @@ import {
   ACQUISITION_STAGES,
   BI13_SUB_STATUSES,
   COMPENSATION_STATUS_OPTIONS,
+  GAZETTE_CATEGORY_OPTIONS,
   INTEREST_STATUS_OPTIONS,
   OWNERSHIP_TYPE_OPTIONS,
   PERSON_STATUS_OPTIONS,
@@ -23,6 +24,7 @@ import {
   stageToDefaultPodu,
   type AcquisitionStageCode,
   type BI13StatusOption,
+  type GazetteCategoryCode,
   type LandAcquisitionDataset,
   type LandCompensation,
   type LandInterest,
@@ -34,6 +36,7 @@ import {
   type OfficeSettings,
   type ProjectGazetteFile,
   type ProjectStatus,
+  type UploadedDocAttachment,
 } from '../types/landAcquisition';
 
 export type CrudEntityType = 'project' | 'parcel' | 'person' | 'compensation' | 'interest' | 'payment';
@@ -56,7 +59,23 @@ interface DataEntryModalProps {
   customStatuses: BI13StatusOption[];
   onAddCustomGnDivision: (gnName: string) => void;
   onAddCustomStatus: (opt: BI13StatusOption) => void;
-  onUploadProjectGazette?: (project: LandProject, file: File) => Promise<ProjectGazetteFile | null>;
+  onUploadProjectGazette?: (
+    project: LandProject,
+    file: File,
+    meta?: {
+      gazette_type?: GazetteCategoryCode;
+      gazette_no?: string;
+      gazette_date?: string;
+      is_amended?: boolean;
+      amendment_note?: string;
+    }
+  ) => Promise<ProjectGazetteFile | null>;
+  onUploadParcelAttachment?: (
+    parcelId: string,
+    docType: 'state_reg' | 'sec44_letter',
+    file: File
+  ) => Promise<UploadedDocAttachment | null>;
+  onPreviewAttachment?: (title: string, att: UploadedDocAttachment) => void;
   onPreviewGazette?: (gf: ProjectGazetteFile, project: LandProject) => void;
   onPrint10_1aAdvance?: (parcel: LandParcel, person?: LandPerson) => void;
   onClose: () => void;
@@ -83,6 +102,8 @@ export function DataEntryModal({
   onAddCustomGnDivision,
   onAddCustomStatus,
   onUploadProjectGazette,
+  onUploadParcelAttachment,
+  onPreviewAttachment,
   onPreviewGazette,
   onPrint10_1aAdvance,
   onClose,
@@ -173,6 +194,8 @@ export function DataEntryModal({
             customStatuses={customStatuses}
             onAddCustomGnDivision={onAddCustomGnDivision}
             onAddCustomStatus={onAddCustomStatus}
+            onUploadParcelAttachment={onUploadParcelAttachment}
+            onPreviewAttachment={onPreviewAttachment}
             onCancel={onClose}
             onSave={(pcl) => {
               onSaveParcel(pcl, target.mode);
@@ -349,7 +372,17 @@ function ProjectForm({
   officerOptions: string[];
   gnOptions: string[];
   onAddCustomGnDivision: (name: string) => void;
-  onUploadProjectGazette?: (project: LandProject, file: File) => Promise<ProjectGazetteFile | null>;
+  onUploadProjectGazette?: (
+    project: LandProject,
+    file: File,
+    meta?: {
+      gazette_type?: GazetteCategoryCode;
+      gazette_no?: string;
+      gazette_date?: string;
+      is_amended?: boolean;
+      amendment_note?: string;
+    }
+  ) => Promise<ProjectGazetteFile | null>;
   onPreviewGazette?: (gf: ProjectGazetteFile, project: LandProject) => void;
   onCancel: () => void;
   onSave: (p: LandProject) => void;
@@ -360,10 +393,15 @@ function ProjectForm({
     initial
       ? {
           ...initial,
+          village_name: initial.village_name || '',
+          funding_institution: initial.funding_institution || '',
           total_land_extent: initial.total_land_extent || '',
           remarks: initial.remarks || '',
           assigned_officer: initial.assigned_officer || currentOfficerName || '',
           gazette_files: initial.gazette_files || [],
+          is_archived_to_record_room: Boolean(initial.is_archived_to_record_room),
+          record_room_no: initial.record_room_no || '',
+          record_room_archived_date: initial.record_room_archived_date || '',
         }
       : {
           id: `PRJ-${String(Date.now()).slice(-6)}`,
@@ -371,6 +409,7 @@ function ProjectForm({
           project_name: '',
           project_type: 'B1 - Public Infrastructure',
           location: office.district_name || office.office_name_en || '',
+          village_name: '',
           start_date: new Date().toISOString().slice(0, 10),
           status: 'In Progress',
           created_at: new Date().toISOString(),
@@ -381,16 +420,25 @@ function ProjectForm({
           remarks: '',
           total_land_extent: '',
           requesting_institution: '',
+          funding_institution: '',
           ministry_reference_number: '',
           applicant_institution_ref: '',
           acquisition_ref: '',
           assigned_officer: currentOfficerName || '',
           gazette_files: [],
+          is_archived_to_record_room: false,
+          record_room_no: '',
+          record_room_archived_date: '',
           data_entry_completed: true,
           data_entry_verified_date: new Date().toISOString().slice(0, 10),
         }
   );
   const [uploadingGazette, setUploadingGazette] = useState(false);
+  const [selectedGazetteType, setSelectedGazetteType] = useState<GazetteCategoryCode>('38a_proviso');
+  const [uploadGazetteNo, setUploadGazetteNo] = useState('');
+  const [uploadGazetteDate, setUploadGazetteDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [editingGazetteId, setEditingGazetteId] = useState<string | null>(null);
+  const [amendNoteInput, setAmendNoteInput] = useState('');
 
   const duplicateGazette = useMemo(() => {
     if (!form.gazette_number.trim()) return null;
@@ -416,17 +464,28 @@ function ProjectForm({
     return Array.from(set).filter(Boolean).sort();
   }, [officerOptions, currentOfficerName, dataset.Land_projects]);
 
-  const handleGazetteFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleGazetteFileSelect = async (e: React.ChangeEvent<HTMLInputElement>, replaceGazetteId?: string) => {
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
     setUploadingGazette(true);
     try {
+      const targetMeta = {
+        gazette_type: selectedGazetteType,
+        gazette_no: uploadGazetteNo.trim(),
+        gazette_date: uploadGazetteDate,
+        is_amended: Boolean(replaceGazetteId),
+        amendment_note: replaceGazetteId ? (amendNoteInput.trim() || 'සංශෝධිත ගැසට්පත උඩුගත කළා') : undefined,
+      };
       const added: ProjectGazetteFile[] = [];
       for (const file of files) {
         if (onUploadProjectGazette) {
-          const uploaded = await onUploadProjectGazette(form, file);
+          const uploaded = await onUploadProjectGazette(form, file, targetMeta);
           if (uploaded) {
-            added.push(uploaded);
+            added.push({
+              ...uploaded,
+              ...targetMeta,
+              ...(replaceGazetteId ? { amended_at: new Date().toISOString().slice(0, 10), amended_by: currentOfficerName } : {}),
+            });
             continue;
           }
         }
@@ -437,11 +496,18 @@ function ProjectForm({
           reader.readAsDataURL(file);
         });
         added.push({
-          id: `GAZ-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+          id: replaceGazetteId || `GAZ-${Date.now()}-${Math.floor(Math.random() * 999)}`,
           name: file.name,
           mimeType: file.type || 'application/pdf',
           url: '',
           previewDataUrl: dataUrl,
+          gazette_type: selectedGazetteType,
+          gazette_no: uploadGazetteNo.trim(),
+          gazette_date: uploadGazetteDate,
+          is_amended: Boolean(replaceGazetteId),
+          amendment_note: replaceGazetteId ? (amendNoteInput.trim() || 'සංශෝධිත ගැසට්පත') : undefined,
+          amended_at: replaceGazetteId ? new Date().toISOString().slice(0, 10) : undefined,
+          amended_by: replaceGazetteId ? currentOfficerName : undefined,
           uploadedAt: new Date().toISOString(),
           uploadedBy: currentOfficerName || 'Subject Officer',
         });
@@ -449,13 +515,44 @@ function ProjectForm({
       if (added.length > 0) {
         setForm((prev) => ({
           ...prev,
-          gazette_files: [...(prev.gazette_files || []), ...added],
+          gazette_files: replaceGazetteId
+            ? (prev.gazette_files || []).map((g) => (g.id === replaceGazetteId ? added[0] : g))
+            : [...(prev.gazette_files || []), ...added],
         }));
+        if (replaceGazetteId) {
+          setEditingGazetteId(null);
+          setAmendNoteInput('');
+        }
       }
     } finally {
       setUploadingGazette(false);
       e.target.value = '';
     }
+  };
+
+  const printGazetteInModal = (gf: ProjectGazetteFile) => {
+    if (onPreviewGazette) {
+      onPreviewGazette(gf, form);
+      return;
+    }
+    const src = gf.previewDataUrl || gf.url;
+    if (!src) return;
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+    const doc = iframe.contentWindow?.document;
+    if (!doc) return;
+    doc.open();
+    doc.write(`<!doctype html><html><head><title>${gf.name}</title><style>@page{size:A4;margin:10mm;}body{font-family:'Noto Sans Sinhala',sans-serif;margin:0;}img{max-width:100%;height:auto;}h3{margin:0 0 8px 0;font-size:13px;}</style></head><body><h3>${form.project_code} · ${gf.name}</h3>${src.startsWith('data:image/') ? `<img src="${src}" />` : `<embed src="${src}" width="100%" height="960px" />`}</body></html>`);
+    doc.close();
+    setTimeout(() => {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      setTimeout(() => document.body.removeChild(iframe), 1500);
+    }, 450);
   };
 
   return (
@@ -540,6 +637,29 @@ function ProjectForm({
               </option>
             ))}
           </select>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'ගමේ නම (Village Name)', 'கிராமத்தின் பெயர்', 'Village Name')}</label>
+          <input
+            value={form.village_name || ''}
+            onChange={(e) => setForm({ ...form, village_name: e.target.value })}
+            placeholder={pickLang(lang, 'අදාළ ගමේ නම...', 'கிராமப் பெயர்...', 'Enter village name...')}
+            className={inputCls}
+          />
+        </div>
+        <div>
+          <label className={labelCls}>
+            {pickLang(lang, 'ප්‍රතිපාදන වෙන්වන ආයතනය (Funding Institution)', 'நிதி ஒதுக்கீடு செய்யும் நிறுவனம்', 'Funding / Provisioning Institution')}
+          </label>
+          <input
+            value={form.funding_institution || ''}
+            onChange={(e) => setForm({ ...form, funding_institution: e.target.value })}
+            placeholder={pickLang(lang, 'උදා: මහාමාර්ග අමාත්‍යාංශය / UDA / RDA', 'உதா: RDA / UDA / அமைச்சு', 'e.g. RDA / UDA / Ministry...')}
+            className={inputCls}
+          />
         </div>
       </div>
 
@@ -643,32 +763,73 @@ function ProjectForm({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div>
-          <label className={labelCls}>{pickLang(lang, 'විෂය නිලධාරියා (Subject Officer)', 'விடய அலுவலர்', 'Subject Officer')}</label>
-          <input
-            list="matara-officer-list"
-            value={form.assigned_officer || ''}
-            onChange={(e) => setForm({ ...form, assigned_officer: e.target.value })}
-            placeholder={pickLang(lang, 'නිලධාරියාගේ නම...', 'அலுவலர் பெயர்...', 'Subject officer name...')}
-            className={inputCls}
-          />
-          <datalist id="matara-officer-list">
-            {officerSuggestions.map((off) => (
-              <option key={off} value={off} />
-            ))}
-          </datalist>
+      <div>
+        <label className={labelCls}>{pickLang(lang, 'විෂය නිලධාරියා (Subject Officer)', 'விடய அலுவலர்', 'Subject Officer')}</label>
+        <input
+          list="matara-officer-list"
+          value={form.assigned_officer || ''}
+          onChange={(e) => setForm({ ...form, assigned_officer: e.target.value })}
+          placeholder={pickLang(lang, 'නිලධාරියාගේ නම...', 'அலுவலர் பெயர்...', 'Subject officer name...')}
+          className={inputCls}
+        />
+        <datalist id="matara-officer-list">
+          {officerSuggestions.map((off) => (
+            <option key={off} value={off} />
+          ))}
+        </datalist>
+      </div>
+
+      {/* 7 Gazette Types Upload & Management */}
+      <div className="rounded-xl border border-violet-200/80 bg-violet-50/70 p-3 dark:border-amber-400/25 dark:bg-violet-950/50">
+        <p className="mb-2 text-[11px] font-bold text-violet-950 dark:text-amber-200">
+          {pickLang(
+            lang,
+            'ගැසට් පත්‍ර වර්ග 7 උඩුගත කිරීම, සංශෝධනය හා මුද්‍රණය (7 Gazette Categories)',
+            '7 வகையான வர்த்தமானி பதிவேற்றம் & திருத்தம்',
+            'Upload, Amend & Print Project Gazettes (7 Statutory Types)'
+          )}
+        </p>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div>
+            <label className={labelCls}>{pickLang(lang, 'ගැසට් වර්ගය', 'வர்த்தமானி வகை', 'Gazette Type')}</label>
+            <select
+              value={selectedGazetteType}
+              onChange={(e) => setSelectedGazetteType(e.target.value as GazetteCategoryCode)}
+              className={inputCls}
+            >
+              {GAZETTE_CATEGORY_OPTIONS.map((opt) => (
+                <option key={opt.code} value={opt.code}>
+                  {pickLang(lang, opt.si, opt.ta, opt.en)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>{pickLang(lang, 'ගැසට් අංකය (විකල්ප)', 'வர்த்தமானி எண்', 'Gazette No')}</label>
+            <input
+              value={uploadGazetteNo}
+              onChange={(e) => setUploadGazetteNo(e.target.value)}
+              placeholder="2345/12"
+              className={`${inputCls} font-mono`}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>{pickLang(lang, 'ගැසට් දිනය', 'வர்த்தமானி திகதி', 'Gazette Date')}</label>
+            <input
+              type="date"
+              value={uploadGazetteDate}
+              onChange={(e) => setUploadGazetteDate(e.target.value)}
+              className={inputCls}
+            />
+          </div>
         </div>
-        <div>
-          <label className={labelCls}>
-            {pickLang(lang, 'ගැසට් පත්‍රය උඩුගත කරන්න (Google Drive)', 'வர்த்தமானி பதிவேற்றம் (Drive)', 'Upload Project Gazette (Google Drive)')}
-          </label>
-          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-violet-400 bg-violet-50/70 px-3 py-2 text-xs font-semibold text-violet-900 hover:bg-violet-100 dark:border-amber-400/40 dark:bg-violet-950/60 dark:text-amber-200">
+        <div className="mt-2">
+          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-violet-400 bg-white/80 px-3 py-2 text-xs font-semibold text-violet-900 hover:bg-violet-100 dark:border-amber-400/40 dark:bg-violet-950/60 dark:text-amber-200">
             <Upload className="h-3.5 w-3.5" />
             <span>
               {uploadingGazette
                 ? pickLang(lang, 'උඩුගත වෙමින්...', 'பதிவேற்றப்படுகிறது...', 'Uploading Gazette...')
-                : pickLang(lang, 'PDF / රූප ගැසට් පත තෝරන්න', 'PDF / பட வர்த்தமானியைத் தேர்ந்தெடுக்கவும்', 'Select PDF or Image Gazette')}
+                : pickLang(lang, 'තෝරාගත් වර්ගයේ PDF / රූප ගැසට්පත උඩුගත කරන්න', 'PDF / பட வர்த்தமானியைத் தேர்ந்தெடுக்கவும்', 'Select PDF or Image Gazette to Upload')}
             </span>
             <input
               type="file"
@@ -680,58 +841,201 @@ function ProjectForm({
             />
           </label>
         </div>
+
+        {(form.gazette_files || []).length > 0 && (
+          <div className="mt-2.5 space-y-1.5">
+            {(form.gazette_files || []).map((gf) => {
+              const catMeta = GAZETTE_CATEGORY_OPTIONS.find((c) => c.code === gf.gazette_type);
+              const isEditingThis = editingGazetteId === gf.id;
+              return (
+                <div key={gf.id} className="rounded-lg border border-violet-200/70 bg-white/85 px-2.5 py-2 text-xs dark:border-violet-700/60 dark:bg-violet-900/50">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                      <span className="rounded-md bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-900 dark:bg-violet-800 dark:text-amber-200">
+                        {catMeta ? pickLang(lang, catMeta.si, catMeta.ta, catMeta.en) : pickLang(lang, 'සාමාන්‍ය ගැසට්', 'பொது', 'General Gazette')}
+                      </span>
+                      {gf.gazette_no && <span className="font-mono text-[10px] text-slate-600 dark:text-slate-300">#{gf.gazette_no}</span>}
+                      {gf.is_amended && (
+                        <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">
+                          {pickLang(lang, 'සංශෝධිත', 'திருத்தப்பட்டது', 'Amended')}
+                        </span>
+                      )}
+                      <span className="truncate font-medium text-violet-950 dark:text-white">{gf.name}</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => printGazetteInModal(gf)}
+                        className="inline-flex items-center gap-1 font-semibold text-violet-700 hover:underline dark:text-amber-300"
+                      >
+                        <Printer className="h-3 w-3" />
+                        {pickLang(lang, 'බලන්න / මුද්‍රණය', 'பார் / அச்சிடு', 'View / Print')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isEditingThis) {
+                            setEditingGazetteId(null);
+                          } else {
+                            setEditingGazetteId(gf.id);
+                            setSelectedGazetteType((gf.gazette_type || '38a_proviso') as GazetteCategoryCode);
+                            setUploadGazetteNo(gf.gazette_no || '');
+                            setUploadGazetteDate(gf.gazette_date || new Date().toISOString().slice(0, 10));
+                            setAmendNoteInput(gf.amendment_note || '');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 font-semibold text-amber-700 hover:underline dark:text-amber-300"
+                      >
+                        <Edit3 className="h-3 w-3" />
+                        {pickLang(lang, 'සංශෝධනය', 'திருத்து', 'Amend')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((prev) => ({
+                            ...prev,
+                            gazette_files: (prev.gazette_files || []).filter((x) => x.id !== gf.id),
+                          }))
+                        }
+                        className="text-rose-600 hover:underline dark:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  {gf.amendment_note && (
+                    <p className="mt-1 text-[10px] text-amber-800 dark:text-amber-200">
+                      {pickLang(lang, 'සංශෝධන සටහන:', 'திருத்தக் குறிப்பு:', 'Amendment Note:')} {gf.amendment_note}
+                    </p>
+                  )}
+                  {isEditingThis && (
+                    <div className="mt-2 space-y-2 rounded-lg border border-amber-300/70 bg-amber-50/70 p-2 dark:border-amber-500/30 dark:bg-amber-950/30">
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        <select
+                          value={selectedGazetteType}
+                          onChange={(e) => setSelectedGazetteType(e.target.value as GazetteCategoryCode)}
+                          className={inputCls}
+                        >
+                          {GAZETTE_CATEGORY_OPTIONS.map((opt) => (
+                            <option key={opt.code} value={opt.code}>
+                              {pickLang(lang, opt.si, opt.ta, opt.en)}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          value={uploadGazetteNo}
+                          onChange={(e) => setUploadGazetteNo(e.target.value)}
+                          placeholder={pickLang(lang, 'නව ගැසට් අංකය', 'புதிய வர்த்தமானி எண்', 'Gazette No')}
+                          className={inputCls}
+                        />
+                        <input
+                          value={amendNoteInput}
+                          onChange={(e) => setAmendNoteInput(e.target.value)}
+                          placeholder={pickLang(lang, 'සංශෝධනයට හේතුව / සටහන', 'திருத்தக் குறிப்பு', 'Amendment note')}
+                          className={inputCls}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-violet-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-800">
+                          <Upload className="h-3 w-3" />
+                          <span>{pickLang(lang, 'නව ගොනුවක් මගින් ප්‍රතිස්ථාපනය කරන්න', 'புதிய கோப்பால் மாற்று', 'Replace File')}</span>
+                          <input
+                            type="file"
+                            accept=".pdf,image/*"
+                            onChange={(e) => void handleGazetteFileSelect(e, gf.id)}
+                            className="hidden"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForm((prev) => ({
+                              ...prev,
+                              gazette_files: (prev.gazette_files || []).map((x) =>
+                                x.id === gf.id
+                                  ? {
+                                      ...x,
+                                      gazette_type: selectedGazetteType,
+                                      gazette_no: uploadGazetteNo.trim(),
+                                      gazette_date: uploadGazetteDate,
+                                      is_amended: true,
+                                      amendment_note: amendNoteInput.trim() || 'විස්තර සංශෝධනය කරන ලදී',
+                                      amended_at: new Date().toISOString().slice(0, 10),
+                                      amended_by: currentOfficerName,
+                                    }
+                                  : x
+                              ),
+                            }));
+                            setEditingGazetteId(null);
+                          }}
+                          className="rounded-lg bg-amber-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-700"
+                        >
+                          {pickLang(lang, 'සංශෝධන සුරකින්න', 'திருத்தத்தைச் சேமி', 'Apply Amendment')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {(form.gazette_files || []).length > 0 && (
-        <div className="rounded-xl border border-violet-200 bg-violet-50/60 p-2.5 dark:border-amber-400/20 dark:bg-violet-950/50">
-          <p className="mb-1.5 text-[11px] font-bold text-violet-900 dark:text-amber-200">
-            {pickLang(lang, 'ඇමුණු ගැසට් පත්‍ර (Project Gazettes)', 'இணைக்கப்பட்ட வர்த்தமானிகள்', 'Attached Project Gazettes')}
-          </p>
-          <div className="space-y-1.5">
-            {(form.gazette_files || []).map((gf) => (
-              <div key={gf.id} className="flex items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5 text-xs dark:bg-violet-900/50">
-                <span className="flex min-w-0 items-center gap-1.5 font-medium text-violet-950 dark:text-white">
-                  <FileText className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                  <span className="truncate">{gf.name}</span>
-                </span>
-                <div className="flex items-center gap-2 shrink-0">
-                  {gf.url ? (
-                    <a
-                      href={gf.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-semibold text-violet-700 hover:underline dark:text-amber-300"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      {pickLang(lang, 'බලන්න', 'பார்', 'View')}
-                    </a>
-                  ) : gf.previewDataUrl && onPreviewGazette ? (
-                    <button
-                      type="button"
-                      onClick={() => onPreviewGazette(gf, form)}
-                      className="font-semibold text-violet-700 hover:underline dark:text-amber-300"
-                    >
-                      {pickLang(lang, 'බලන්න', 'பார்', 'View')}
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setForm((prev) => ({
-                        ...prev,
-                        gazette_files: (prev.gazette_files || []).filter((x) => x.id !== gf.id),
-                      }))
-                    }
-                    className="text-rose-600 hover:underline dark:text-rose-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+      {/* Completed Project Record Room Archiving */}
+      <div className="rounded-xl border border-emerald-300/80 bg-emerald-50/70 p-3 dark:border-emerald-500/30 dark:bg-emerald-950/40">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-emerald-950 dark:text-emerald-200">
+            <input
+              type="checkbox"
+              checked={Boolean(form.is_archived_to_record_room)}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  is_archived_to_record_room: e.target.checked,
+                  record_room_archived_date:
+                    e.target.checked && !form.record_room_archived_date
+                      ? new Date().toISOString().slice(0, 10)
+                      : form.record_room_archived_date,
+                })
+              }
+              className="h-4 w-4 rounded accent-emerald-600"
+            />
+            {pickLang(
+              lang,
+              'සියලු වැඩ අවසන් ගොනු · Record Room වෙත යොමු කළා',
+              'அனைத்து பணிகளும் முடிந்த கோப்புகள் · Record Room',
+              'All Work Completed · Archived to Record Room'
+            )}
+          </label>
+          <span className="font-mono text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+            {form.project_code} · {form.project_name || '—'}
+          </span>
         </div>
-      )}
+        {form.is_archived_to_record_room && (
+          <div className="mt-2.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className={labelCls}>{pickLang(lang, 'Record Room No.', 'Record Room இல.', 'Record Room No.')}</label>
+              <input
+                value={form.record_room_no || ''}
+                onChange={(e) => setForm({ ...form, record_room_no: e.target.value })}
+                placeholder="RR-2026-045"
+                className={`${inputCls} font-mono`}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>{pickLang(lang, 'Record Room දැමූ දිනය', 'Record Room வைத்த திகதி', 'Record Room Archived Date')}</label>
+              <input
+                type="date"
+                value={form.record_room_archived_date || ''}
+                onChange={(e) => setForm({ ...form, record_room_archived_date: e.target.value })}
+                className={inputCls}
+              />
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="flex justify-end gap-2 pt-2">
         <button
@@ -764,6 +1068,8 @@ function ParcelForm({
   customStatuses,
   onAddCustomGnDivision,
   onAddCustomStatus,
+  onUploadParcelAttachment,
+  onPreviewAttachment,
   onCancel,
   onSave,
 }: {
@@ -776,6 +1082,12 @@ function ParcelForm({
   customStatuses: BI13StatusOption[];
   onAddCustomGnDivision: (name: string) => void;
   onAddCustomStatus: (opt: BI13StatusOption) => void;
+  onUploadParcelAttachment?: (
+    parcelId: string,
+    docType: 'state_reg' | 'sec44_letter',
+    file: File
+  ) => Promise<UploadedDocAttachment | null>;
+  onPreviewAttachment?: (title: string, att: UploadedDocAttachment) => void;
   onCancel: () => void;
   onSave: (p: LandParcel) => void;
 }) {
@@ -799,6 +1111,19 @@ function ParcelForm({
           ...initial,
           parcel_id: initial.parcel_id || initial.id,
           project_code: initial.project_code || defaultProject?.project_code || '',
+          land_name: initial.land_name || '',
+          status_pause_reason: initial.status_pause_reason || '',
+          has_court_case: Boolean(initial.has_court_case),
+          court_case_no: initial.court_case_no || '',
+          court_case_filing_method: initial.court_case_filing_method || '',
+          court_case_filing_other: initial.court_case_filing_other || '',
+          court_case_status: initial.court_case_status || '',
+          court_case_closed: Boolean(initial.court_case_closed),
+          court_case_closed_date: initial.court_case_closed_date || '',
+          court_case_reopened_date: initial.court_case_reopened_date || '',
+          state_land_handed_over: Boolean(initial.state_land_handed_over),
+          state_land_handover_subject: initial.state_land_handover_subject || '',
+          state_land_handover_date: initial.state_land_handover_date || '',
           sub_status: initial.sub_status || initialMatchedSub?.subStatusSi || '',
           podu_status: initial.podu_status || resolveParcelPoduStatus(initial, customStatuses),
           allowed_days: initial.allowed_days || initialMatchedSub?.allowedDays || 14,
@@ -818,6 +1143,7 @@ function ParcelForm({
           project_id: parentProjectId || defaultProject?.id || '',
           project_code: defaultProject?.project_code || '',
           lotNo: extractLotSuffix(initialAutoParcelId),
+          land_name: '',
           block: '',
           surveyPlan: '',
           village: defaultProject?.gn_division || '',
@@ -827,6 +1153,18 @@ function ParcelForm({
           acquisition_reference: defaultProject?.acquisition_ref || '',
           current_status: '03_SECTION_2',
           status_date: new Date().toISOString().slice(0, 10),
+          status_pause_reason: '',
+          has_court_case: false,
+          court_case_no: '',
+          court_case_filing_method: '',
+          court_case_filing_other: '',
+          court_case_status: '',
+          court_case_closed: false,
+          court_case_closed_date: '',
+          court_case_reopened_date: '',
+          state_land_handed_over: false,
+          state_land_handover_subject: '',
+          state_land_handover_date: '',
           created_at: new Date().toISOString(),
           gazette_reference_no: defaultProject?.gazette_number || '',
           preliminary_plan_no: '',
@@ -843,6 +1181,7 @@ function ParcelForm({
           period_label: BI13_SUB_STATUSES[0].periodLabelSi,
         }
   );
+  const [uploadingParcelDoc, setUploadingParcelDoc] = useState<'state_reg' | 'sec44_letter' | null>(null);
 
   // New Custom Status Builder state
   const [showAddStatus, setShowAddStatus] = useState(false);
@@ -928,6 +1267,45 @@ function ParcelForm({
     setShowAddStatus(false);
   };
 
+  const handleParcelAttachmentUpload = async (
+    docType: 'state_reg' | 'sec44_letter',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingParcelDoc(docType);
+    try {
+      let att: UploadedDocAttachment | null = null;
+      if (onUploadParcelAttachment) {
+        att = await onUploadParcelAttachment(form.parcel_id || form.id, docType, file);
+      }
+      if (!att) {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(file);
+        });
+        att = {
+          id: `DOC-${Date.now()}`,
+          name: file.name,
+          mimeType: file.type || 'application/pdf',
+          previewDataUrl: dataUrl,
+          uploadedAt: new Date().toISOString().slice(0, 10),
+          uploadedBy: 'Subject Officer',
+        };
+      }
+      setForm((prev) =>
+        docType === 'state_reg'
+          ? { ...prev, state_registration_form: att || undefined }
+          : { ...prev, sec44_institution_letter: att || undefined }
+      );
+    } finally {
+      setUploadingParcelDoc(null);
+      e.target.value = '';
+    }
+  };
+
   return (
     <form
       onSubmit={(e) => {
@@ -985,10 +1363,19 @@ function ParcelForm({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
         <div>
           <label className={labelCls}>{pickLang(lang, 'කැබලි අංකය (Lot)', 'துண்டு (Lot No)', 'Lot No')}</label>
           <input required value={form.lotNo} onChange={(e) => setForm({ ...form, lotNo: e.target.value })} className={inputCls} />
+        </div>
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'ඉඩමේ නම (Land Name)', 'காணியின் பெயர்', 'Land Name')}</label>
+          <input
+            value={form.land_name || ''}
+            onChange={(e) => setForm({ ...form, land_name: e.target.value })}
+            placeholder={pickLang(lang, 'උදා: ගොඩගම වත්ත', 'காணிப் பெயர்...', 'Land name...')}
+            className={inputCls}
+          />
         </div>
         <div>
           <label className={labelCls}>{pickLang(lang, 'ඉඩමේ ප්‍රමාණය', 'காணி அளவு', 'Land Extent (e.g. 0A-0R-14.5P)')}</label>
@@ -1278,6 +1665,261 @@ function ParcelForm({
         <div>
           <label className={labelCls}>{pickLang(lang, 'තත්ත්ව දිනය', 'நிலைத் திகதி', 'Status Date')}</label>
           <input type="date" value={form.status_date} onChange={(e) => setForm({ ...form, status_date: e.target.value })} className={inputCls} />
+        </div>
+      </div>
+
+      {/* Reason for Pause / Delay at Current Status */}
+      <div>
+        <label className={labelCls}>
+          {pickLang(lang, 'වත්මන් තත්ත්වයේ නැවතී තිබීමට හේතුව (Pause Reason)', 'தற்போதைய நிலையில் தாமதமாகக் காரணம்', 'Reason Held / Paused at Current Status')}
+        </label>
+        <input
+          value={form.status_pause_reason || ''}
+          onChange={(e) => setForm({ ...form, status_pause_reason: e.target.value })}
+          placeholder={pickLang(lang, 'තත්ත්වය නැවතී ඇත්නම් හේතුව සඳහන් කරන්න...', 'காரணம் இருப்பின் குறிப்பிடவும்...', 'Specify reason if paused or delayed...')}
+          className={inputCls}
+        />
+      </div>
+
+      {/* Litigation / Court Case Management */}
+      <div className="rounded-xl border border-rose-200/80 bg-rose-50/60 p-3 dark:border-rose-500/30 dark:bg-rose-950/35">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-rose-950 dark:text-rose-200">
+            <input
+              type="checkbox"
+              checked={Boolean(form.has_court_case)}
+              onChange={(e) => setForm({ ...form, has_court_case: e.target.checked })}
+              className="h-4 w-4 rounded accent-rose-600"
+            />
+            {pickLang(lang, 'නඩුවක් පවතී (Court Case / Litigation)', 'வழக்கு உள்ளது', 'Active / Recorded Court Case')}
+          </label>
+          {form.has_court_case && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                  form.court_case_closed
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
+                    : 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200'
+                }`}
+              >
+                {form.court_case_closed
+                  ? pickLang(lang, `නඩුව අවසන් (${form.court_case_closed_date || ''})`, 'வழக்கு முடிந்தது', 'Case Closed')
+                  : pickLang(lang, 'නඩුව ක්‍රියාත්මකයි', 'வழக்கு நிலுவையில்', 'Case Open / Active')}
+              </span>
+              {!form.court_case_closed ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setForm({
+                      ...form,
+                      court_case_closed: true,
+                      court_case_closed_date: new Date().toISOString().slice(0, 10),
+                      court_case_status: form.court_case_status || 'නඩුව අවසන් කරන ලදී',
+                    })
+                  }
+                  className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+                >
+                  {pickLang(lang, 'නඩුව අවසන් කිරීම', 'வழக்கை முடி', 'Close Case')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setForm({
+                      ...form,
+                      court_case_closed: false,
+                      court_case_reopened_date: new Date().toISOString().slice(0, 10),
+                    })
+                  }
+                  className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-700"
+                >
+                  {pickLang(lang, 'නඩුව නැවත ඇරඹීම', 'வழக்கை மீண்டும் திற', 'Reopen Case')}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        {form.has_court_case && (
+          <div className="mt-2.5 space-y-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <div>
+                <label className={labelCls}>{pickLang(lang, 'නඩු අංකය', 'வழக்கு எண்', 'Case Number')}</label>
+                <input
+                  value={form.court_case_no || ''}
+                  onChange={(e) => setForm({ ...form, court_case_no: e.target.value })}
+                  placeholder="DC / HC / SC ..."
+                  className={`${inputCls} font-mono`}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>{pickLang(lang, 'නඩුව ගොනු කළ ක්‍රමවේදය', 'வழக்கு தாக்கல் முறை', 'Filing Method')}</label>
+                <select
+                  value={form.court_case_filing_method || ''}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      court_case_filing_method: e.target.value as LandParcel['court_case_filing_method'],
+                    })
+                  }
+                  className={inputCls}
+                >
+                  <option value="">— {pickLang(lang, 'තෝරන්න', 'தேர்ந்தெடுக்கவும்', 'Select')} —</option>
+                  <option value="sec_33">33 වගන්තිය යටතේ</option>
+                  <option value="sec_10_1_b_ag">10(1)(b) වගන්තිය යටතේ නීතිපති</option>
+                  <option value="other">{pickLang(lang, 'වෙනත් (ටයිප් කරන්න)', 'ஏனையவை', 'Other (Type)')}</option>
+                </select>
+              </div>
+              <div>
+                <label className={labelCls}>{pickLang(lang, 'නඩුවේ තත්ත්වය', 'வழக்கின் நிலை', 'Court Case Status')}</label>
+                <input
+                  value={form.court_case_status || ''}
+                  onChange={(e) => setForm({ ...form, court_case_status: e.target.value })}
+                  placeholder={pickLang(lang, 'වත්මන් තත්ත්වය ටයිප් කරන්න...', 'நிலை...', 'Type current case status...')}
+                  className={inputCls}
+                />
+              </div>
+            </div>
+            {form.court_case_filing_method === 'other' && (
+              <div>
+                <label className={labelCls}>{pickLang(lang, 'වෙනත් ක්‍රමවේදය සඳහන් කරන්න', 'ஏனைய முறை விபரம்', 'Specify Filing Method')}</label>
+                <input
+                  value={form.court_case_filing_other || ''}
+                  onChange={(e) => setForm({ ...form, court_case_filing_other: e.target.value })}
+                  className={inputCls}
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* State Land Handover to Relevant Subject */}
+      <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/60 p-3 dark:border-indigo-500/30 dark:bg-indigo-950/35">
+        <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-indigo-950 dark:text-indigo-200">
+          <input
+            type="checkbox"
+            checked={Boolean(form.state_land_handed_over)}
+            onChange={(e) =>
+              setForm({
+                ...form,
+                state_land_handed_over: e.target.checked,
+                state_land_handover_date:
+                  e.target.checked && !form.state_land_handover_date
+                    ? new Date().toISOString().slice(0, 10)
+                    : form.state_land_handover_date,
+              })
+            }
+            className="h-4 w-4 rounded accent-indigo-600"
+          />
+          {pickLang(
+            lang,
+            'රජයේ ඉඩම් පැවරීම අදාළ විෂයට භාර දී ඇත',
+            'அரச காணி ஒப்படைப்பு உரிய விடயத்திற்கு ஒப்படைக்கப்பட்டது',
+            'State Land Handover Handed Over to Relevant Subject'
+          )}
+        </label>
+        {form.state_land_handed_over && (
+          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div>
+              <label className={labelCls}>{pickLang(lang, 'භාර දුන් විෂය / නිලධාරියා', 'ஒப்படைக்கப்பட்ட விடயம்', 'Handed Over Subject / Officer')}</label>
+              <input
+                value={form.state_land_handover_subject || ''}
+                onChange={(e) => setForm({ ...form, state_land_handover_subject: e.target.value })}
+                placeholder={pickLang(lang, 'උදා: රජයේ ඉඩම් විෂය / පරිපාලන ග්‍රාම නිලධාරී', 'விடயம்...', 'Subject / Branch...')}
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>{pickLang(lang, 'භාර දුන් දිනය', 'ஒப்படைத்த திகதி', 'Handover Date')}</label>
+              <input
+                type="date"
+                value={form.state_land_handover_date || ''}
+                onChange={(e) => setForm({ ...form, state_land_handover_date: e.target.value })}
+                className={inputCls}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Returned State Registration Form & Section 44 Institution Letter Uploads */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="rounded-xl border border-violet-200/80 bg-violet-50/60 p-2.5 dark:border-violet-700/60 dark:bg-violet-950/40">
+          <p className="mb-1.5 text-[11px] font-bold text-violet-950 dark:text-amber-200">
+            {pickLang(lang, 'රජයේ අයිතිය ලියාපදිංචි ආකෘති පත්‍රය', 'அரச உரிமைப் பதிவுப் படிவம்', 'Returned State Title Registration Form')}
+          </p>
+          {form.state_registration_form ? (
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-white/85 px-2 py-1.5 text-xs dark:bg-violet-900/50">
+              <span className="truncate font-medium text-violet-950 dark:text-white">{form.state_registration_form.name}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {(form.state_registration_form.previewDataUrl || form.state_registration_form.url) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onPreviewAttachment && form.state_registration_form) {
+                        onPreviewAttachment('රජයේ අයිතිය ලියාපදිංචි ආකෘති පත්‍රය', form.state_registration_form);
+                      }
+                    }}
+                    className="font-semibold text-violet-700 hover:underline dark:text-amber-300"
+                  >
+                    {pickLang(lang, 'බලන්න', 'பார்', 'View')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, state_registration_form: undefined })}
+                  className="text-rose-600"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-dashed border-violet-400 bg-white/70 px-2.5 py-2 text-[11px] font-semibold text-violet-900 hover:bg-violet-100 dark:border-amber-400/40 dark:bg-violet-900/40 dark:text-amber-200">
+              <Upload className="h-3.5 w-3.5" />
+              <span>{uploadingParcelDoc === 'state_reg' ? 'Uploading...' : pickLang(lang, 'ආකෘති පත්‍රය Upload කරන්න', 'படிவத்தைப் பதிவேற்று', 'Upload Registration Form')}</span>
+              <input type="file" accept=".pdf,image/*" onChange={(e) => void handleParcelAttachmentUpload('state_reg', e)} className="hidden" />
+            </label>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-violet-200/80 bg-violet-50/60 p-2.5 dark:border-violet-700/60 dark:bg-violet-950/40">
+          <p className="mb-1.5 text-[11px] font-bold text-violet-950 dark:text-amber-200">
+            {pickLang(lang, '44 වගන්තිය යටතේ ආයතනයෙන් ලැබෙන ලිපිය', 'பிரிவு 44 நிறுவனக் கடிதம்', 'Returned Sec 44 Institutional Letter')}
+          </p>
+          {form.sec44_institution_letter ? (
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-white/85 px-2 py-1.5 text-xs dark:bg-violet-900/50">
+              <span className="truncate font-medium text-violet-950 dark:text-white">{form.sec44_institution_letter.name}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {(form.sec44_institution_letter.previewDataUrl || form.sec44_institution_letter.url) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onPreviewAttachment && form.sec44_institution_letter) {
+                        onPreviewAttachment('44 වගන්තිය යටතේ ආයතනයෙන් ලැබෙන ලිපිය', form.sec44_institution_letter);
+                      }
+                    }}
+                    className="font-semibold text-violet-700 hover:underline dark:text-amber-300"
+                  >
+                    {pickLang(lang, 'බලන්න', 'பார்', 'View')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, sec44_institution_letter: undefined })}
+                  className="text-rose-600"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-dashed border-violet-400 bg-white/70 px-2.5 py-2 text-[11px] font-semibold text-violet-900 hover:bg-violet-100 dark:border-amber-400/40 dark:bg-violet-900/40 dark:text-amber-200">
+              <Upload className="h-3.5 w-3.5" />
+              <span>{uploadingParcelDoc === 'sec44_letter' ? 'Uploading...' : pickLang(lang, 'ආයතන ලිපිය Upload කරන්න', 'நிறுவனக் கடிதம் பதிவேற்று', 'Upload Sec 44 Letter')}</span>
+              <input type="file" accept=".pdf,image/*" onChange={(e) => void handleParcelAttachmentUpload('sec44_letter', e)} className="hidden" />
+            </label>
+          )}
         </div>
       </div>
 
@@ -1647,11 +2289,25 @@ function CompensationForm({
   const initialParcel = dataset.land_parcel.find((p) => p.id === parcelId);
   const initialProject = dataset.Land_projects.find((pr) => pr.id === initialParcel?.project_id);
   const parcelPersons = dataset.Land_person.filter((per) => per.parcel_id === parcelId);
+
+  const computeCompTotal = (c: LandCompensation): number =>
+    Number(c.land_value || 0) +
+    Number(c.building_value || 0) +
+    Number(c.crop_value || 0) +
+    Number(c.other_approved || 0) +
+    Number(c.statutory_compensation || 0) +
+    Number(c.regulation_2008_allowance || 0) +
+    Number(c.development_value || 0) +
+    Number(c.rent_act_amount || 0) +
+    Number(c.leasehold_right || 0) +
+    Number(c.unclaimed_nominal_value || 0) +
+    Number(c.complete_compensation || 0);
+
   const buildCompensationBaselineNote = (c: LandCompensation): string => {
-    const total = c.compensation_amount || c.land_value + c.building_value + c.crop_value + c.other_approved;
+    const total = c.compensation_amount || computeCompTotal(c);
     const statusText = formatOptionByLang(c.current_status, COMPENSATION_STATUS_OPTIONS, lang);
     if (lang === 'si') {
-      return `ඉඩම: LKR ${c.land_value.toLocaleString()}, ගොඩනැගිලි: LKR ${c.building_value.toLocaleString()}, බෝග: LKR ${c.crop_value.toLocaleString()}, වෙනත්: LKR ${c.other_approved.toLocaleString()} | මුළු වන්දිය: LKR ${total.toLocaleString()} | තත්ත්වය: ${statusText}${c.voucher_number ? ` | වවුචරය: ${c.voucher_number}` : ''}${c.payment_date ? ` | ගෙවූ දිනය: ${c.payment_date}` : ''}`;
+      return `ඉඩම: LKR ${c.land_value.toLocaleString()}, ගොඩනැගිලි: LKR ${c.building_value.toLocaleString()}, බෝග: LKR ${c.crop_value.toLocaleString()}, වෙනත්: LKR ${c.other_approved.toLocaleString()}, ව්‍යවස්ථාපිත: LKR ${(c.statutory_compensation || 0).toLocaleString()}, 2008 රෙගුලාසි: LKR ${(c.regulation_2008_allowance || 0).toLocaleString()}, සංවර්ධන: LKR ${(c.development_value || 0).toLocaleString()}, කුලී පනත: LKR ${(c.rent_act_amount || 0).toLocaleString()}, බදු: LKR ${(c.leasehold_right || 0).toLocaleString()}, හිමිකම් නොකී: LKR ${(c.unclaimed_nominal_value || 0).toLocaleString()}, සම්පූර්ණ වන්දි: LKR ${(c.complete_compensation || 0).toLocaleString()} | මුළු වන්දිය: LKR ${total.toLocaleString()} | තත්ත්වය: ${statusText}${c.voucher_number ? ` | වවුචරය: ${c.voucher_number}` : ''}${c.payment_date ? ` | ගෙවූ දිනය: ${c.payment_date}` : ''}`;
     }
     return `Land: LKR ${c.land_value.toLocaleString()}, Building: LKR ${c.building_value.toLocaleString()}, Crop: LKR ${c.crop_value.toLocaleString()}, Other: LKR ${c.other_approved.toLocaleString()} | Total: LKR ${total.toLocaleString()} | Status: ${statusText}${c.voucher_number ? ` | Voucher: ${c.voucher_number}` : ''}${c.payment_date ? ` | Paid: ${c.payment_date}` : ''}`;
   };
@@ -1663,6 +2319,13 @@ function CompensationForm({
         project_code: initial.project_code || initialParcel?.project_code || initialProject?.project_code || '',
         project_name: initial.project_name || initialProject?.project_name || '',
         personal_id: initial.personal_id || parcelPersons[0]?.personal_id || initial.person_id,
+        statutory_compensation: initial.statutory_compensation ?? 0,
+        regulation_2008_allowance: initial.regulation_2008_allowance ?? 0,
+        development_value: initial.development_value ?? 0,
+        rent_act_amount: initial.rent_act_amount ?? 0,
+        leasehold_right: initial.leasehold_right ?? 0,
+        unclaimed_nominal_value: initial.unclaimed_nominal_value ?? 0,
+        complete_compensation: initial.complete_compensation ?? 0,
       };
     }
     const blank: LandCompensation = {
@@ -1684,6 +2347,13 @@ function CompensationForm({
       building_value: 0,
       crop_value: 0,
       other_approved: 0,
+      statutory_compensation: 0,
+      regulation_2008_allowance: 0,
+      development_value: 0,
+      rent_act_amount: 0,
+      leasehold_right: 0,
+      unclaimed_nominal_value: 0,
+      complete_compensation: 0,
     };
     return blank;
   });
@@ -1695,6 +2365,12 @@ function CompensationForm({
     } else {
       setForm(next);
     }
+  };
+
+  const updateCompNumericField = (field: keyof LandCompensation, val: number) => {
+    const nextDraft = { ...form, [field]: val };
+    const total = computeCompTotal(nextDraft);
+    updateCompWithNotes({ ...nextDraft, compensation_amount: total });
   };
 
   const compStatusChoices = useMemo(() => {
@@ -1730,7 +2406,7 @@ function CompensationForm({
     return match ? match.code : raw;
   }, [form.current_status]);
 
-  const autoSum = form.land_value + form.building_value + form.crop_value + form.other_approved;
+  const autoSum = computeCompTotal(form);
 
   return (
     <form
@@ -1807,55 +2483,47 @@ function CompensationForm({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div>
           <label className={labelCls}>{pickLang(lang, 'ඉඩම් වටිනාකම', 'காணி மதிப்பு', 'Land Value (LKR)')}</label>
-          <input
-            type="number"
-            min={0}
-            value={form.land_value}
-            onChange={(e) => {
-              const v = Number(e.target.value || 0);
-              updateCompWithNotes({ ...form, land_value: v, compensation_amount: v + form.building_value + form.crop_value + form.other_approved });
-            }}
-            className={`${inputCls} font-mono`}
-          />
+          <input type="number" min={0} value={form.land_value} onChange={(e) => updateCompNumericField('land_value', Number(e.target.value || 0))} className={`${inputCls} font-mono`} />
         </div>
         <div>
           <label className={labelCls}>{pickLang(lang, 'ගොඩනැගිලි', 'கட்டிடம்', 'Building Value')}</label>
-          <input
-            type="number"
-            min={0}
-            value={form.building_value}
-            onChange={(e) => {
-              const v = Number(e.target.value || 0);
-              updateCompWithNotes({ ...form, building_value: v, compensation_amount: form.land_value + v + form.crop_value + form.other_approved });
-            }}
-            className={`${inputCls} font-mono`}
-          />
+          <input type="number" min={0} value={form.building_value} onChange={(e) => updateCompNumericField('building_value', Number(e.target.value || 0))} className={`${inputCls} font-mono`} />
         </div>
         <div>
           <label className={labelCls}>{pickLang(lang, 'බෝග හා ගස්', 'பயிர் மதிப்பு', 'Crop Value')}</label>
-          <input
-            type="number"
-            min={0}
-            value={form.crop_value}
-            onChange={(e) => {
-              const v = Number(e.target.value || 0);
-              updateCompWithNotes({ ...form, crop_value: v, compensation_amount: form.land_value + form.building_value + v + form.other_approved });
-            }}
-            className={`${inputCls} font-mono`}
-          />
+          <input type="number" min={0} value={form.crop_value} onChange={(e) => updateCompNumericField('crop_value', Number(e.target.value || 0))} className={`${inputCls} font-mono`} />
         </div>
         <div>
           <label className={labelCls}>{pickLang(lang, 'වෙනත් අනුමත', 'ஏனையவை', 'Other Approved')}</label>
-          <input
-            type="number"
-            min={0}
-            value={form.other_approved}
-            onChange={(e) => {
-              const v = Number(e.target.value || 0);
-              updateCompWithNotes({ ...form, other_approved: v, compensation_amount: form.land_value + form.building_value + form.crop_value + v });
-            }}
-            className={`${inputCls} font-mono`}
-          />
+          <input type="number" min={0} value={form.other_approved} onChange={(e) => updateCompNumericField('other_approved', Number(e.target.value || 0))} className={`${inputCls} font-mono`} />
+        </div>
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'ව්‍යවස්ථාපිත වන්දි', 'சட்ட நட்டஈடு', 'Statutory Compensation')}</label>
+          <input type="number" min={0} value={form.statutory_compensation ?? 0} onChange={(e) => updateCompNumericField('statutory_compensation', Number(e.target.value || 0))} className={`${inputCls} font-mono`} />
+        </div>
+        <div>
+          <label className={labelCls}>{pickLang(lang, '2008 රෙගුලාසි අමතර වන්දි', '2008 ஒழுங்குமுறை மேலதிக நட்டஈடு', '2008 Regulation Allowance')}</label>
+          <input type="number" min={0} value={form.regulation_2008_allowance ?? 0} onChange={(e) => updateCompNumericField('regulation_2008_allowance', Number(e.target.value || 0))} className={`${inputCls} font-mono`} />
+        </div>
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'සංවර්ධන වටිනාකම', 'அபிவிருத்தி மதிப்பு', 'Development Value')}</label>
+          <input type="number" min={0} value={form.development_value ?? 0} onChange={(e) => updateCompNumericField('development_value', Number(e.target.value || 0))} className={`${inputCls} font-mono`} />
+        </div>
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'කුලී පනත අනුව', 'வாடகைச் சட்டப்படி', 'Rent Act Amount')}</label>
+          <input type="number" min={0} value={form.rent_act_amount ?? 0} onChange={(e) => updateCompNumericField('rent_act_amount', Number(e.target.value || 0))} className={`${inputCls} font-mono`} />
+        </div>
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'බදු අයිතිය', 'குத்தகை உரிமை', 'Leasehold Right')}</label>
+          <input type="number" min={0} value={form.leasehold_right ?? 0} onChange={(e) => updateCompNumericField('leasehold_right', Number(e.target.value || 0))} className={`${inputCls} font-mono`} />
+        </div>
+        <div>
+          <label className={labelCls}>{pickLang(lang, 'හිමිකම් නොකී කොටසේ නාමික අගය', 'உரிமை கோராத பெயரளவு மதிப்பு', 'Unclaimed Nominal Value')}</label>
+          <input type="number" min={0} value={form.unclaimed_nominal_value ?? 0} onChange={(e) => updateCompNumericField('unclaimed_nominal_value', Number(e.target.value || 0))} className={`${inputCls} font-mono`} />
+        </div>
+        <div className="sm:col-span-2">
+          <label className={labelCls}>{pickLang(lang, 'සම්පූර්ණ වන්දි', 'முழுமையான நட்டஈடு', 'Complete Compensation')}</label>
+          <input type="number" min={0} value={form.complete_compensation ?? 0} onChange={(e) => updateCompNumericField('complete_compensation', Number(e.target.value || 0))} className={`${inputCls} font-mono`} />
         </div>
       </div>
 
@@ -2174,7 +2842,7 @@ function InterestForm({
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
-          <label className={labelCls}>{pickLang(lang, 'සිට / තක්සේරු දිනය', 'தொடக்கம்', 'Period From / Valuation Date')}</label>
+          <label className={labelCls}>{pickLang(lang, '38(a) අතුරු විධාන නිකුත් කළ දිනය', '38(a) இடைக்கால ஆணைத் திகதி', '38(a) Proviso Issue Date')}</label>
           <input
             type="date"
             value={form.interest_period_from}
@@ -2183,7 +2851,7 @@ function InterestForm({
           />
         </div>
         <div>
-          <label className={labelCls}>{pickLang(lang, 'දක්වා (දිනය)', 'முடிவு', 'Period To')}</label>
+          <label className={labelCls}>{pickLang(lang, 'වන්දි මුදල් ගෙවූ දිනය', 'நட்டஈடு செலுத்திய திகதி', 'Compensation Paid Date')}</label>
           <input
             type="date"
             value={form.interest_period_to}
@@ -2192,14 +2860,23 @@ function InterestForm({
           />
         </div>
         <div>
-          <label className={labelCls}>{pickLang(lang, 'පොලී අනුපාතය (%)', 'வட்டி வீதம் (%)', 'Annual Rate (%)')}</label>
-          <input
-            type="number"
-            step="0.1"
-            value={form.interest_rate}
-            onChange={(e) => setForm({ ...form, interest_rate: Number(e.target.value || 0) })}
-            className={`${inputCls} font-mono`}
-          />
+          <label className={labelCls}>{pickLang(lang, 'පොලී අනුපාතය (7% හෝ 3%)', 'வட்டி வீதம் (7% அல்லது 3%)', 'Interest Rate (7% or 3%)')}</label>
+          <div className="grid grid-cols-2 gap-1.5">
+            {[7, 3].map((rateOpt) => (
+              <button
+                key={rateOpt}
+                type="button"
+                onClick={() => setForm({ ...form, interest_rate: rateOpt })}
+                className={`rounded-xl border px-3 py-2 font-mono text-xs font-bold transition ${
+                  Number(form.interest_rate) === rateOpt
+                    ? 'border-amber-500 bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow'
+                    : 'border-violet-200 bg-white text-violet-900 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-950/60 dark:text-violet-200'
+                }`}
+              >
+                {rateOpt}%
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

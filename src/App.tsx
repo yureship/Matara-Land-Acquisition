@@ -96,6 +96,7 @@ import {
   ACQUISITION_STAGES,
   BI13_SUB_STATUSES,
   COMPENSATION_STATUS_OPTIONS,
+  GAZETTE_CATEGORY_OPTIONS,
   INTEREST_STATUS_OPTIONS,
   OWNERSHIP_TYPE_OPTIONS,
   PERSON_STATUS_OPTIONS,
@@ -116,6 +117,7 @@ import {
   type BI13StatusOption,
   type CitizenSubmission,
   type DriveMediaItem,
+  type GazetteCategoryCode,
   type IssuedDocumentRecord,
   type LandAcquisitionDataset,
   type LandCompensation,
@@ -133,6 +135,7 @@ import {
   type ProjectStatus,
   type StatusWorkflowAlert,
   type ThemeMode,
+  type UploadedDocAttachment,
   resolveOfficeSettings,
 } from './types/landAcquisition';
 import { buildFullDatasetWorkbook, downloadBlob } from './utils/excelExport';
@@ -207,6 +210,8 @@ export default function App() {
   const [crudModal, setCrudModal] = useState<CrudModalTarget | null>(null);
   const [noticePrintTarget, setNoticePrintTarget] = useState<{ parcel: LandParcel; person?: LandPerson | null } | null>(null);
   const [gazettePreviewTarget, setGazettePreviewTarget] = useState<{ file: ProjectGazetteFile; project: LandProject } | null>(null);
+  const [attachmentPreviewTarget, setAttachmentPreviewTarget] = useState<{ title: string; attachment: UploadedDocAttachment } | null>(null);
+  const [dossierGazetteType, setDossierGazetteType] = useState<GazetteCategoryCode>('38a_proviso');
   const [editingIssuedDoc, setEditingIssuedDoc] = useState<IssuedDocumentRecord | null>(null);
   const [letterSeed, setLetterSeed] = useState<LetterComposerSeed | null>(null);
 
@@ -1037,13 +1042,64 @@ export default function App() {
       reader.readAsDataURL(file);
     });
 
+  const printAttachmentInIframe = (title: string, att: { name: string; mimeType?: string; url?: string; previewDataUrl?: string }) => {
+    const src = att.previewDataUrl || att.url || '';
+    if (!src) return;
+    const isImg = (att.mimeType || '').startsWith('image/');
+    const frame = document.createElement('iframe');
+    frame.style.position = 'fixed';
+    frame.style.right = '0';
+    frame.style.bottom = '0';
+    frame.style.width = '0';
+    frame.style.height = '0';
+    frame.style.border = '0';
+    document.body.appendChild(frame);
+    const doc = frame.contentDocument;
+    if (!doc) {
+      document.body.removeChild(frame);
+      return;
+    }
+    if (isImg) {
+      doc.open();
+      doc.write(`<!doctype html><html><head><title>${title}</title><style>@page{margin:10mm;}body{margin:0;text-align:center;font-family:sans-serif;}img{max-width:100%;max-height:95vh;}</style></head><body><img src="${src}" onload="window.focus();window.print();" /></body></html>`);
+      doc.close();
+      window.setTimeout(() => frame.remove(), 60000);
+    } else {
+      frame.src = src;
+      frame.onload = () => {
+        try {
+          frame.contentWindow?.focus();
+          frame.contentWindow?.print();
+        } catch {
+          // Cross-origin Drive PDF frames fallback: download button is available beside Print
+        }
+        window.setTimeout(() => frame.remove(), 60000);
+      };
+    }
+  };
+
   const handleUploadProjectGazette = async (
     project: LandProject,
-    file: File
+    file: File,
+    meta?: {
+      gazette_type?: GazetteCategoryCode;
+      gazette_no?: string;
+      gazette_date?: string;
+      is_amended?: boolean;
+      amendment_note?: string;
+    }
   ): Promise<ProjectGazetteFile | null> => {
     if (!canMutateData) return null;
     const nowIso = new Date().toISOString();
     const mimeType = file.type || 'application/pdf';
+    const metaFields: Partial<ProjectGazetteFile> = {
+      gazette_type: meta?.gazette_type || '38a_proviso',
+      gazette_no: meta?.gazette_no || project.gazette_number || '',
+      gazette_date: meta?.gazette_date || nowIso.slice(0, 10),
+      is_amended: meta?.is_amended || false,
+      amendment_note: meta?.amendment_note || '',
+      amended_at: meta?.is_amended ? nowIso.slice(0, 10) : undefined,
+    };
     try {
       if (workspaceToken) {
         let folders = driveFolders;
@@ -1069,6 +1125,7 @@ export default function App() {
           driveFileId: uploaded.id,
           uploadedAt: nowIso,
           uploadedBy: currentUser?.full_name || currentUser?.username || 'Subject Officer',
+          ...metaFields,
         };
       }
 
@@ -1089,6 +1146,7 @@ export default function App() {
           driveFileId: res.id,
           uploadedAt: nowIso,
           uploadedBy: currentUser?.full_name || currentUser?.username || 'Subject Officer',
+          ...metaFields,
         };
       }
 
@@ -1102,6 +1160,7 @@ export default function App() {
         previewDataUrl,
         uploadedAt: nowIso,
         uploadedBy: currentUser?.full_name || currentUser?.username || 'Subject Officer',
+        ...metaFields,
       };
     } catch (err) {
       try {
@@ -1117,6 +1176,7 @@ export default function App() {
           previewDataUrl,
           uploadedAt: nowIso,
           uploadedBy: currentUser?.full_name || currentUser?.username || 'Subject Officer',
+          ...metaFields,
         };
       } catch {
         setSheetSyncStatus(err instanceof Error ? err.message : 'Gazette upload failed');
@@ -1125,8 +1185,99 @@ export default function App() {
     }
   };
 
-  const handleQuickAttachGazetteToProject = async (project: LandProject, file: File) => {
-    const uploaded = await handleUploadProjectGazette(project, file);
+  const handleUploadParcelAttachment = async (
+    parcelId: string,
+    docType: 'state_reg' | 'sec44_letter',
+    file: File
+  ): Promise<UploadedDocAttachment | null> => {
+    if (!canMutateData) return null;
+    const nowIso = new Date().toISOString();
+    const mimeType = file.type || 'application/pdf';
+    const prefix = docType === 'state_reg' ? 'StateRegForm' : 'Sec44Letter';
+    try {
+      if (workspaceToken) {
+        let folders = driveFolders;
+        if (!folders) {
+          folders = await ensureDriveFolderStructure(workspaceToken, officeSettings.drive_root_folder_name);
+          setDriveFolders(folders);
+        }
+        const uploaded = await uploadFileToDriveFolder(
+          workspaceToken,
+          folders.gazettesFolderId,
+          `${parcelId}_${prefix}_${file.name}`,
+          mimeType,
+          file
+        );
+        const quota = await fetchDriveQuota(workspaceToken);
+        setDriveQuota(quota);
+        setSheetSyncStatus(`${prefix} uploaded to Drive (${uploaded.name})`);
+        return {
+          id: `ATT-${Date.now()}`,
+          name: file.name,
+          mimeType,
+          url: uploaded.webViewLink || `https://drive.google.com/file/d/${uploaded.id}/view`,
+          driveFileId: uploaded.id,
+          uploadedAt: nowIso,
+          uploadedBy: currentUser?.full_name || currentUser?.username || 'Subject Officer',
+        };
+      }
+
+      if (isValidAppsScriptUrl(gasUrlInput)) {
+        const res = await uploadMediaViaAppsScript(
+          gasUrlInput,
+          'survey_plan',
+          `${parcelId}_${prefix}_${file.name}`,
+          mimeType,
+          file
+        );
+        setSheetSyncStatus(`${prefix} uploaded to Drive (${file.name})`);
+        return {
+          id: `ATT-${Date.now()}`,
+          name: file.name,
+          mimeType,
+          url: res.url,
+          driveFileId: res.id,
+          uploadedAt: nowIso,
+          uploadedBy: currentUser?.full_name || currentUser?.username || 'Subject Officer',
+        };
+      }
+
+      const previewDataUrl = await readFileAsDataUrl(file);
+      setSheetSyncStatus(`${file.name} attached locally.`);
+      return {
+        id: `ATT-${Date.now()}`,
+        name: file.name,
+        mimeType,
+        url: '',
+        previewDataUrl,
+        uploadedAt: nowIso,
+        uploadedBy: currentUser?.full_name || currentUser?.username || 'Subject Officer',
+      };
+    } catch (err) {
+      try {
+        const previewDataUrl = await readFileAsDataUrl(file);
+        return {
+          id: `ATT-${Date.now()}`,
+          name: file.name,
+          mimeType,
+          url: '',
+          previewDataUrl,
+          uploadedAt: nowIso,
+          uploadedBy: currentUser?.full_name || currentUser?.username || 'Subject Officer',
+        };
+      } catch {
+        setSheetSyncStatus(err instanceof Error ? err.message : 'Attachment upload failed');
+        return null;
+      }
+    }
+  };
+
+  const handleQuickAttachGazetteToProject = async (
+    project: LandProject,
+    file: File,
+    gazetteType: GazetteCategoryCode = '38a_proviso'
+  ) => {
+    const uploaded = await handleUploadProjectGazette(project, file, { gazette_type: gazetteType });
     if (!uploaded) return;
     const nextProject: LandProject = {
       ...project,
@@ -1385,6 +1536,38 @@ export default function App() {
         createdAlert.id
       );
     }
+  };
+
+  const handleUpdateProjectGazettes = (project: LandProject, nextGazettes: ProjectGazetteFile[]) => {
+    if (!canMutateData) return;
+    handleSaveProject({ ...project, gazette_files: nextGazettes }, 'edit');
+  };
+
+  const handleQuickUploadParcelAttachment = async (
+    parcel: LandParcel,
+    docType: 'state_reg' | 'sec44_letter',
+    file: File
+  ) => {
+    const uploaded = await handleUploadParcelAttachment(parcel.parcel_id || parcel.id, docType, file);
+    if (!uploaded) return;
+    const nextParcel: LandParcel =
+      docType === 'state_reg'
+        ? { ...parcel, state_registration_form: uploaded }
+        : { ...parcel, sec44_institution_letter: uploaded };
+    handleSaveParcel(nextParcel, 'edit');
+  };
+
+  const handleToggleCourtCase = (parcel: LandParcel, closed: boolean) => {
+    if (!canMutateData) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const nextParcel: LandParcel = {
+      ...parcel,
+      has_court_case: true,
+      court_case_closed: closed,
+      court_case_closed_date: closed ? parcel.court_case_closed_date || today : '',
+      court_case_status: closed ? 'නඩුව අවසන් කළා' : 'නඩුව නැවත ආරම්භ කළා (විභාග වෙමින් පවතී)',
+    };
+    handleSaveParcel(nextParcel, 'edit');
   };
 
   const handleSavePerson = (per: LandPerson, mode: 'create' | 'edit') => {
@@ -2767,6 +2950,16 @@ export default function App() {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            {(gazettePreviewTarget.file.previewDataUrl || gazettePreviewTarget.file.url) && (
+              <button
+                type="button"
+                onClick={() => printAttachmentInIframe(gazettePreviewTarget.file.name, gazettePreviewTarget.file)}
+                className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-3 py-1.5 text-xs font-semibold text-white"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                {pickLang(lang, 'මුද්‍රණය', 'அச்சிடு', 'Print')}
+              </button>
+            )}
             {gazettePreviewTarget.file.url && (
               <a
                 href={gazettePreviewTarget.file.url}
@@ -2895,9 +3088,9 @@ export default function App() {
   ];
 
   return (
-    <div className="royal-ambient-bg min-h-screen text-violet-950 dark:text-violet-50">
+    <div className="royal-ambient-bg min-h-screen text-violet-950 dark:text-violet-50 print:bg-white">
       <StateEmblemWatermark />
-      <div className="flex min-h-screen">
+      <div className="flex min-h-screen print:block">
         {/* Desktop Colorful Royal Violet + Gold Glass Sidebar */}
         <aside className="no-print royal-glass hidden w-68 shrink-0 flex-col border-r border-violet-200/70 lg:flex dark:border-amber-400/20">
           <div className="border-b border-violet-200/70 px-5 py-5 dark:border-amber-400/20">
@@ -3016,7 +3209,7 @@ export default function App() {
         )}
 
         {/* Main Workspace */}
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col print:block">
           {/* Top Header */}
           <header className="no-print royal-glass sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-violet-200/70 px-4 py-3 sm:px-6 dark:border-amber-400/20">
             <div className="flex min-w-0 items-center gap-3">
@@ -3184,7 +3377,7 @@ export default function App() {
           </div>
 
           {/* Main Tab Content */}
-          <main className="flex-1 p-4 sm:p-6">
+          <main className="flex-1 p-4 sm:p-6 print:p-0">
             {activeTab === 'overview' && (
               <div className="space-y-6">
                 {isLandowner && (
@@ -3726,7 +3919,15 @@ export default function App() {
                                   <p className="mt-0.5 text-violet-700 dark:text-violet-300">
                                     {proj.requesting_institution} · {projParcels.length} {pickLang(lang, 'බිම් කොටස්', 'காணிகள்', 'Parcel(s)')}
                                     {proj.total_land_extent ? ` · ${proj.total_land_extent}` : ''}
+                                    {proj.village_name ? ` · ගම: ${proj.village_name}` : ''}
+                                    {proj.funding_institution ? ` · ප්‍රතිපාදන: ${proj.funding_institution}` : ''}
                                   </p>
+                                  {(proj.is_archived_to_record_room || proj.record_room_no) && (
+                                    <span className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-400/70 bg-amber-100/90 px-2 py-0.5 text-[10px] font-extrabold text-amber-950 dark:border-amber-400/40 dark:bg-amber-500/20 dark:text-amber-200">
+                                      📁 Record Room No: {proj.record_room_no || '—'}
+                                      {proj.record_room_archived_date ? ` (${proj.record_room_archived_date})` : ''}
+                                    </span>
+                                  )}
                                   {proj.remarks && (
                                     <p className="mt-0.5 line-clamp-1 text-[11px] text-amber-700 dark:text-amber-300">
                                       {proj.remarks}
@@ -3737,46 +3938,27 @@ export default function App() {
                                 <td className="px-4 py-3 font-mono text-violet-700 dark:text-violet-300">
                                   <div>{proj.gazette_number || '—'}</div>
                                   <div className="mt-1 flex flex-wrap items-center gap-1.5 font-sans">
-                                    {(proj.gazette_files || []).map((gf) =>
-                                      gf.archivedToZipAt ? (
+                                    {(proj.gazette_files || []).map((gf) => {
+                                      const catDef = GAZETTE_CATEGORY_OPTIONS.find((c) => c.code === gf.gazette_type);
+                                      const catText = catDef ? catDef.si : gf.name;
+                                      return (
                                         <button
                                           key={gf.id}
                                           type="button"
                                           onClick={() => setGazettePreviewTarget({ file: gf, project: proj })}
-                                          className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200"
-                                          title={gf.archiveZipName || gf.archivedToZipAt}
+                                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                            gf.archivedToZipAt
+                                              ? 'bg-amber-100 text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200'
+                                              : 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200'
+                                          }`}
+                                          title={`${catText} · ${gf.name}`}
                                         >
                                           <FileText className="h-3 w-3" />
-                                          {pickLang(
-                                            lang,
-                                            `ZIP Backup (${gf.name})`,
-                                            `ZIP காப்பு (${gf.name})`,
-                                            `ZIP Backup (${gf.name})`
-                                          )}
+                                          {catText}
+                                          {gf.is_amended ? ' (සංශෝධිත)' : ''}
                                         </button>
-                                      ) : gf.url ? (
-                                        <a
-                                          key={gf.id}
-                                          href={gf.url}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200"
-                                        >
-                                          <ExternalLink className="h-3 w-3" />
-                                          {pickLang(lang, 'ගැසට් බලන්න', 'பார்க்க', 'View Gazette')}
-                                        </a>
-                                      ) : (
-                                        <button
-                                          key={gf.id}
-                                          type="button"
-                                          onClick={() => setGazettePreviewTarget({ file: gf, project: proj })}
-                                          className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200"
-                                        >
-                                          <FileText className="h-3 w-3" />
-                                          {pickLang(lang, 'ගැසට් බලන්න', 'பார்க்க', 'View Gazette')}
-                                        </button>
-                                      )
-                                    )}
+                                      );
+                                    })}
                                     {canMutateData && (
                                       <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-violet-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-700 dark:bg-violet-900 dark:text-amber-200">
                                         <Upload className="h-3 w-3" />
@@ -3917,6 +4099,31 @@ export default function App() {
                             <h3 className="mt-0.5 text-base font-bold text-violet-950 dark:text-white">
                               {inspectedProject.project_name}
                             </h3>
+                            {(inspectedProject.village_name || inspectedProject.funding_institution) && (
+                              <p className="mt-0.5 text-xs font-semibold text-violet-800 dark:text-violet-200">
+                                {inspectedProject.village_name ? `ගම: ${inspectedProject.village_name}` : ''}
+                                {inspectedProject.village_name && inspectedProject.funding_institution ? ' · ' : ''}
+                                {inspectedProject.funding_institution
+                                  ? `ප්‍රතිපාදන වෙන්වන ආයතනය: ${inspectedProject.funding_institution}`
+                                  : ''}
+                              </p>
+                            )}
+                            {(inspectedProject.is_archived_to_record_room || inspectedProject.record_room_no) && (
+                              <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border-2 border-amber-400 bg-gradient-to-r from-amber-100 to-emerald-50 px-3 py-2 text-xs font-extrabold text-amber-950 shadow-xs dark:border-amber-400/60 dark:from-amber-500/20 dark:to-emerald-500/15 dark:text-amber-100">
+                                <span>📁 සියලු වැඩ අවසන් · RECORD ROOM ගොනුගත ව්‍යාපෘතිය</span>
+                                <span className="rounded bg-white/90 px-2 py-0.5 font-mono text-violet-950 dark:bg-violet-950 dark:text-amber-200">
+                                  Project-Code: {inspectedProject.project_code}
+                                </span>
+                                <span className="rounded bg-white/90 px-2 py-0.5 font-mono text-emerald-900 dark:bg-violet-950 dark:text-emerald-300">
+                                  Record Room No: {inspectedProject.record_room_no || '—'}
+                                </span>
+                                {inspectedProject.record_room_archived_date && (
+                                  <span className="rounded bg-white/90 px-2 py-0.5 font-mono text-violet-900 dark:bg-violet-950 dark:text-violet-200">
+                                    දැමූ දිනය: {inspectedProject.record_room_archived_date}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                             {inspectedProject.project_description && (
                               <p className="mt-1 text-xs text-violet-700 dark:text-violet-300">
                                 {inspectedProject.project_description}
@@ -3928,58 +4135,58 @@ export default function App() {
                               </p>
                             )}
                             <div className="mt-2 flex flex-wrap items-center gap-2">
-                              {(inspectedProject.gazette_files || []).map((gf) =>
-                                gf.archivedToZipAt ? (
+                              {(inspectedProject.gazette_files || []).map((gf) => {
+                                const catDef = GAZETTE_CATEGORY_OPTIONS.find((c) => c.code === gf.gazette_type);
+                                const catText = catDef ? catDef.si : gf.name;
+                                return (
                                   <button
                                     key={gf.id}
                                     type="button"
                                     onClick={() => setGazettePreviewTarget({ file: gf, project: inspectedProject })}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200"
+                                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                                      gf.archivedToZipAt
+                                        ? 'bg-amber-100 text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200'
+                                        : 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200'
+                                    }`}
                                   >
                                     <FileText className="h-3.5 w-3.5" />
-                                    {gf.name} ({pickLang(lang, 'ZIP Backup ලෙස බාගත කර ඇත', 'ZIP காப்பு', 'Archived in ZIP')})
+                                    {catText}
+                                    {gf.gazette_no ? ` (${gf.gazette_no})` : ''}
+                                    {gf.is_amended ? ' · සංශෝධිත' : ''}
                                   </button>
-                                ) : gf.url ? (
-                                  <a
-                                    key={gf.id}
-                                    href={gf.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200"
-                                  >
-                                    <ExternalLink className="h-3.5 w-3.5" />
-                                    {gf.name}
-                                  </a>
-                                ) : (
-                                  <button
-                                    key={gf.id}
-                                    type="button"
-                                    onClick={() => setGazettePreviewTarget({ file: gf, project: inspectedProject })}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200"
-                                  >
-                                    <FileText className="h-3.5 w-3.5" />
-                                    {gf.name}
-                                  </button>
-                                )
-                              )}
+                                );
+                              })}
                             </div>
                           </div>
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
                             {canMutateData && (
-                              <label className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-emerald-400 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/20 dark:text-emerald-200">
-                                <Upload className="h-3.5 w-3.5" />
-                                {pickLang(lang, 'ගැසට් Upload', 'பதிவேற்றம்', 'Upload Gazette')}
-                                <input
-                                  type="file"
-                                  accept=".pdf,image/*"
-                                  className="hidden"
-                                  onChange={(e) => {
-                                    const file = e.target.files?.[0];
-                                    if (file) void handleQuickAttachGazetteToProject(inspectedProject, file);
-                                    e.target.value = '';
-                                  }}
-                                />
-                              </label>
+                              <div className="flex items-center gap-1">
+                                <select
+                                  value={dossierGazetteType}
+                                  onChange={(e) => setDossierGazetteType(e.target.value as GazetteCategoryCode)}
+                                  className="max-w-[170px] rounded-xl border border-emerald-400 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-900 dark:border-emerald-500/40 dark:bg-violet-950 dark:text-white"
+                                >
+                                  {GAZETTE_CATEGORY_OPTIONS.map((opt) => (
+                                    <option key={opt.code} value={opt.code}>
+                                      {opt.si}
+                                    </option>
+                                  ))}
+                                </select>
+                                <label className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-emerald-400 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/20 dark:text-emerald-200">
+                                  <Upload className="h-3.5 w-3.5" />
+                                  {pickLang(lang, 'ගැසට් Upload', 'பதிவேற்றம்', 'Upload Gazette')}
+                                  <input
+                                    type="file"
+                                    accept=".pdf,image/*"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      const file = e.target.files?.[0];
+                                      if (file) void handleQuickAttachGazetteToProject(inspectedProject, file, dossierGazetteType);
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                              </div>
                             )}
                             {canMutateData && (
                               <button
@@ -4134,41 +4341,97 @@ export default function App() {
                                 <div key={pcl.id} className="rounded-2xl border border-violet-200/80 bg-white/80 p-4 text-xs dark:border-violet-700/60 dark:bg-violet-950/60">
                                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-violet-200/60 pb-3 dark:border-violet-800">
                                     <div>
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <span className="rounded-md bg-violet-700 px-2 py-0.5 font-mono text-[11px] font-bold text-white dark:bg-amber-500 dark:text-violet-950">
-                                          පොදු {poduCode}
-                                        </span>
-                                        <p className="font-mono text-sm font-bold text-violet-950 dark:text-amber-200">
-                                          {pcl.parcel_id || pcl.parcel_number} ({pcl.lotNo || '-'})
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span className="rounded-md bg-violet-700 px-2 py-0.5 font-mono text-[11px] font-bold text-white dark:bg-amber-500 dark:text-violet-950">
+                                            පොදු {poduCode}
+                                          </span>
+                                          <p className="font-mono text-sm font-bold text-violet-950 dark:text-amber-200">
+                                            {pcl.parcel_id || pcl.parcel_number} ({pcl.lotNo || '-'})
+                                            {pcl.land_name ? (
+                                              <span className="ml-2 font-sans text-xs font-extrabold text-emerald-800 dark:text-emerald-300">
+                                                · {pcl.land_name}
+                                              </span>
+                                            ) : null}
+                                          </p>
+                                          <span className="rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 font-mono text-[11px] font-bold text-rose-800 tabular-nums dark:border-amber-400/30 dark:bg-amber-950/50 dark:text-amber-200">
+                                            {periodLabel} · Alert: {dueDate}
+                                          </span>
+                                        </div>
+                                        <p className="mt-1 text-violet-700 dark:text-violet-300">
+                                          {pcl.preliminary_plan_no ? `${pcl.preliminary_plan_no} · ` : ''}{pcl.land_extent} · {pcl.GnDivision}
+                                          {pcl.receipt_number ? ` · Receipt: ${pcl.receipt_number}` : ''}
+                                          {pcl.provisions_received_date ? ` · ප්‍රතිපාදන: ${pcl.provisions_received_date}` : ''}
+                                          {pcl.ds_deposited_date ? ` · තැන්පත්: ${pcl.ds_deposited_date}` : ''}
                                         </p>
-                                        <span className="rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 font-mono text-[11px] font-bold text-rose-800 tabular-nums dark:border-amber-400/30 dark:bg-amber-950/50 dark:text-amber-200">
-                                          {periodLabel} · Alert: {dueDate}
-                                        </span>
+                                        {(pcl.boundary_north || pcl.boundary_east || pcl.boundary_south || pcl.boundary_west) && (
+                                          <p className="mt-1 text-[11px] text-violet-800/90 dark:text-violet-200/90">
+                                            <span className="font-semibold">හතර මායිම්:</span>{' '}
+                                            {pcl.boundary_north ? `උ: ${pcl.boundary_north}` : ''}
+                                            {pcl.boundary_east ? ` · නැ: ${pcl.boundary_east}` : ''}
+                                            {pcl.boundary_south ? ` · ද: ${pcl.boundary_south}` : ''}
+                                            {pcl.boundary_west ? ` · බ: ${pcl.boundary_west}` : ''}
+                                          </p>
+                                        )}
+                                        {pcl.sub_status && (
+                                          <p className="mt-1 text-[11px] font-semibold text-violet-950 dark:text-amber-100">
+                                            බි-13: {pcl.sub_status}
+                                            {matchedSub?.optionalNote && (
+                                              <span className="ml-2 text-amber-700 dark:text-amber-300">({matchedSub.optionalNote})</span>
+                                            )}
+                                          </p>
+                                        )}
+                                        {pcl.status_pause_reason && (
+                                          <p className="mt-1.5 inline-block rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
+                                            ⏸ නැවතී තිබීමට හේතුව: {pcl.status_pause_reason}
+                                          </p>
+                                        )}
+                                        {pcl.has_court_case && (
+                                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300/80 bg-rose-50/90 px-3 py-2 text-[11px] dark:border-rose-500/40 dark:bg-rose-950/40">
+                                            <div className="space-y-0.5">
+                                              <span className="font-extrabold text-rose-900 dark:text-rose-200">
+                                                ⚖️ නඩු අංකය: {pcl.court_case_no || '—'} ·{' '}
+                                                {pcl.court_case_filing_method === 'sec_33'
+                                                  ? '33 වගන්තිය යටතේ'
+                                                  : pcl.court_case_filing_method === 'sec_10_1_b_ag'
+                                                    ? '10(1)(b) වගන්තිය යටතේ නීතිපති'
+                                                    : pcl.court_case_filing_other || 'වෙනත්'}
+                                              </span>
+                                              {pcl.court_case_status && (
+                                                <p className="font-semibold text-rose-800 dark:text-rose-300">
+                                                  තත්ත්වය: {pcl.court_case_status}
+                                                </p>
+                                              )}
+                                            </div>
+                                            <div className="flex items-center gap-1.5">
+                                              <span
+                                                className={`rounded-md px-2 py-0.5 font-bold ${
+                                                  pcl.court_case_closed
+                                                    ? 'bg-emerald-600 text-white'
+                                                    : 'bg-rose-600 text-white'
+                                                }`}
+                                              >
+                                                {pcl.court_case_closed ? 'නඩුව අවසන්' : 'නඩුව පවතී'}
+                                              </span>
+                                              {canMutateData && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleToggleCourtCase(pcl, !pcl.court_case_closed)}
+                                                  className="rounded-lg border border-violet-300 bg-white px-2 py-0.5 font-bold text-violet-900 hover:bg-violet-50 dark:border-amber-400/40 dark:bg-violet-950 dark:text-amber-200"
+                                                >
+                                                  {pcl.court_case_closed ? 'නඩුව නැවත ඇරඹීම' : 'නඩුව අවසන් කිරීම'}
+                                                </button>
+                                              )}
+                                            </div>
+                                          </div>
+                                        )}
+                                        {pcl.state_land_handed_over && (
+                                          <div className="mt-2 rounded-xl border-2 border-emerald-400 bg-gradient-to-r from-emerald-100 to-teal-50 px-3 py-1.5 text-[11px] font-extrabold text-emerald-950 dark:border-emerald-500/50 dark:from-emerald-500/20 dark:to-teal-500/15 dark:text-emerald-200">
+                                            ✅ රජයේ ඉඩම් පැවරීම අදාළ විෂයට භාර දී ඇත · විෂය / නිලධාරි:{' '}
+                                            {pcl.state_land_handover_subject || '—'} · භාර දුන් දිනය:{' '}
+                                            {pcl.state_land_handover_date || '—'}
+                                          </div>
+                                        )}
                                       </div>
-                                      <p className="mt-1 text-violet-700 dark:text-violet-300">
-                                        {pcl.preliminary_plan_no ? `${pcl.preliminary_plan_no} · ` : ''}{pcl.land_extent} · {pcl.GnDivision}
-                                        {pcl.receipt_number ? ` · Receipt: ${pcl.receipt_number}` : ''}
-                                        {pcl.provisions_received_date ? ` · ප්‍රතිපාදන: ${pcl.provisions_received_date}` : ''}
-                                        {pcl.ds_deposited_date ? ` · තැන්පත්: ${pcl.ds_deposited_date}` : ''}
-                                      </p>
-                                      {(pcl.boundary_north || pcl.boundary_east || pcl.boundary_south || pcl.boundary_west) && (
-                                        <p className="mt-1 text-[11px] text-violet-800/90 dark:text-violet-200/90">
-                                          <span className="font-semibold">හතර මායිම්:</span>{' '}
-                                          {pcl.boundary_north ? `උ: ${pcl.boundary_north}` : ''}
-                                          {pcl.boundary_east ? ` · නැ: ${pcl.boundary_east}` : ''}
-                                          {pcl.boundary_south ? ` · ද: ${pcl.boundary_south}` : ''}
-                                          {pcl.boundary_west ? ` · බ: ${pcl.boundary_west}` : ''}
-                                        </p>
-                                      )}
-                                      {pcl.sub_status && (
-                                        <p className="mt-1 text-[11px] font-semibold text-violet-950 dark:text-amber-100">
-                                          බි-13: {pcl.sub_status}
-                                          {matchedSub?.optionalNote && (
-                                            <span className="ml-2 text-amber-700 dark:text-amber-300">({matchedSub.optionalNote})</span>
-                                          )}
-                                        </p>
-                                      )}
-                                    </div>
                                     <div className="flex flex-wrap items-center gap-2">
                                       <select
                                         disabled={!canMutateData}
@@ -4424,6 +4687,85 @@ export default function App() {
                                     </div>
                                   </div>
 
+                                  {/* Returned Transfer Forms & Institutional Letters inside Parcel */}
+                                  <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-violet-200/70 bg-violet-50/70 px-3 py-2 text-[11px] dark:border-violet-800 dark:bg-violet-900/30">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-bold text-violet-900 dark:text-amber-200">
+                                        රජයේ අයිතිය ලියාපදිංචි ආකෘති පත්‍රය:
+                                      </span>
+                                      {pcl.state_registration_form ? (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setAttachmentPreviewTarget({
+                                              title: `${pcl.parcel_number} · රජයේ අයිතිය ලියාපදිංචි ආකෘති පත්‍රය`,
+                                              attachment: pcl.state_registration_form!,
+                                            })
+                                          }
+                                          className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 font-bold text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200"
+                                        >
+                                          <Eye className="h-3 w-3" />
+                                          {pcl.state_registration_form.name}
+                                        </button>
+                                      ) : (
+                                        <span className="text-violet-500">නැත</span>
+                                      )}
+                                      {canMutateData && (
+                                        <label className="cursor-pointer rounded border border-violet-300 bg-white px-2 py-0.5 font-semibold text-violet-900 hover:bg-violet-100 dark:border-violet-700 dark:bg-violet-950 dark:text-amber-200">
+                                          Upload
+                                          <input
+                                            type="file"
+                                            accept=".pdf,image/*"
+                                            className="hidden"
+                                            onChange={(e) => {
+                                              const f = e.target.files?.[0];
+                                              if (f) void handleQuickUploadParcelAttachment(pcl, 'state_reg', f);
+                                              e.target.value = '';
+                                            }}
+                                          />
+                                        </label>
+                                      )}
+                                    </div>
+
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-bold text-violet-900 dark:text-amber-200">
+                                        44 වගන්තිය ආයතනයේ ලිපිය:
+                                      </span>
+                                      {pcl.sec44_institution_letter ? (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setAttachmentPreviewTarget({
+                                              title: `${pcl.parcel_number} · 44 වගන්තිය යටතේ ආයතනයේ ලිපිය`,
+                                              attachment: pcl.sec44_institution_letter!,
+                                            })
+                                          }
+                                          className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 font-bold text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200"
+                                        >
+                                          <Eye className="h-3 w-3" />
+                                          {pcl.sec44_institution_letter.name}
+                                        </button>
+                                      ) : (
+                                        <span className="text-violet-500">නැත</span>
+                                      )}
+                                      {canMutateData && (
+                                        <label className="cursor-pointer rounded border border-violet-300 bg-white px-2 py-0.5 font-semibold text-violet-900 hover:bg-violet-100 dark:border-violet-700 dark:bg-violet-950 dark:text-amber-200">
+                                          Upload
+                                          <input
+                                            type="file"
+                                            accept=".pdf,image/*"
+                                            className="hidden"
+                                            onChange={(e) => {
+                                              const f = e.target.files?.[0];
+                                              if (f) void handleQuickUploadParcelAttachment(pcl, 'sec44_letter', f);
+                                              e.target.value = '';
+                                            }}
+                                          />
+                                        </label>
+                                      )}
+                                    </div>
+                                  </div>
+
                                   {!isLandowner && (() => {
                                     const parcelDocs = projectIssuedDocs.filter(
                                       (d) =>
@@ -4640,7 +4982,8 @@ export default function App() {
 
                       return (
                         <>
-                          <table className="mt-3 w-full border-collapse text-left text-[11px]">
+                        <div className="print-table-wrap">
+                          <table className="print-report-table mt-3 w-full border-collapse text-left text-[11px]">
                             <thead>
                               <tr className="border-y-2 border-slate-800 bg-slate-100 font-bold text-slate-900">
                                 <th className="px-2 py-2">#</th>
@@ -4679,6 +5022,7 @@ export default function App() {
                               </tr>
                             </tfoot>
                           </table>
+                        </div>
 
                           <div className="mt-10 grid grid-cols-3 gap-6 text-center text-[11px] text-slate-700">
                             <div className="border-t border-slate-400 pt-1.5">සකස් කළේ (විෂය නිලධාරී)</div>
@@ -4743,6 +5087,7 @@ export default function App() {
                 onCompleteAlert={handleCompleteAlert}
                 canEdit={canMutateData}
                 canPrint={canPrintData}
+                officeNameSi={officeSettings.office_name_si}
               />
             )}
 
@@ -4760,6 +5105,9 @@ export default function App() {
                 onSaveDocument={handleSaveIssuedDocument}
                 onSignDocument={handleSignIssuedDocument}
                 onDeleteDocument={canMutateData ? handleDeleteIssuedDocument : undefined}
+                onUploadProjectGazette={canMutateData ? handleUploadProjectGazette : undefined}
+                onUpdateProjectGazettes={canMutateData ? handleUpdateProjectGazettes : undefined}
+                onPreviewGazette={(file, project) => setGazettePreviewTarget({ file, project })}
               />
             )}
 
@@ -4873,6 +5221,8 @@ export default function App() {
         onAddCustomGnDivision={handleAddCustomGnDivision}
         onAddCustomStatus={handleAddCustomStatus}
         onUploadProjectGazette={handleUploadProjectGazette}
+        onUploadParcelAttachment={handleUploadParcelAttachment}
+        onPreviewAttachment={(title, attachment) => setAttachmentPreviewTarget({ title, attachment })}
         onPreviewGazette={(file, project) => setGazettePreviewTarget({ file, project })}
         onPrint10_1aAdvance={(parcel, person) => {
           setCrudModal(null);
@@ -4938,6 +5288,76 @@ export default function App() {
       )}
 
       {gazettePreviewModal}
+
+      {attachmentPreviewTarget && (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-violet-950/75 p-4 backdrop-blur-sm"
+          onClick={() => setAttachmentPreviewTarget(null)}
+        >
+          <div
+            className="royal-glass flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
+              <div>
+                <h4 className="text-sm font-bold text-violet-950 dark:text-white">{attachmentPreviewTarget.title}</h4>
+                <p className="text-[11px] text-violet-600 dark:text-violet-300">{attachmentPreviewTarget.attachment.name}</p>
+              </div>
+              <div className="flex items-center gap-2">
+                {(attachmentPreviewTarget.attachment.previewDataUrl || attachmentPreviewTarget.attachment.url) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      printAttachmentInIframe(attachmentPreviewTarget.title, attachmentPreviewTarget.attachment)
+                    }
+                    className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-violet-700 to-amber-600 px-3 py-1.5 text-xs font-semibold text-white"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    {pickLang(lang, 'මුද්‍රණය', 'அச்சிடு', 'Print')}
+                  </button>
+                )}
+                {(attachmentPreviewTarget.attachment.previewDataUrl || attachmentPreviewTarget.attachment.url) && (
+                  <a
+                    href={attachmentPreviewTarget.attachment.previewDataUrl || attachmentPreviewTarget.attachment.url}
+                    download={attachmentPreviewTarget.attachment.name}
+                    className="inline-flex items-center gap-1 rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-900 dark:border-violet-700 dark:text-amber-200"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {pickLang(lang, 'බාගන්න', 'பதிவிறக்கு', 'Download')}
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setAttachmentPreviewTarget(null)}
+                  className="rounded-xl border border-violet-300 px-3 py-1.5 text-xs font-semibold text-violet-800 dark:border-violet-700 dark:text-violet-200"
+                >
+                  {t(lang, 'close')}
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto rounded-xl bg-slate-100 p-2 dark:bg-violet-950">
+              {(attachmentPreviewTarget.attachment.mimeType || '').startsWith('image/') &&
+              (attachmentPreviewTarget.attachment.previewDataUrl || attachmentPreviewTarget.attachment.url) ? (
+                <img
+                  src={attachmentPreviewTarget.attachment.previewDataUrl || attachmentPreviewTarget.attachment.url}
+                  alt={attachmentPreviewTarget.attachment.name}
+                  className="mx-auto max-h-[70vh] rounded-lg object-contain"
+                />
+              ) : attachmentPreviewTarget.attachment.previewDataUrl || attachmentPreviewTarget.attachment.url ? (
+                <iframe
+                  title={attachmentPreviewTarget.attachment.name}
+                  src={attachmentPreviewTarget.attachment.previewDataUrl || attachmentPreviewTarget.attachment.url}
+                  className="h-[70vh] w-full rounded-lg border-0 bg-white"
+                />
+              ) : (
+                <div className="flex h-48 items-center justify-center text-xs text-violet-700 dark:text-violet-200">
+                  පූර්ව දසුන ලබාගත නොහැක (ගොනුවේ සාරාංශය පමණක් Google Sheet වෙත සුරැකී ඇත).
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <OfficialNoticePrintModal
         parcel={noticePrintTarget?.parcel || null}

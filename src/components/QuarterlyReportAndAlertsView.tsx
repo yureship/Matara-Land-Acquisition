@@ -31,6 +31,7 @@ import {
   type Language,
 } from '../types/landAcquisition';
 import {
+  buildAllReportsCombinedWorkbook,
   buildQuarterlyMatrixWorkbook,
   buildSingleTableWorkbook,
   downloadBlob,
@@ -44,6 +45,7 @@ interface QuarterlyReportAndAlertsViewProps {
   onCompleteAlert: (alertId: string) => void;
   canEdit: boolean;
   canPrint: boolean;
+  officeNameSi?: string;
 }
 
 type ReportCardId =
@@ -58,7 +60,15 @@ type ReportCardId =
   | 'r9_date_payments'
   | 'r10_gn_division';
 
-type PrintScope = 'status_summary' | 'nic_dossier' | 'active_report' | 'quarterly_matrix';
+type PrintScope = 'status_summary' | 'nic_dossier' | 'active_report' | 'quarterly_matrix' | 'all_reports';
+
+interface GeneratedReportData {
+  id: ReportCardId;
+  title: string;
+  sheetName: string;
+  headers: string[];
+  rows: Array<Array<string | number>>;
+}
 
 const REFERENCE_TODAY_MS = Date.now();
 
@@ -84,6 +94,7 @@ export function QuarterlyReportAndAlertsView({
   onCompleteAlert,
   canEdit,
   canPrint,
+  officeNameSi,
 }: QuarterlyReportAndAlertsViewProps) {
   const [alertFilter, setAlertFilter] = useState<'all' | 'overdue' | 'upcoming' | 'completed' | null>(null);
   const [reportSubView, setReportSubView] = useState<'hub' | 'quarterly'>('hub');
@@ -92,7 +103,7 @@ export function QuarterlyReportAndAlertsView({
   // Quarterly matrix controls
   const [reportYear, setReportYear] = useState('2026');
   const [reportQuarter, setReportQuarter] = useState<'Q1' | 'Q2' | 'Q3' | 'Q4'>('Q3');
-  const [divisionName, setDivisionName] = useState('මාතර කඩවත්සතර');
+  const [divisionName, setDivisionName] = useState(officeNameSi || 'මාතර කඩවත්සතර');
 
   // 10 Reports shared filters
   const [filterProjectId, setFilterProjectId] = useState<string>('ALL');
@@ -165,6 +176,7 @@ export function QuarterlyReportAndAlertsView({
     alertFilter ?? (alertCounts.overdue > 0 ? 'overdue' : 'all');
 
   const [selectedAlertPodu, setSelectedAlertPodu] = useState<string>('ALL');
+  const [selectedAlertSubStatus, setSelectedAlertSubStatus] = useState<string>('ALL');
 
   const filteredAlerts = useMemo(() => {
     return enrichedAlerts.filter((a) => {
@@ -172,18 +184,34 @@ export function QuarterlyReportAndAlertsView({
       if (activeAlertFilter === 'upcoming' && !(!a.is_completed && !a.isOverdue)) return false;
       if (activeAlertFilter === 'completed' && !a.is_completed) return false;
       if (selectedAlertPodu !== 'ALL' && String(a.poduStatus || 'වෙනත්') !== selectedAlertPodu) return false;
+      if (selectedAlertSubStatus !== 'ALL') {
+        const subKey = (a.subStatusText || stageLabel(lang, a.stage) || 'සාමාන්‍ය අදියර').trim();
+        if (subKey !== selectedAlertSubStatus) return false;
+      }
       return true;
     });
-  }, [enrichedAlerts, activeAlertFilter, selectedAlertPodu]);
+  }, [enrichedAlerts, activeAlertFilter, selectedAlertPodu, selectedAlertSubStatus, lang]);
 
   const sectionAlertGroups = useMemo(() => {
     const orderList: string[] = [...QUARTERLY_PODU_COLUMNS, '38(අ)', 'වෙනත්'];
+    type EnrichedAlertItem = (typeof filteredAlerts)[number];
+    interface SubSectionGroup {
+      subKey: string;
+      subLabel: string;
+      periodLabel: string;
+      statusNote: string;
+      alerts: EnrichedAlertItem[];
+      overdueCount: number;
+      upcomingCount: number;
+      completedCount: number;
+    }
     const map = new Map<
       string,
       {
         poduKey: string;
         labelSi: string;
-        alerts: typeof filteredAlerts;
+        alerts: EnrichedAlertItem[];
+        subGroups: SubSectionGroup[];
         overdueCount: number;
         upcomingCount: number;
         completedCount: number;
@@ -241,6 +269,7 @@ export function QuarterlyReportAndAlertsView({
           poduKey: key,
           labelSi: poduSectionLabel(key),
           alerts: [],
+          subGroups: [],
           overdueCount: 0,
           upcomingCount: 0,
           completedCount: 0,
@@ -251,6 +280,30 @@ export function QuarterlyReportAndAlertsView({
       if (alr.is_completed) grp.completedCount += 1;
       else if (alr.isOverdue) grp.overdueCount += 1;
       else grp.upcomingCount += 1;
+
+      const subLabel = (alr.subStatusText || stageLabel(lang, alr.stage) || 'සාමාන්‍ය උප වගන්තිය').trim();
+      let subGrp = grp.subGroups.find((sg) => sg.subKey === subLabel);
+      if (!subGrp) {
+        subGrp = {
+          subKey: subLabel,
+          subLabel,
+          periodLabel: alr.periodLabel,
+          statusNote: alr.statusNote || '',
+          alerts: [],
+          overdueCount: 0,
+          upcomingCount: 0,
+          completedCount: 0,
+        };
+        grp.subGroups.push(subGrp);
+      }
+      subGrp.alerts.push(alr);
+      if (alr.is_completed) subGrp.completedCount += 1;
+      else if (alr.isOverdue) subGrp.overdueCount += 1;
+      else subGrp.upcomingCount += 1;
+    }
+
+    for (const grp of map.values()) {
+      grp.subGroups.sort((a, b) => b.overdueCount - a.overdueCount || a.subLabel.localeCompare(b.subLabel));
     }
 
     return Array.from(map.values()).sort((a, b) => {
@@ -261,7 +314,7 @@ export function QuarterlyReportAndAlertsView({
       if (ib !== -1) return 1;
       return a.poduKey.localeCompare(b.poduKey);
     });
-  }, [filteredAlerts]);
+  }, [filteredAlerts, lang]);
 
   // Also compute totals across activeAlertFilter (without podu filter) for the top section summary pills
   const sectionCountSummary = useMemo(() => {
@@ -289,6 +342,25 @@ export function QuarterlyReportAndAlertsView({
       return a.poduKey.localeCompare(b.poduKey);
     });
   }, [enrichedAlerts, activeAlertFilter]);
+
+  const subSectionCountSummary = useMemo(() => {
+    const base = enrichedAlerts.filter((a) => {
+      if (activeAlertFilter === 'overdue') return a.isOverdue;
+      if (activeAlertFilter === 'upcoming') return !a.is_completed && !a.isOverdue;
+      if (activeAlertFilter === 'completed') return a.is_completed;
+      if (selectedAlertPodu !== 'ALL' && String(a.poduStatus || 'වෙනත්') !== selectedAlertPodu) return false;
+      return true;
+    });
+    const map = new Map<string, { subKey: string; poduKey: string; total: number; overdue: number }>();
+    for (const a of base) {
+      const subKey = (a.subStatusText || stageLabel(lang, a.stage) || 'සාමාන්‍ය අදියර').trim();
+      const curr = map.get(subKey) || { subKey, poduKey: String(a.poduStatus || 'වෙනත්'), total: 0, overdue: 0 };
+      curr.total += 1;
+      if (a.isOverdue) curr.overdue += 1;
+      map.set(subKey, curr);
+    }
+    return Array.from(map.values()).sort((a, b) => b.overdue - a.overdue || b.total - a.total || a.subKey.localeCompare(b.subKey));
+  }, [enrichedAlerts, activeAlertFilter, selectedAlertPodu, lang]);
 
   // ============================================================================
   // Quarterly Matrix Report Calculations
@@ -759,7 +831,7 @@ export function QuarterlyReportAndAlertsView({
     { id: 'r10_gn_division', num: 10, si: 'ග්‍රා.නි. වසම අනුව වාර්තාව', ta: 'GN பிரிவு வாரியான அறிக்கை', en: 'GN Division Report' },
   ];
 
-  const activeGeneratedReport = useMemo(() => {
+  const allGeneratedReports = useMemo<GeneratedReportData[]>(() => {
     const selectedProj =
       filterProjectId === 'ALL' ? null : dataset.Land_projects.find((p) => p.id === filterProjectId) || null;
 
@@ -786,11 +858,18 @@ export function QuarterlyReportAndAlertsView({
       if (p.parcel_number) allowedParcelKeys.add(p.parcel_number);
     });
 
-    const cardMeta = reportCardsMeta.find((c) => c.id === activeReportId) || reportCardsMeta[0];
-    const title = `${cardMeta.num}. ${pickLang(lang, cardMeta.si, cardMeta.ta, cardMeta.en)}`;
+    const titleOf = (id: ReportCardId) => {
+      const cardMeta = reportCardsMeta.find((c) => c.id === id) || reportCardsMeta[0];
+      return `${cardMeta.num}. ${pickLang(lang, cardMeta.si, cardMeta.ta, cardMeta.en)}`;
+    };
 
-    if (activeReportId === 'r1_projects') {
-      const rows = dataset.Land_projects.filter(
+    // R1: Projects
+    const r1: GeneratedReportData = {
+      id: 'r1_projects',
+      title: titleOf('r1_projects'),
+      sheetName: 'R1_Projects',
+      headers: ['කේතය', 'ව්‍යාපෘතිය', 'ගම / GN වසම', 'ප්‍රතිපාදන ආයතනය', 'තත්ත්වය', 'බිම් කොටස්', 'භූමි ප්‍රමාණය', 'මුළු වන්දි (LKR)', 'මුළු පොලී (LKR)'],
+      rows: dataset.Land_projects.filter(
         (pr) => matchProject(pr.id, pr.project_code) && matchGn(pr.gn_division) && inDateRange(pr.start_date)
       ).map((pr) => {
         const prCodeNorm = (pr.project_code || '').trim().toLowerCase();
@@ -834,24 +913,35 @@ export function QuarterlyReportAndAlertsView({
         return [
           pr.project_code,
           pr.project_name,
-          pr.gn_division || '—',
-          pr.status,
+          [pr.village_name, pr.gn_division].filter(Boolean).join(' · ') || '—',
+          pr.funding_institution || pr.requesting_institution || '—',
+          pr.record_room_no ? `${pr.status} [RR: ${pr.record_room_no}]` : pr.status,
           pcls.length,
           extentDisplay,
           compSum,
           intSum,
         ];
-      });
-      return {
-        title,
-        sheetName: 'R1_Projects',
-        headers: ['කේතය', 'ව්‍යාපෘතිය', 'GN වසම', 'තත්ත්වය', 'බිම් කොටස්', 'භූමි ප්‍රමාණය', 'මුළු වන්දි (LKR)', 'මුළු පොලී (LKR)'],
-        rows,
-      };
-    }
+      }),
+    };
 
-    if (activeReportId === 'r2_parcels') {
-      const rows = parcelsFiltered
+    // R2: Parcels
+    const r2: GeneratedReportData = {
+      id: 'r2_parcels',
+      title: titleOf('r2_parcels'),
+      sheetName: 'R2_Parcels',
+      headers: [
+        'Parcel ID',
+        'ව්‍යාපෘතිය',
+        'Lot / ඉඩමේ නම',
+        'GN වසම',
+        'ප්‍රමාණය',
+        'මූලික පිඹුර',
+        'හතර මායිම්',
+        'ප්‍රතිපාදන / තැන්පත් / රිසිට්',
+        'තත්ත්වය හා හේතුව',
+        'දිනය',
+      ],
+      rows: parcelsFiltered
         .filter((pcl) => inDateRange(pcl.status_date || pcl.created_at))
         .map((pcl) => {
           const bounds = [
@@ -862,44 +952,43 @@ export function QuarterlyReportAndAlertsView({
           ]
             .filter(Boolean)
             .join(' | ') || '—';
+          const fundInfo = [
+            pcl.provisions_received_date ? `ප්‍රති: ${pcl.provisions_received_date}` : '',
+            pcl.ds_deposited_date ? `තැන්: ${pcl.ds_deposited_date}` : '',
+            pcl.receipt_number ? `රිසිට්: ${pcl.receipt_number}` : '',
+          ]
+            .filter(Boolean)
+            .join(' | ') || '—';
+          const statusDisplay = [
+            pcl.sub_status || pcl.current_status,
+            pcl.status_pause_reason ? `හේතුව: ${pcl.status_pause_reason}` : '',
+            pcl.has_court_case ? `නඩු: ${pcl.court_case_no || 'ඇත'}${pcl.court_case_closed ? ' (අවසන්)' : ''}` : '',
+            pcl.state_land_handed_over ? `විෂයට භාරදී ඇත (${pcl.state_land_handover_date || ''})` : '',
+          ]
+            .filter(Boolean)
+            .join(' | ');
           return [
             pcl.parcel_id || pcl.parcel_number,
             pcl.project_code || '—',
-            pcl.lotNo,
+            pcl.land_name ? `${pcl.lotNo} (${pcl.land_name})` : pcl.lotNo,
             pcl.GnDivision,
             pcl.land_extent,
             pcl.preliminary_plan_no || '—',
             bounds,
-            pcl.provisions_received_date || '—',
-            pcl.ds_deposited_date || '—',
-            pcl.receipt_number || '—',
-            pcl.sub_status || pcl.current_status,
+            fundInfo,
+            statusDisplay,
             pcl.status_date || '—',
           ];
-        });
-      return {
-        title,
-        sheetName: 'R2_Parcels',
-        headers: [
-          'Parcel ID',
-          'ව්‍යාපෘති කේතය',
-          'Lot',
-          'GN වසම',
-          'ප්‍රමාණය',
-          'මූලික පිඹුර',
-          'හතර මායිම් (උ/නැ/ද/බ)',
-          'ප්‍රතිපාදන ලැබුණු දිනය',
-          'ප්‍රා.ලේ. තැන්පත් දිනය',
-          'රිසිට් අංකය',
-          'තත්ත්වය',
-          'දිනය',
-        ],
-        rows,
-      };
-    }
+        }),
+    };
 
-    if (activeReportId === 'r3_persons') {
-      const rows = dataset.Land_person.filter(
+    // R3: Persons
+    const r3: GeneratedReportData = {
+      id: 'r3_persons',
+      title: titleOf('r3_persons'),
+      sheetName: 'R3_Persons',
+      headers: ['Personal ID', 'නම', 'NIC', 'බිම් කොටස', 'හිමිකම් වර්ගය', 'කොටස', 'තත්ත්වය', 'තත්ත්ව දිනය', 'දුරකථන'],
+      rows: dataset.Land_person.filter(
         (per) => allowedParcelKeys.has(per.parcel_id) && inDateRange(per.status_date || per.created_at)
       ).map((per) => [
         per.personal_id || per.id,
@@ -911,20 +1000,40 @@ export function QuarterlyReportAndAlertsView({
         formatOptionByLang(per.current_status, PERSON_STATUS_OPTIONS, lang),
         per.status_date || '—',
         per.contact_number || '—',
-      ]);
-      return {
-        title,
-        sheetName: 'R3_Persons',
-        headers: ['Personal ID', 'නම', 'NIC', 'බිම් කොටස', 'හිමිකම් වර්ගය', 'කොටස', 'තත්ත්වය', 'තත්ත්ව දිනය', 'දුරකථන'],
-        rows,
-      };
-    }
+      ]),
+    };
 
-    if (activeReportId === 'r4_compensation') {
-      const rows = dataset.land_compensation
+    // R4: Compensation
+    const r4: GeneratedReportData = {
+      id: 'r4_compensation',
+      title: titleOf('r4_compensation'),
+      sheetName: 'R4_Compensation',
+      headers: [
+        'ව්‍යාපෘතිය',
+        'බිම් කොටස',
+        'හිමිකරු',
+        'ඉඩම්',
+        'ගොඩනැගිලි',
+        'බෝග',
+        'ව්‍යවස්ථාපිත / 2008 / වෙනත්',
+        'මුළු වන්දිය',
+        'තත්ත්වය',
+        'වවුචරය',
+        'ගෙවූ දිනය',
+      ],
+      rows: dataset.land_compensation
         .filter((c) => allowedParcelKeys.has(c.parcel_id) && inDateRange(c.payment_date || c.valuation_date || c.status_date))
         .map((c) => {
           const per = dataset.Land_person.find((x) => x.id === c.person_id || x.personal_id === c.personal_id);
+          const extraComp =
+            (c.other_approved || 0) +
+            (c.statutory_compensation || 0) +
+            (c.regulation_2008_allowance || 0) +
+            (c.development_value || 0) +
+            (c.rent_act_amount || 0) +
+            (c.leasehold_right || 0) +
+            (c.unclaimed_nominal_value || 0) +
+            (c.complete_compensation || 0);
           return [
             c.project_code || '—',
             c.parcel_id,
@@ -932,23 +1041,22 @@ export function QuarterlyReportAndAlertsView({
             c.land_value,
             c.building_value,
             c.crop_value,
-            c.other_approved,
+            extraComp,
             c.compensation_amount,
             formatOptionByLang(c.current_status, COMPENSATION_STATUS_OPTIONS, lang),
             c.voucher_number || '—',
             c.payment_date || '—',
           ];
-        });
-      return {
-        title,
-        sheetName: 'R4_Compensation',
-        headers: ['ව්‍යාපෘතිය', 'බිම් කොටස', 'හිමිකරු', 'ඉඩම්', 'ගොඩනැගිලි', 'බෝග', 'වෙනත්', 'මුළු වන්දිය', 'තත්ත්වය', 'වවුචරය', 'ගෙවූ දිනය'],
-        rows,
-      };
-    }
+        }),
+    };
 
-    if (activeReportId === 'r5_interest') {
-      const rows = dataset.land_interest
+    // R5: Interest
+    const r5: GeneratedReportData = {
+      id: 'r5_interest',
+      title: titleOf('r5_interest'),
+      sheetName: 'R5_Interest',
+      headers: ['ව්‍යාපෘතිය', 'බිම් කොටස', 'හිමිකරු', 'මුළු පොලිය', 'බදු %', 'රඳවා ගැනීමේ බද්ද', 'ශුද්ධ පොලිය', 'වවුචර්/චෙක්පත්', 'තත්ත්වය', 'ගෙවූ දිනය'],
+      rows: dataset.land_interest
         .filter((i) => allowedParcelKeys.has(i.parcel_id) && inDateRange(i.payment_date || i.valuation_date || i.status_date))
         .map((i) => {
           const per = dataset.Land_person.find((x) => x.id === i.person_id || x.personal_id === i.personal_id);
@@ -968,96 +1076,92 @@ export function QuarterlyReportAndAlertsView({
             formatOptionByLang(i.current_status, INTEREST_STATUS_OPTIONS, lang),
             i.payment_date || '—',
           ];
+        }),
+    };
+
+    // R6 & R9: Payments & Date-wise payments
+    const paymentEntries: Array<{
+      date: string;
+      ref: string;
+      parcelId: string;
+      payee: string;
+      type: string;
+      amount: number;
+      status: string;
+    }> = [];
+
+    dataset.land_payments
+      .filter((p) => allowedParcelKeys.has(p.parcel_id) && inDateRange(p.payment_date))
+      .forEach((p) => {
+        const per = dataset.Land_person.find((x) => x.id === p.person_id || x.personal_id === p.person_id);
+        paymentEntries.push({
+          date: p.payment_date || p.created_at.slice(0, 10),
+          ref: p.voucher_number || p.payment_reference,
+          parcelId: p.parcel_id,
+          payee: per?.person_name || p.person_id || '—',
+          type: p.payment_type,
+          amount: p.amount,
+          status: p.status,
         });
-      return {
-        title,
-        sheetName: 'R5_Interest',
-        headers: ['ව්‍යාපෘතිය', 'බිම් කොටස', 'හිමිකරු', 'මුළු පොලිය', 'බදු %', 'රඳවා ගැනීමේ බද්ද', 'ශුද්ධ පොලිය', 'වවුචර්/චෙක්පත්', 'තත්ත්වය', 'ගෙවූ දිනය'],
-        rows,
-      };
-    }
+      });
 
-    if (activeReportId === 'r6_payments' || activeReportId === 'r9_date_payments') {
-      const paymentEntries: Array<{
-        date: string;
-        ref: string;
-        parcelId: string;
-        payee: string;
-        type: string;
-        amount: number;
-        status: string;
-      }> = [];
-
-      dataset.land_payments
-        .filter((p) => allowedParcelKeys.has(p.parcel_id) && inDateRange(p.payment_date))
-        .forEach((p) => {
-          const per = dataset.Land_person.find((x) => x.id === p.person_id || x.personal_id === p.person_id);
-          paymentEntries.push({
-            date: p.payment_date || p.created_at.slice(0, 10),
-            ref: p.voucher_number || p.payment_reference,
-            parcelId: p.parcel_id,
-            payee: per?.person_name || p.person_id || '—',
-            type: p.payment_type,
-            amount: p.amount,
-            status: p.status,
-          });
+    dataset.land_compensation
+      .filter(
+        (c) =>
+          allowedParcelKeys.has(c.parcel_id) &&
+          (isRecordSettledStatus(c.current_status) || Boolean(c.payment_date)) &&
+          inDateRange(c.payment_date || c.status_date)
+      )
+      .forEach((c) => {
+        const per = dataset.Land_person.find((x) => x.id === c.person_id || x.personal_id === c.personal_id);
+        paymentEntries.push({
+          date: c.payment_date || c.status_date || '—',
+          ref: c.voucher_number || c.id,
+          parcelId: c.parcel_id,
+          payee: per?.person_name || c.personal_id || '—',
+          type: 'Compensation',
+          amount: c.compensation_amount,
+          status: formatOptionByLang(c.current_status, COMPENSATION_STATUS_OPTIONS, lang),
         });
+      });
 
-      // Also include settled compensation / interest items with payment_date or voucher if not duplicated
-      dataset.land_compensation
-        .filter(
-          (c) =>
-            allowedParcelKeys.has(c.parcel_id) &&
-            (isRecordSettledStatus(c.current_status) || Boolean(c.payment_date)) &&
-            inDateRange(c.payment_date || c.status_date)
-        )
-        .forEach((c) => {
-          const per = dataset.Land_person.find((x) => x.id === c.person_id || x.personal_id === c.personal_id);
-          paymentEntries.push({
-            date: c.payment_date || c.status_date || '—',
-            ref: c.voucher_number || c.id,
-            parcelId: c.parcel_id,
-            payee: per?.person_name || c.personal_id || '—',
-            type: 'Compensation',
-            amount: c.compensation_amount,
-            status: formatOptionByLang(c.current_status, COMPENSATION_STATUS_OPTIONS, lang),
-          });
+    dataset.land_interest
+      .filter(
+        (i) =>
+          allowedParcelKeys.has(i.parcel_id) &&
+          (isRecordSettledStatus(i.current_status) || Boolean(i.payment_date)) &&
+          inDateRange(i.payment_date || i.status_date)
+      )
+      .forEach((i) => {
+        const per = dataset.Land_person.find((x) => x.id === i.person_id || x.personal_id === i.personal_id);
+        paymentEntries.push({
+          date: i.payment_date || i.status_date || '—',
+          ref: i.voucher_number || i.id,
+          parcelId: i.parcel_id,
+          payee: per?.person_name || i.personal_id || '—',
+          type: 'Interest',
+          amount: i.interest_amount || i.compensation_amount || 0,
+          status: formatOptionByLang(i.current_status, INTEREST_STATUS_OPTIONS, lang),
         });
+      });
 
-      dataset.land_interest
-        .filter(
-          (i) =>
-            allowedParcelKeys.has(i.parcel_id) &&
-            (isRecordSettledStatus(i.current_status) || Boolean(i.payment_date)) &&
-            inDateRange(i.payment_date || i.status_date)
-        )
-        .forEach((i) => {
-          const per = dataset.Land_person.find((x) => x.id === i.person_id || x.personal_id === i.personal_id);
-          paymentEntries.push({
-            date: i.payment_date || i.status_date || '—',
-            ref: i.voucher_number || i.id,
-            parcelId: i.parcel_id,
-            payee: per?.person_name || i.personal_id || '—',
-            type: 'Interest',
-            amount: i.interest_amount || i.compensation_amount || 0,
-            status: formatOptionByLang(i.current_status, INTEREST_STATUS_OPTIONS, lang),
-          });
-        });
+    const sortedPaymentEntries = [...paymentEntries].sort((a, b) => a.date.localeCompare(b.date));
 
-      if (activeReportId === 'r9_date_payments') {
-        paymentEntries.sort((a, b) => a.date.localeCompare(b.date));
-      }
+    const r6: GeneratedReportData = {
+      id: 'r6_payments',
+      title: titleOf('r6_payments'),
+      sheetName: 'R6_Payments',
+      headers: ['දිනය', 'වවුචර් / යොමු අංකය', 'බිම් කොටස', 'හිමිකරු', 'වර්ගය', 'මුදල (LKR)', 'තත්ත්වය'],
+      rows: paymentEntries.map((e) => [e.date, e.ref, e.parcelId, e.payee, e.type, e.amount, e.status]),
+    };
 
-      return {
-        title,
-        sheetName: activeReportId === 'r9_date_payments' ? 'R9_Date_Payments' : 'R6_Payments',
-        headers: ['දිනය', 'වවුචර් / යොමු අංකය', 'බිම් කොටස', 'හිමිකරු', 'වර්ගය', 'මුදල (LKR)', 'තත්ත්වය'],
-        rows: paymentEntries.map((e) => [e.date, e.ref, e.parcelId, e.payee, e.type, e.amount, e.status]),
-      };
-    }
-
-    if (activeReportId === 'r7_paid_unpaid') {
-      const rows = parcelsFiltered.map((pcl) => {
+    // R7: Paid / Unpaid
+    const r7: GeneratedReportData = {
+      id: 'r7_paid_unpaid',
+      title: titleOf('r7_paid_unpaid'),
+      sheetName: 'R7_Paid_Unpaid',
+      headers: ['බිම් කොටස', 'GN වසම', 'වන්දි (LKR)', 'පොලී (LKR)', 'මුළු අගය', 'ගෙවූ මුදල', 'හිඟ මුදල', 'ගෙවීම් තත්ත්වය'],
+      rows: parcelsFiltered.map((pcl) => {
         const compTotal = dataset.land_compensation
           .filter((c) => c.parcel_id === pcl.id || c.parcel_id === pcl.parcel_id)
           .reduce((s, c) => s + (c.compensation_amount || 0), 0);
@@ -1103,17 +1207,16 @@ export function QuarterlyReportAndAlertsView({
           due,
           stateLabel,
         ];
-      });
-      return {
-        title,
-        sheetName: 'R7_Paid_Unpaid',
-        headers: ['බිම් කොටස', 'GN වසම', 'වන්දි (LKR)', 'පොලී (LKR)', 'මුළු අගය', 'ගෙවූ මුදල', 'හිඟ මුදල', 'ගෙවීම් තත්ත්වය'],
-        rows,
-      };
-    }
+      }),
+    };
 
-    if (activeReportId === 'r8_arrears') {
-      const rows = parcelsFiltered
+    // R8: Arrears
+    const r8: GeneratedReportData = {
+      id: 'r8_arrears',
+      title: titleOf('r8_arrears'),
+      sheetName: 'R8_Arrears',
+      headers: ['බිම් කොටස', 'ව්‍යාපෘතිය', 'GN වසම', 'හිමිකරු', 'මුළු මුදල (LKR)', 'ගෙවූ මුදල', 'හිඟ මුදල (LKR)'],
+      rows: parcelsFiltered
         .map((pcl) => {
           const total =
             dataset.land_compensation
@@ -1155,16 +1258,18 @@ export function QuarterlyReportAndAlertsView({
           x.total,
           x.paid,
           x.due,
-        ]);
-      return {
-        title,
-        sheetName: 'R8_Arrears',
-        headers: ['බිම් කොටස', 'ව්‍යාපෘතිය', 'GN වසම', 'හිමිකරු', 'මුළු මුදල (LKR)', 'ගෙවූ මුදල', 'හිඟ මුදල (LKR)'],
-        rows,
-      };
-    }
+        ]),
+    };
 
-    // r10_gn_division
+    const r9: GeneratedReportData = {
+      id: 'r9_date_payments',
+      title: titleOf('r9_date_payments'),
+      sheetName: 'R9_Date_Payments',
+      headers: ['දිනය', 'වවුචර් / යොමු අංකය', 'බිම් කොටස', 'හිමිකරු', 'වර්ගය', 'මුදල (LKR)', 'තත්ත්වය'],
+      rows: sortedPaymentEntries.map((e) => [e.date, e.ref, e.parcelId, e.payee, e.type, e.amount, e.status]),
+    };
+
+    // R10: GN Division
     const gnMap = new Map<
       string,
       { gn: string; projects: Set<string>; parcels: number; ha: number; comp: number; interest: number }
@@ -1190,8 +1295,9 @@ export function QuarterlyReportAndAlertsView({
         .reduce((s, i) => s + (i.interest_amount || i.compensation_amount || 0), 0);
       gnMap.set(gn, entry);
     }
-    return {
-      title,
+    const r10: GeneratedReportData = {
+      id: 'r10_gn_division',
+      title: titleOf('r10_gn_division'),
       sheetName: 'R10_GN_Division',
       headers: ['GN වසම', 'ව්‍යාපෘති ගණන', 'බිම් කොටස් ගණන', 'භූමි ප්‍රමාණය (Ha)', 'මුළු වන්දි (LKR)', 'මුළු පොලී (LKR)'],
       rows: Array.from(gnMap.values()).map((g) => [
@@ -1203,7 +1309,14 @@ export function QuarterlyReportAndAlertsView({
         g.interest,
       ]),
     };
-  }, [activeReportId, dataset, filterProjectId, filterGn, fromDate, toDate, lang]);
+
+    return [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10];
+  }, [dataset, filterProjectId, filterGn, fromDate, toDate, lang]);
+
+  const activeGeneratedReport = useMemo(
+    () => allGeneratedReports.find((r) => r.id === activeReportId) || allGeneratedReports[0],
+    [allGeneratedReports, activeReportId]
+  );
 
   const handleDownloadActiveReportExcel = () => {
     const blob = buildSingleTableWorkbook(
@@ -1212,6 +1325,70 @@ export function QuarterlyReportAndAlertsView({
       activeGeneratedReport.rows
     );
     downloadBlob(blob, `Matara_${activeGeneratedReport.sheetName}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
+  const handleDownloadAllReportsExcel = () => {
+    const statusHeaders = [
+      pickLang(lang, 'ව්‍යාපෘති තත්ත්වය', 'திட்ட நிலை', 'Project Status'),
+      pickLang(lang, 'ව්‍යාපෘති ගණන', 'திட்டங்கள்', 'Projects'),
+      pickLang(lang, 'බිම් කොටස් ගණන', 'காணித் துண்டுகள்', 'Parcels'),
+      pickLang(lang, 'හිමිකම්කරුවන් ගණන', 'உரிமையாளர்கள்', 'Persons'),
+      pickLang(lang, 'ඉඩම් ප්‍රමාණය (Ha)', 'காணி அளவு (Ha)', 'Land Extent (Ha)'),
+      pickLang(lang, 'මුළු වන්දි (LKR)', 'மொத்த நட்டஈடு (LKR)', 'Total Compensation (LKR)'),
+      pickLang(lang, 'මුළු පොලී (LKR)', 'மொத்த வட்டி (LKR)', 'Total Interest (LKR)'),
+    ];
+    const statusRows: Array<Array<string | number>> = projectStatusSummary.rows.map((r) => [
+      r.status,
+      r.projectCount,
+      r.parcelCount,
+      r.personCount,
+      Number(r.totalHectares.toFixed(4)),
+      r.totalComp,
+      r.totalInterest,
+    ]);
+    statusRows.push([
+      pickLang(lang, 'මුළු එකතුව', 'மொத்தம்', 'Grand Total'),
+      projectStatusSummary.totals.projectCount,
+      projectStatusSummary.totals.parcelCount,
+      projectStatusSummary.totals.personCount,
+      Number(projectStatusSummary.totals.totalHectares.toFixed(4)),
+      projectStatusSummary.totals.totalComp,
+      projectStatusSummary.totals.totalInterest,
+    ]);
+
+    const quarterlyHeaders = [
+      'අනු අංකය',
+      'අත්පත් යෝජනාව',
+      'භූමි ප්‍රමාණය (හෙක්ටයාර)',
+      'කැබලි ගණන',
+      ...QUARTERLY_PODU_COLUMNS,
+      'වැඩ අවසන් කැබලි ගණන',
+      'අවසන් නොකරන ලද ආසන්න වර්ෂය',
+      'වෙනත්',
+      'එකතුව',
+    ];
+    const quarterlyRows: Array<Array<string | number>> = matrixRows.map((r) => [
+      r.serialNo,
+      `${r.project.acquisition_ref || r.project.project_code} - ${r.project.project_name}`,
+      Number(r.totalHectares.toFixed(4)),
+      r.parcelCount,
+      ...QUARTERLY_PODU_COLUMNS.map((c) => r.counts[c] || 0),
+      r.completedCount,
+      r.nearestIncompleteYear,
+      r.otherCount,
+      r.rowTotal,
+    ]);
+
+    const blob = buildAllReportsCombinedWorkbook([
+      { name: '0_Status_Summary', headers: statusHeaders, rows: statusRows },
+      ...allGeneratedReports.map((rep) => ({
+        name: rep.sheetName,
+        headers: rep.headers,
+        rows: rep.rows,
+      })),
+      { name: '11_Quarterly_Matrix', headers: quarterlyHeaders, rows: quarterlyRows },
+    ]);
+    downloadBlob(blob, `All_Reports_Combined_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
   if (mode === 'alerts') {
@@ -1260,31 +1437,37 @@ export function QuarterlyReportAndAlertsView({
           </div>
         </div>
 
-        {/* Section Breakdown Summary Bar (showing alert count per statutory section) */}
-        <div className="royal-glass rounded-2xl p-4">
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        {/* Section Breakdown Summary Bar (showing alert count per statutory section & sub-section) */}
+        <div className="royal-glass space-y-3 rounded-2xl p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-bold text-violet-950 dark:text-amber-200">
               {pickLang(
                 lang,
-                'එක් එක් වගන්තිය අනුව ඇඟවීම් ගණන (Section-wise SLA Breakdown)',
-                'சட்டப் பிரிவு வாரியான எச்சரிக்கை எண்ணிக்கை',
-                'Alert Counts by Statutory Section (වගන්ති අනුව)'
+                'වගන්ති සහ උප වගන්ති අනුව ඇඟවීම් වර්ගීකරණය (Grouped by Statutory Section & උප වගන්ති)',
+                'சட்டப் பிரிவு & துணைப்பிரிவு வாரியான எச்சரிக்கை எண்ணிக்கை',
+                'Alerts Categorized by Statutory Section & Sub-Section (උප වගන්ති අනුව)'
               )}
             </p>
-            {selectedAlertPodu !== 'ALL' && (
+            {(selectedAlertPodu !== 'ALL' || selectedAlertSubStatus !== 'ALL') && (
               <button
                 type="button"
-                onClick={() => setSelectedAlertPodu('ALL')}
+                onClick={() => {
+                  setSelectedAlertPodu('ALL');
+                  setSelectedAlertSubStatus('ALL');
+                }}
                 className="text-xs font-bold text-amber-700 hover:underline dark:text-amber-300"
               >
-                {pickLang(lang, 'සියලු වගන්ති වෙන වෙනම පෙන්වන්න', 'அனைத்து பிரிவுகளையும் காட்டு', 'Show All Sections Separately')}
+                {pickLang(lang, 'සියලු වගන්ති/උප වගන්ති පෙන්වන්න', 'அனைத்து பிரிவுகளையும் காட்டு', 'Reset All Section Filters')}
               </button>
             )}
           </div>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => setSelectedAlertPodu('ALL')}
+              onClick={() => {
+                setSelectedAlertPodu('ALL');
+                setSelectedAlertSubStatus('ALL');
+              }}
               className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition-all ${
                 selectedAlertPodu === 'ALL'
                   ? 'border-amber-500 bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-xs'
@@ -1297,7 +1480,10 @@ export function QuarterlyReportAndAlertsView({
               <button
                 key={sec.poduKey}
                 type="button"
-                onClick={() => setSelectedAlertPodu(sec.poduKey === selectedAlertPodu ? 'ALL' : sec.poduKey)}
+                onClick={() => {
+                  setSelectedAlertPodu(sec.poduKey === selectedAlertPodu ? 'ALL' : sec.poduKey);
+                  setSelectedAlertSubStatus('ALL');
+                }}
                 className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-all ${
                   selectedAlertPodu === sec.poduKey
                     ? 'border-amber-500 bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-xs'
@@ -1316,9 +1502,33 @@ export function QuarterlyReportAndAlertsView({
               </button>
             ))}
           </div>
+
+          {subSectionCountSummary.length > 0 && (
+            <div className="border-t border-violet-200/60 pt-2.5 dark:border-violet-800/70">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-bold text-violet-800 dark:text-amber-300">
+                  {pickLang(lang, 'උප වගන්තිය අනුව පෙරහන:', 'துணைப்பிரிவு:', 'Filter by උප වගන්තිය:')}
+                </span>
+                <select
+                  value={selectedAlertSubStatus}
+                  onChange={(e) => setSelectedAlertSubStatus(e.target.value)}
+                  className="max-w-md rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                >
+                  <option value="ALL">
+                    — {pickLang(lang, 'සියලු උප වගන්ති (වෙන වෙනම කාණ්ඩ කර පෙන්වයි)', 'All Sub-Sections Grouped', 'All Sub-Sections (Grouped)')} ({subSectionCountSummary.length}) —
+                  </option>
+                  {subSectionCountSummary.map((sub) => (
+                    <option key={sub.subKey} value={sub.subKey}>
+                      [වගන්තිය {sub.poduKey}] {sub.subKey} ({sub.total}{sub.overdue > 0 ? ` · ${sub.overdue} ප්‍රමාද` : ''})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Section-by-Section Alert Tables */}
+        {/* Section-by-Section & Sub-Section (උප වගන්ති) Grouped Alert Cards */}
         {sectionAlertGroups.length === 0 ? (
           <div className="royal-glass rounded-2xl px-4 py-8 text-center text-xs text-violet-500">
             {pickLang(lang, 'තෝරාගත් පෙරහනට ගැළපෙන ඇඟවීම් නැත.', 'எச்சரிக்கைகள் எதுவும் இல்லை.', 'No workflow alerts match the selected filter.')}
@@ -1331,7 +1541,9 @@ export function QuarterlyReportAndAlertsView({
                   <span className="rounded-lg bg-violet-700 px-2.5 py-1 font-mono text-xs font-extrabold text-white dark:bg-amber-500 dark:text-violet-950">
                     වගන්තිය {group.poduKey}
                   </span>
-                  <h4 className="text-xs font-bold text-violet-950 dark:text-white">{group.labelSi}</h4>
+                  <h4 className="text-xs font-bold text-violet-950 dark:text-white">
+                    {group.labelSi} · {group.subGroups.length} {pickLang(lang, 'උප වගන්ති', 'துணைப்பிரிவுகள்', 'Sub-sections')}
+                  </h4>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
                   <span className="rounded-lg bg-white/80 px-2.5 py-1 text-violet-900 dark:bg-violet-900/60 dark:text-violet-100">
@@ -1350,78 +1562,103 @@ export function QuarterlyReportAndAlertsView({
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-violet-200/70 bg-violet-100/40 text-violet-800 dark:border-violet-800 dark:bg-violet-950/50 dark:text-amber-200">
-                      <th className="px-4 py-2.5 font-semibold">{pickLang(lang, 'බිම් කොටස / ව්‍යාපෘතිය', 'காணி / திட்டம்', 'Parcel / Project')}</th>
-                      <th className="px-4 py-2.5 font-semibold">{pickLang(lang, 'පොදු / බි-13 උප තත්ත්වය', 'பொது / துணை நிலை', 'Podu & බි-13 Sub-Status')}</th>
-                      <th className="px-4 py-2.5 font-semibold">{pickLang(lang, 'කාලසීමාව', 'கால அளவு', 'Period')}</th>
-                      <th className="px-4 py-2.5 font-semibold">{pickLang(lang, 'තත්ත්ව දිනය', 'நிலைத் திகதி', 'Status Date')}</th>
-                      <th className="px-4 py-2.5 font-semibold">{pickLang(lang, 'Alert දිනය (Due)', 'எச்சரிக்கை திகதி', 'Due Date (Alert)')}</th>
-                      <th className="px-4 py-2.5 font-semibold">{pickLang(lang, 'කාලසීමා තත්ත්වය', 'நிலை', 'Timeline State')}</th>
-                      <th className="px-4 py-2.5 text-right font-semibold">{pickLang(lang, 'ක්‍රියාව', 'செயல்', 'Action')}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
-                    {group.alerts.map((alr) => (
-                      <tr key={alr.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
-                        <td className="px-4 py-3">
-                          <p className="font-mono font-bold text-violet-950 dark:text-white">{alr.parcel?.parcel_number || alr.parcel_id}</p>
-                          <p className="max-w-[210px] truncate text-violet-700 dark:text-violet-300">{alr.project?.project_name}</p>
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="rounded bg-violet-700 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white dark:bg-amber-500 dark:text-violet-950">
-                              පොදු {alr.poduStatus}
-                            </span>
-                            {alr.statusNote && (
-                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-200">
-                                {alr.statusNote}
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-1 max-w-[260px] text-violet-900 dark:text-violet-100">
-                            {alr.subStatusText || stageLabel(lang, alr.stage)}
-                          </p>
-                        </td>
-                        <td className="px-4 py-3 font-semibold text-amber-800 dark:text-amber-300">
-                          {alr.periodLabel} ({alr.allowed_days}d)
-                        </td>
-                        <td className="px-4 py-3 font-mono tabular-nums text-violet-700 dark:text-violet-300">{alr.entered_date}</td>
-                        <td className="px-4 py-3 font-mono font-bold tabular-nums text-violet-950 dark:text-amber-200">
-                          {alr.due_date}
-                        </td>
-                        <td className="px-4 py-3">
-                          {alr.is_completed ? (
-                            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
-                              <CheckCircle2 className="h-3.5 w-3.5" /> {pickLang(lang, 'සම්පූර්ණයි', 'முடிந்தது', 'Completed')}
-                            </span>
-                          ) : alr.isOverdue ? (
-                            <span className="inline-flex items-center gap-1 font-bold text-rose-700 tabular-nums dark:text-rose-400">
-                              <AlertCircle className="h-3.5 w-3.5" /> +{alr.diffDays} {pickLang(lang, 'දින ප්‍රමාදයි', 'நாள் தாமதம்', 'days overdue')}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 font-semibold text-amber-700 tabular-nums dark:text-amber-300">
-                              <Clock className="h-3.5 w-3.5" /> {Math.abs(alr.diffDays)} {pickLang(lang, 'දින ඉතිරියි', 'நாள் மீதி', 'days left')}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          {!alr.is_completed && canEdit && (
-                            <button
-                              type="button"
-                              onClick={() => onCompleteAlert(alr.id)}
-                              className="rounded-lg border border-violet-300 px-2.5 py-1 text-xs font-semibold text-violet-900 hover:bg-violet-100 dark:border-amber-400/30 dark:text-amber-200 dark:hover:bg-violet-900"
-                            >
-                              {pickLang(lang, 'නිම කළා සලකුණු කරන්න', 'முடிந்ததாகக் குறி', 'Mark Cleared')}
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="divide-y divide-violet-200/70 dark:divide-violet-800">
+                {group.subGroups.map((subGrp) => (
+                  <div key={subGrp.subKey}>
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50/75 px-4 py-2 dark:bg-violet-900/40">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-md bg-amber-500/25 px-2 py-0.5 text-[11px] font-bold text-amber-950 dark:text-amber-200">
+                          උප වගන්තිය
+                        </span>
+                        <span className="text-xs font-bold text-violet-950 dark:text-white">{subGrp.subLabel}</span>
+                        <span className="rounded bg-violet-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-violet-800 dark:bg-violet-800 dark:text-amber-200">
+                          {subGrp.periodLabel}
+                        </span>
+                        {subGrp.statusNote && (
+                          <span className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                            ({subGrp.statusNote})
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold">
+                        <span className="rounded bg-white/80 px-2 py-0.5 text-violet-900 dark:bg-violet-950 dark:text-violet-200">
+                          {subGrp.alerts.length} {pickLang(lang, 'කැබලි', 'காணிகள்', 'items')}
+                        </span>
+                        {subGrp.overdueCount > 0 && (
+                          <span className="rounded bg-rose-600 px-2 py-0.5 text-white">
+                            {subGrp.overdueCount} {pickLang(lang, 'ප්‍රමාද', 'தாமதம்', 'overdue')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-violet-200/70 bg-violet-100/40 text-violet-800 dark:border-violet-800 dark:bg-violet-950/50 dark:text-amber-200">
+                            <th className="px-4 py-2 font-semibold">{pickLang(lang, 'බිම් කොටස / ව්‍යාපෘතිය', 'காணி / திட்டம்', 'Parcel / Project')}</th>
+                            <th className="px-4 py-2 font-semibold">{pickLang(lang, 'කාලසීමාව', 'கால அளவு', 'Period')}</th>
+                            <th className="px-4 py-2 font-semibold">{pickLang(lang, 'තත්ත්ව දිනය', 'நிலைத் திகதி', 'Status Date')}</th>
+                            <th className="px-4 py-2 font-semibold">{pickLang(lang, 'Alert දිනය (Due)', 'எச்சரிக்கை திகதி', 'Due Date (Alert)')}</th>
+                            <th className="px-4 py-2 font-semibold">{pickLang(lang, 'කාලසීමා තත්ත්වය', 'நிலை', 'Timeline State')}</th>
+                            <th className="px-4 py-2 text-right font-semibold">{pickLang(lang, 'ක්‍රියාව', 'செயல்', 'Action')}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-violet-100 dark:divide-violet-800/60">
+                          {subGrp.alerts.map((alr) => (
+                            <tr key={alr.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
+                              <td className="px-4 py-2.5">
+                                <p className="font-mono font-bold text-violet-950 dark:text-white">
+                                  {alr.parcel?.parcel_number || alr.parcel_id}
+                                  {alr.parcel?.land_name ? ` · ${alr.parcel.land_name}` : ''}
+                                </p>
+                                <p className="max-w-[260px] truncate text-violet-700 dark:text-violet-300">{alr.project?.project_name}</p>
+                                {alr.parcel?.status_pause_reason && (
+                                  <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                                    හේතුව: {alr.parcel.status_pause_reason}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="px-4 py-2.5 font-semibold text-amber-800 dark:text-amber-300">
+                                {alr.periodLabel} ({alr.allowed_days}d)
+                              </td>
+                              <td className="px-4 py-2.5 font-mono tabular-nums text-violet-700 dark:text-violet-300">{alr.entered_date}</td>
+                              <td className="px-4 py-2.5 font-mono font-bold tabular-nums text-violet-950 dark:text-amber-200">
+                                {alr.due_date}
+                              </td>
+                              <td className="px-4 py-2.5">
+                                {alr.is_completed ? (
+                                  <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
+                                    <CheckCircle2 className="h-3.5 w-3.5" /> {pickLang(lang, 'සම්පූර්ණයි', 'முடிந்தது', 'Completed')}
+                                  </span>
+                                ) : alr.isOverdue ? (
+                                  <span className="inline-flex items-center gap-1 font-bold text-rose-700 tabular-nums dark:text-rose-400">
+                                    <AlertCircle className="h-3.5 w-3.5" /> +{alr.diffDays} {pickLang(lang, 'දින ප්‍රමාදයි', 'நாள் தாமதம்', 'days overdue')}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 font-semibold text-amber-700 tabular-nums dark:text-amber-300">
+                                    <Clock className="h-3.5 w-3.5" /> {Math.abs(alr.diffDays)} {pickLang(lang, 'දින ඉතිරියි', 'நாள் மீதி', 'days left')}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-2.5 text-right">
+                                {!alr.is_completed && canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onCompleteAlert(alr.id)}
+                                    className="rounded-lg border border-violet-300 px-2.5 py-1 text-xs font-semibold text-violet-900 hover:bg-violet-100 dark:border-amber-400/30 dark:text-amber-200 dark:hover:bg-violet-900"
+                                  >
+                                    {pickLang(lang, 'නිම කළා සලකුණු කරන්න', 'முடிந்ததாகக் குறி', 'Mark Cleared')}
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           ))
@@ -1435,39 +1672,59 @@ export function QuarterlyReportAndAlertsView({
   // ============================================================================
   return (
     <div className="space-y-6">
-      {/* Sub-view Switcher */}
+      {/* Sub-view Switcher + Combined All-Reports Export Bar */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-bold text-violet-950 dark:text-white">
           {pickLang(lang, 'වාර්තා මධ්‍යස්ථානය (Reports)', 'அறிக்கைகள் (Reports)', 'Reports & Official Dossiers')}
         </h2>
-        <div className="flex items-center gap-1 rounded-xl border border-violet-200/70 bg-violet-100/60 p-1 dark:border-violet-800 dark:bg-violet-950/60">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setReportSubView('hub')}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
-              reportSubView === 'hub'
-                ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-xs'
-                : 'text-violet-800 hover:bg-white/60 dark:text-violet-200'
-            }`}
+            onClick={handleDownloadAllReportsExcel}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/20 dark:text-emerald-200"
           >
-            {pickLang(lang, 'වාර්තා 10, තත්ත්ව සාරාංශය සහ NIC', '10 அறிக்கைகள் & NIC', '10 Reports, Status Summary & NIC')}
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            {pickLang(lang, 'සියලු වාර්තා එකවර Excel (.xlsx)', 'அனைத்து அறிக்கை Excel', 'All Reports Excel')}
           </button>
-          <button
-            type="button"
-            onClick={() => setReportSubView('quarterly')}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
-              reportSubView === 'quarterly'
-                ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-xs'
-                : 'text-violet-800 hover:bg-white/60 dark:text-violet-200'
-            }`}
-          >
-            {pickLang(lang, 'කාර්තු ප්‍රගති වගුව (Form බි-13)', 'காலாண்டு அறிக்கை', 'Quarterly Matrix (Form බි-13)')}
-          </button>
+          {canPrint && (
+            <button
+              type="button"
+              onClick={() => triggerScopedPrint('all_reports')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-600 to-violet-700 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm hover:opacity-95"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              {pickLang(lang, 'සියලු වාර්තා එකවර PDF මුද්‍රණය', 'அனைத்து அறிக்கை PDF', 'Print All Reports PDF')}
+            </button>
+          )}
+          <div className="flex items-center gap-1 rounded-xl border border-violet-200/70 bg-violet-100/60 p-1 dark:border-violet-800 dark:bg-violet-950/60">
+            <button
+              type="button"
+              onClick={() => setReportSubView('hub')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                reportSubView === 'hub'
+                  ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-xs'
+                  : 'text-violet-800 hover:bg-white/60 dark:text-violet-200'
+              }`}
+            >
+              {pickLang(lang, 'වාර්තා 10, තත්ත්ව සාරාංශය සහ NIC', '10 அறிக்கைகள் & NIC', '10 Reports, Status Summary & NIC')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setReportSubView('quarterly')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                reportSubView === 'quarterly'
+                  ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-xs'
+                  : 'text-violet-800 hover:bg-white/60 dark:text-violet-200'
+              }`}
+            >
+              {pickLang(lang, 'කාර්තු ප්‍රගති වගුව (Form බි-13)', 'காலாண்டு அறிக்கை', 'Quarterly Matrix (Form බි-13)')}
+            </button>
+          </div>
         </div>
       </div>
 
       {reportSubView === 'hub' && (
-        <div className="space-y-6">
+        <div className={`space-y-6 ${printScope === 'all_reports' ? 'no-print' : ''}`}>
           {/* Section A: Project Status Summary Report */}
           <section className={`royal-glass rounded-2xl p-5 ${printScope === 'status_summary' ? '' : 'no-print'}`}>
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-violet-200/70 pb-3 dark:border-amber-400/20">
@@ -1511,8 +1768,8 @@ export function QuarterlyReportAndAlertsView({
               </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+            <div className="overflow-x-auto print-table-wrap">
+              <table className="print-report-table w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-violet-200/70 bg-violet-100/50 text-violet-800 dark:border-violet-800 dark:bg-violet-950/60 dark:text-amber-200">
                     <th className="px-3 py-2.5 font-semibold">{pickLang(lang, 'තත්ත්වය (Status)', 'நிலை', 'Status')}</th>
@@ -1696,12 +1953,12 @@ export function QuarterlyReportAndAlertsView({
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
+              <div className="overflow-x-auto print-table-wrap">
+                <table className="print-report-table w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-violet-200/70 bg-violet-100/60 text-violet-900 dark:border-violet-800 dark:bg-violet-900/60 dark:text-amber-200">
                       {activeGeneratedReport.headers.map((h) => (
-                        <th key={h} className="px-3 py-2 font-semibold whitespace-nowrap">
+                        <th key={h} className="px-2.5 py-2 font-semibold">
                           {h}
                         </th>
                       ))}
@@ -2026,8 +2283,8 @@ export function QuarterlyReportAndAlertsView({
               </p>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="quarterly-matrix-table w-full border-collapse text-[11px]">
+            <div className="overflow-x-auto print-table-wrap">
+              <table className="quarterly-matrix-table print-report-table w-full border-collapse text-[11px]">
                 <thead>
                   <tr className="bg-violet-100/70 text-violet-950 dark:bg-violet-950/90 dark:text-amber-200">
                     <th className="border border-violet-300 px-1.5 py-2 text-center font-bold dark:border-violet-700">අනු අංකය</th>
@@ -2156,11 +2413,151 @@ export function QuarterlyReportAndAlertsView({
               </div>
               <div>
                 <p className="border-t border-violet-300 pt-2 dark:border-violet-700">
-                  {pickLang(lang, 'ප්‍රාදේශීය ලේකම් / අත්පත් නිලධාරි – මාතර', 'பிரதேச செயலாளர் / சுவீகரிப்பு அலுவலர் – மாத்தறை', 'Divisional Secretary / Acquiring Officer – Matara')}
+                  {pickLang(
+                    lang,
+                    `ප්‍රාදේශීය ලේකම් / අත්පත් නිලධාරි – ${officeNameSi || 'මාතර'}`,
+                    'பிரதேச செயலாளர் / சுவீகரிப்பு அலுவலர்',
+                    'Divisional Secretary / Acquiring Officer'
+                  )}
                 </p>
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Combined All-Reports Print Layout (Visible Only When Printing 'all_reports') */}
+      {printScope === 'all_reports' && (
+        <div className="hidden print:block space-y-6">
+          <div className="border-b-2 border-slate-800 pb-2 text-center">
+            <h1 className="text-base font-extrabold text-slate-900">
+              {officeNameSi || 'මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය'} — සම්පූර්ණ ඒකාබද්ධ වාර්තාව (All Reports Combined)
+            </h1>
+            <p className="text-[11px] text-slate-600">
+              නිකුත් කළ දිනය: {new Date().toISOString().slice(0, 10)} · {matrixTitle}
+            </p>
+          </div>
+
+          <section>
+            <h3 className="mb-2 text-xs font-bold text-slate-900">
+              0. {pickLang(lang, 'ව්‍යාපෘති තත්ත්වය අනුව සාරාංශ වාර්තාව', 'Status Summary', 'Project Status Summary')}
+            </h3>
+            <div className="print-table-wrap">
+              <table className="print-report-table w-full text-left text-xs">
+                <thead>
+                  <tr>
+                    <th>{pickLang(lang, 'තත්ත්වය', 'Status', 'Status')}</th>
+                    <th>{pickLang(lang, 'ව්‍යාපෘති', 'Projects', 'Projects')}</th>
+                    <th>{pickLang(lang, 'බිම් කොටස්', 'Parcels', 'Parcels')}</th>
+                    <th>{pickLang(lang, 'හිමිකරුවන්', 'Persons', 'Persons')}</th>
+                    <th>{pickLang(lang, 'ඉඩම් (Ha)', 'Extent', 'Extent (Ha)')}</th>
+                    <th>{pickLang(lang, 'මුළු වන්දි', 'Compensation', 'Total Comp (LKR)')}</th>
+                    <th>{pickLang(lang, 'මුළු පොලී', 'Interest', 'Total Interest (LKR)')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {projectStatusSummary.rows.map((r) => (
+                    <tr key={r.status}>
+                      <td>{r.status}</td>
+                      <td>{r.projectCount}</td>
+                      <td>{r.parcelCount}</td>
+                      <td>{r.personCount}</td>
+                      <td>{r.totalHectares.toFixed(4)} ha</td>
+                      <td>LKR {r.totalComp.toLocaleString()}</td>
+                      <td>LKR {r.totalInterest.toLocaleString()}</td>
+                    </tr>
+                  ))}
+                  <tr className="font-bold">
+                    <td>{pickLang(lang, 'මුළු එකතුව', 'Total', 'Grand Total')}</td>
+                    <td>{projectStatusSummary.totals.projectCount}</td>
+                    <td>{projectStatusSummary.totals.parcelCount}</td>
+                    <td>{projectStatusSummary.totals.personCount}</td>
+                    <td>{projectStatusSummary.totals.totalHectares.toFixed(4)} ha</td>
+                    <td>LKR {projectStatusSummary.totals.totalComp.toLocaleString()}</td>
+                    <td>LKR {projectStatusSummary.totals.totalInterest.toLocaleString()}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {allGeneratedReports.map((rep) => (
+            <section key={rep.id} className="print-page-break-before">
+              <h3 className="mb-2 text-xs font-bold text-slate-900">
+                {rep.title} ({rep.rows.length})
+              </h3>
+              <div className="print-table-wrap">
+                <table className="print-report-table w-full text-left text-xs">
+                  <thead>
+                    <tr>
+                      {rep.headers.map((h) => (
+                        <th key={h}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rep.rows.length === 0 ? (
+                      <tr>
+                        <td colSpan={rep.headers.length} className="text-center">
+                          දත්ත නැත
+                        </td>
+                      </tr>
+                    ) : (
+                      rep.rows.map((row, idx) => (
+                        <tr key={idx}>
+                          {row.map((cell, cIdx) => (
+                            <td key={cIdx}>{typeof cell === 'number' ? cell.toLocaleString() : cell}</td>
+                          ))}
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ))}
+
+          <section className="print-page-break-before">
+            <h3 className="mb-2 text-xs font-bold text-slate-900">11. {matrixTitle}</h3>
+            <div className="print-table-wrap">
+              <table className="quarterly-matrix-table print-report-table w-full border-collapse text-[11px]">
+                <thead>
+                  <tr>
+                    <th>අනු අංකය</th>
+                    <th>අත්පත් යෝජනාව</th>
+                    <th>භූමි ප්‍රමාණය (Ha)</th>
+                    <th>කැබලි</th>
+                    {QUARTERLY_PODU_COLUMNS.map((col) => (
+                      <th key={col}>{col}</th>
+                    ))}
+                    <th>වැඩ අවසන්</th>
+                    <th>ආසන්න වර්ෂය</th>
+                    <th>වෙනත්</th>
+                    <th>එකතුව</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {matrixRows.map((row) => (
+                    <tr key={row.project.id}>
+                      <td>{row.serialNo}</td>
+                      <td>
+                        {row.project.acquisition_ref || row.project.project_code} - {row.project.project_name}
+                      </td>
+                      <td>{row.totalHectares > 0 ? row.totalHectares.toFixed(4) : '—'}</td>
+                      <td>{row.parcelCount}</td>
+                      {QUARTERLY_PODU_COLUMNS.map((col) => (
+                        <td key={col}>{row.counts[col] || 0}</td>
+                      ))}
+                      <td>{row.completedCount}</td>
+                      <td>{row.nearestIncompleteYear}</td>
+                      <td>{row.otherCount}</td>
+                      <td>{row.rowTotal}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </div>
       )}
     </div>

@@ -501,6 +501,28 @@ export function buildQuarterlyMatrixWorkbook(
   });
 }
 
+export function buildAllReportsCombinedWorkbook(sheets: SheetInput[]): Blob {
+  const usedNames = new Set<string>();
+  const sanitized: SheetInput[] = sheets.map((s, idx) => {
+    let base = String(s.name || `Report_${idx + 1}`)
+      .replace(/[\\/?*[\]:]/g, ' ')
+      .trim()
+      .slice(0, 28);
+    if (!base) base = `Report_${idx + 1}`;
+    let candidate = base;
+    let counter = 2;
+    while (usedNames.has(candidate)) {
+      candidate = `${base.slice(0, 25)}_${counter++}`;
+    }
+    usedNames.add(candidate);
+    return { ...s, name: candidate };
+  });
+  const bytes = buildXlsxBytes(sanitized);
+  return new Blob([bytes.buffer as ArrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}
+
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

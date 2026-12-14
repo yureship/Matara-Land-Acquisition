@@ -376,27 +376,44 @@ function mapNormalizedDataset(
       const rawRemarks = getStr(r, ['remarks']);
       const parsedRemarks = extractTotalExtentFromRemarks(rawRemarks);
       const explicitExtent = getStr(r, ['total_land_extent', 'land_extent', 'extent', 'total_extent', 'area']);
-      const sheetGazettes: ProjectGazetteFile[] = parsedRemarks.gazetteDriveUrls.map((g, gIdx) => ({
-        id: `GAZ-SH-${idx}-${gIdx}`,
-        name: g.name,
-        url: g.url,
-        archivedToZipAt: g.archivedToZipAt,
-        archiveZipName: g.archiveZipName,
-        uploadedAt: getStr(r, ['created_at']) || new Date().toISOString().slice(0, 10),
-        uploadedBy: g.archivedToZipAt ? 'ZIP Backup' : 'Google Drive',
-      }));
+      const sheetGazettes: ProjectGazetteFile[] = parsedRemarks.gazetteDriveUrls.map((g, gIdx) => {
+        const localMatch = (prevProj?.gazette_files || []).find(
+          (lf) => (g.url && g.url !== 'LOCAL_FILE' && lf.url === g.url) || lf.name === g.name
+        );
+        return {
+          id: localMatch?.id || `GAZ-SH-${idx}-${gIdx}`,
+          name: g.name,
+          url: g.url === 'LOCAL_FILE' ? (localMatch?.url || '') : g.url,
+          previewDataUrl: localMatch?.previewDataUrl,
+          gazette_type: g.gazette_type || localMatch?.gazette_type,
+          gazette_no: g.gazette_no || localMatch?.gazette_no,
+          gazette_date: g.gazette_date || localMatch?.gazette_date,
+          is_amended: g.is_amended ?? localMatch?.is_amended,
+          amendment_note: g.amendment_note || localMatch?.amendment_note,
+          amended_at: g.amended_at || localMatch?.amended_at,
+          amended_by: g.amended_by || localMatch?.amended_by,
+          archivedToZipAt: g.archivedToZipAt,
+          archiveZipName: g.archiveZipName,
+          uploadedAt: localMatch?.uploadedAt || getStr(r, ['created_at']) || new Date().toISOString().slice(0, 10),
+          uploadedBy: g.archivedToZipAt ? 'ZIP Backup' : (localMatch?.uploadedBy || 'Google Drive'),
+        };
+      });
       const mergedGazettes = [...sheetGazettes];
       for (const localGf of prevProj?.gazette_files || []) {
         if (!mergedGazettes.some((g) => (g.url && g.url === localGf.url) || g.name === localGf.name)) {
           mergedGazettes.push(localGf);
         }
       }
+      const rawRecordRoomFlag = getStr(r, ['is_archived_to_record_room']).toLowerCase();
+      const recordRoomNo = getStr(r, ['record_room_no']) || prevProj?.record_room_no || '';
+      const recordRoomDate = getStr(r, ['record_room_archived_date']) || prevProj?.record_room_archived_date || '';
       return {
         id: pid,
         project_code: code,
         project_name: getStr(r, ['project_name'], 'Untitled Project'),
         project_type: getStr(r, ['project_type'], 'B1'),
         location: getStr(r, ['location'], 'Matara'),
+        village_name: getStr(r, ['village_name']) || prevProj?.village_name || '',
         start_date: getStr(r, ['start_date']),
         status: (getStr(r, ['status'], 'In Progress') as LandProject['status']),
         created_at: getStr(r, ['created_at']),
@@ -409,9 +426,14 @@ function mapNormalizedDataset(
         gazette_files: mergedGazettes,
         assigned_officer: getStr(r, ['assigned_officer']) || prevProj?.assigned_officer || '',
         requesting_institution: getStr(r, ['requesting_institution']),
+        funding_institution: getStr(r, ['funding_institution']) || prevProj?.funding_institution || '',
         ministry_reference_number: getStr(r, ['ministry_reference_number']),
         applicant_institution_ref: getStr(r, ['applicant_institution_ref']),
         acquisition_ref: getStr(r, ['acquisition_ref']),
+        is_archived_to_record_room:
+          rawRecordRoomFlag === 'true' || rawRecordRoomFlag === '1' || Boolean(recordRoomNo) || Boolean(prevProj?.is_archived_to_record_room),
+        record_room_no: recordRoomNo,
+        record_room_archived_date: recordRoomDate,
         sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2,
         data_entry_completed:
           getStr(r, ['status']) === 'Completed' ||
@@ -456,6 +478,31 @@ function mapNormalizedDataset(
       );
       const explicitPodu = getStr(r, ['podu_status']);
 
+      const parseDocAtt = (rawJson: string, fallback?: LandParcel['state_registration_form']) => {
+        if (!rawJson) return fallback;
+        try {
+          const parsed = JSON.parse(rawJson);
+          if (parsed && typeof parsed === 'object' && parsed.name) {
+            return {
+              ...parsed,
+              previewDataUrl: parsed.previewDataUrl || (fallback && fallback.name === parsed.name ? fallback.previewDataUrl : ''),
+            };
+          }
+        } catch {
+          // ignore malformed json
+        }
+        return fallback;
+      };
+      const rawHasCourt = getStr(r, ['has_court_case']).toLowerCase();
+      const rawCourtClosed = getStr(r, ['court_case_closed']).toLowerCase();
+      const rawHandover = getStr(r, ['state_land_handed_over']).toLowerCase();
+      const courtNo = getStr(r, ['court_case_no']) || prevParcel?.court_case_no || '';
+      const filingMethodRaw = getStr(r, ['court_case_filing_method']) || prevParcel?.court_case_filing_method || '';
+      const filingMethod =
+        filingMethodRaw === 'sec_33' || filingMethodRaw === 'sec_10_1_b_ag' || filingMethodRaw === 'other'
+          ? filingMethodRaw
+          : '';
+
       return {
         id: getStr(r, ['id', 'parcel_id'], parcelId),
         parcel_id: parcelId,
@@ -463,6 +510,7 @@ function mapNormalizedDataset(
         project_id: matchedProject?.id || getStr(r, ['project_id', 'project_code']),
         project_code: pCode || matchedProject?.project_code || '',
         lotNo: getStr(r, ['lotNo', 'lot_no']),
+        land_name: getStr(r, ['land_name']) || prevParcel?.land_name || '',
         block: getStr(r, ['block']),
         surveyPlan: getStr(r, ['surveyPlan', 'survey_plan']),
         village: getStr(r, ['village']),
@@ -472,6 +520,20 @@ function mapNormalizedDataset(
         acquisition_reference: getStr(r, ['acquisition_reference']),
         current_status: normalizedStage,
         status_date: getStr(r, ['status_date', 'status-date']),
+        status_pause_reason: getStr(r, ['status_pause_reason']) || prevParcel?.status_pause_reason || '',
+        has_court_case: rawHasCourt === 'true' || rawHasCourt === '1' || Boolean(courtNo) || Boolean(prevParcel?.has_court_case),
+        court_case_no: courtNo,
+        court_case_filing_method: filingMethod,
+        court_case_filing_other: getStr(r, ['court_case_filing_other']) || prevParcel?.court_case_filing_other || '',
+        court_case_status: getStr(r, ['court_case_status']) || prevParcel?.court_case_status || '',
+        court_case_closed: rawCourtClosed ? (rawCourtClosed === 'true' || rawCourtClosed === '1') : Boolean(prevParcel?.court_case_closed),
+        court_case_closed_date: getStr(r, ['court_case_closed_date']) || prevParcel?.court_case_closed_date || '',
+        court_case_reopened_date: getStr(r, ['court_case_reopened_date']) || prevParcel?.court_case_reopened_date || '',
+        state_registration_form: parseDocAtt(getStr(r, ['state_registration_form_json']), prevParcel?.state_registration_form),
+        sec44_institution_letter: parseDocAtt(getStr(r, ['sec44_institution_letter_json']), prevParcel?.sec44_institution_letter),
+        state_land_handed_over: rawHandover === 'true' || rawHandover === '1' || Boolean(prevParcel?.state_land_handed_over),
+        state_land_handover_subject: getStr(r, ['state_land_handover_subject']) || prevParcel?.state_land_handover_subject || '',
+        state_land_handover_date: getStr(r, ['state_land_handover_date']) || prevParcel?.state_land_handover_date || '',
         created_at: getStr(r, ['created_at']),
         gazette_reference_no: getStr(r, ['gazette_reference_no']),
         preliminary_plan_no: getStr(r, ['preliminary_plan_no']),
@@ -581,6 +643,13 @@ function mapNormalizedDataset(
         building_value: getNum(r, ['building_value'], 0),
         crop_value: getNum(r, ['crop_value'], 0),
         other_approved: getNum(r, ['other_approved'], 0),
+        statutory_compensation: getNum(r, ['statutory_compensation'], 0),
+        regulation_2008_allowance: getNum(r, ['regulation_2008_allowance'], 0),
+        development_value: getNum(r, ['development_value'], 0),
+        rent_act_amount: getNum(r, ['rent_act_amount'], 0),
+        leasehold_right: getNum(r, ['leasehold_right'], 0),
+        unclaimed_nominal_value: getNum(r, ['unclaimed_nominal_value'], 0),
+        complete_compensation: getNum(r, ['complete_compensation'], 0),
         sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2,
       };
     });
@@ -939,6 +1008,17 @@ function mapNormalizedDataset(
       signed_at: getStr(r, ['signed_at']),
       digital_signature_hash: getStr(r, ['digital_signature_hash']),
       digital_signature_note: getStr(r, ['digital_signature_note']),
+      revision_status: ((): IssuedDocumentRecord['revision_status'] => {
+        const rs = getStr(r, ['revision_status']);
+        if (rs === 'cancelled' || rs === 'amended' || rs === 'active') return rs;
+        return 'active';
+      })(),
+      revision_no: getNum(r, ['revision_no'], 1),
+      supersedes_doc_id: getStr(r, ['supersedes_doc_id']),
+      superseded_by_doc_id: getStr(r, ['superseded_by_doc_id']),
+      cancellation_reason: getStr(r, ['cancellation_reason']),
+      cancelled_at: getStr(r, ['cancelled_at']),
+      cancelled_by: getStr(r, ['cancelled_by']),
       sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2,
     }));
     const seenDoc = new Set(parsedDocs.map((d) => d.id));
@@ -1469,6 +1549,7 @@ export function serializeProjectForSheet(proj: LandProject): Record<string, unkn
     project_name: proj.project_name,
     project_type: proj.project_type,
     location: proj.location,
+    village_name: proj.village_name || '',
     start_date: proj.start_date,
     status: proj.status,
     created_at: proj.created_at,
@@ -1480,10 +1561,23 @@ export function serializeProjectForSheet(proj: LandProject): Record<string, unkn
     total_land_extent: proj.total_land_extent || '',
     assigned_officer: proj.assigned_officer || '',
     requesting_institution: proj.requesting_institution,
+    funding_institution: proj.funding_institution || '',
     ministry_reference_number: proj.ministry_reference_number,
     applicant_institution_ref: proj.applicant_institution_ref,
     acquisition_ref: proj.acquisition_ref,
+    is_archived_to_record_room: proj.is_archived_to_record_room ? 'true' : 'false',
+    record_room_no: proj.record_room_no || '',
+    record_room_archived_date: proj.record_room_archived_date || '',
   };
+}
+
+function compactAttachmentForSheet(att?: LandParcel['state_registration_form']): string {
+  if (!att) return '';
+  const compact = {
+    ...att,
+    previewDataUrl: att.previewDataUrl && att.previewDataUrl.length > 500 ? '' : att.previewDataUrl,
+  };
+  return JSON.stringify(compact);
 }
 
 export function serializeParcelForSheet(pcl: LandParcel, project?: LandProject): Record<string, unknown> {
@@ -1494,6 +1588,7 @@ export function serializeParcelForSheet(pcl: LandParcel, project?: LandProject):
     project_id: pcl.project_id,
     project_code: pcl.project_code || project?.project_code || '',
     lotNo: pcl.lotNo,
+    land_name: pcl.land_name || '',
     block: pcl.block,
     surveyPlan: pcl.surveyPlan,
     village: pcl.village,
@@ -1504,6 +1599,20 @@ export function serializeParcelForSheet(pcl: LandParcel, project?: LandProject):
     acquisition_reference: pcl.acquisition_reference,
     current_status: pcl.sub_status || pcl.current_status,
     status_date: pcl.status_date,
+    status_pause_reason: pcl.status_pause_reason || '',
+    has_court_case: pcl.has_court_case ? 'true' : 'false',
+    court_case_no: pcl.court_case_no || '',
+    court_case_filing_method: pcl.court_case_filing_method || '',
+    court_case_filing_other: pcl.court_case_filing_other || '',
+    court_case_status: pcl.court_case_status || '',
+    court_case_closed: pcl.court_case_closed ? 'true' : 'false',
+    court_case_closed_date: pcl.court_case_closed_date || '',
+    court_case_reopened_date: pcl.court_case_reopened_date || '',
+    state_registration_form_json: compactAttachmentForSheet(pcl.state_registration_form),
+    sec44_institution_letter_json: compactAttachmentForSheet(pcl.sec44_institution_letter),
+    state_land_handed_over: pcl.state_land_handed_over ? 'true' : 'false',
+    state_land_handover_subject: pcl.state_land_handover_subject || '',
+    state_land_handover_date: pcl.state_land_handover_date || '',
     created_at: pcl.created_at,
     gazette_reference_no: pcl.gazette_reference_no,
     preliminary_plan_no: pcl.preliminary_plan_no,
@@ -1571,6 +1680,13 @@ export function serializeCompensationForSheet(
     building_value: cmp.building_value,
     crop_value: cmp.crop_value,
     other_approved: cmp.other_approved,
+    statutory_compensation: cmp.statutory_compensation || 0,
+    regulation_2008_allowance: cmp.regulation_2008_allowance || 0,
+    development_value: cmp.development_value || 0,
+    rent_act_amount: cmp.rent_act_amount || 0,
+    leasehold_right: cmp.leasehold_right || 0,
+    unclaimed_nominal_value: cmp.unclaimed_nominal_value || 0,
+    complete_compensation: cmp.complete_compensation || 0,
   };
 }
 
@@ -1801,6 +1917,13 @@ export function serializeIssuedDocumentForSheet(doc: IssuedDocumentRecord): Reco
     signed_at: doc.signed_at || '',
     digital_signature_hash: doc.digital_signature_hash || '',
     digital_signature_note: doc.digital_signature_note || '',
+    revision_status: doc.revision_status || 'active',
+    revision_no: doc.revision_no || 1,
+    supersedes_doc_id: doc.supersedes_doc_id || '',
+    superseded_by_doc_id: doc.superseded_by_doc_id || '',
+    cancellation_reason: doc.cancellation_reason || '',
+    cancelled_at: doc.cancelled_at || '',
+    cancelled_by: doc.cancelled_by || '',
   };
 }
 

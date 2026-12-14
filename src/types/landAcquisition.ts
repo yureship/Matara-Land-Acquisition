@@ -313,9 +313,52 @@ export const ACQUISITION_STAGES: StageDefinition[] = [
   },
 ];
 
+export type GazetteCategoryCode =
+  | '38a_proviso'
+  | 'sec_5_declaration'
+  | 'sec_7_gazette'
+  | 'sec_33_gazette'
+  | 'sec_50_gazette'
+  | 'awasathu_gazette'
+  | 'prathyadishtta_gazette';
+
+export const GAZETTE_CATEGORY_OPTIONS: Array<{
+  code: GazetteCategoryCode;
+  si: string;
+  ta: string;
+  en: string;
+}> = [
+  { code: '38a_proviso', si: '38(a) අතුරු විධානය', ta: '38(a) அவசர விதி', en: '38(a) Proviso' },
+  { code: 'sec_5_declaration', si: '5 ප්‍රකාශය', ta: 'பிரிவு 5 பிரகடனம்', en: 'Section 5 Declaration' },
+  { code: 'sec_7_gazette', si: '7 ගැසට්පත', ta: 'பிரிவு 7 வர்த்தமானி', en: 'Section 7 Gazette' },
+  { code: 'sec_33_gazette', si: '33 ගැසට්පත', ta: 'பிரிவு 33 வர்த்தமானி', en: 'Section 33 Gazette' },
+  { code: 'sec_50_gazette', si: '50 ගැසට්පත', ta: 'பிரிவு 50 வர்த்தமானி', en: 'Section 50 Gazette' },
+  { code: 'awasathu_gazette', si: 'අවසතු කිරීම ගැසට්පත', ta: 'அவசத்து வர்த்தமானி', en: 'Awasathu Gazette' },
+  { code: 'prathyadishtta_gazette', si: 'ප්‍රත්‍යාදිෂ්ට ගැසට්පත', ta: 'பிரத்தியாதிஷ்ட வர்த்தமானி', en: 'Prathyadishtta Gazette' },
+];
+
+export interface UploadedDocAttachment {
+  id: string;
+  name: string;
+  url?: string;
+  driveFileId?: string;
+  previewDataUrl?: string;
+  mimeType?: string;
+  uploadedAt: string;
+  uploadedBy: string;
+  note?: string;
+}
+
 export interface ProjectGazetteFile {
   id: string;
   name: string;
+  gazette_type?: GazetteCategoryCode | string;
+  gazette_no?: string;
+  gazette_date?: string;
+  is_amended?: boolean;
+  amendment_note?: string;
+  amended_at?: string;
+  amended_by?: string;
   url?: string;
   driveFileId?: string;
   previewDataUrl?: string;
@@ -339,6 +382,8 @@ export interface LandProject {
   project_description: string;
   divisional_secretariat: string;
   gn_division: string;
+  village_name?: string;
+  funding_institution?: string;
   gazette_number: string;
   remarks: string;
   requesting_institution: string;
@@ -349,6 +394,9 @@ export interface LandProject {
   total_land_extent?: string;
   gazette_files?: ProjectGazetteFile[];
   assigned_officer?: string;
+  is_archived_to_record_room?: boolean;
+  record_room_no?: string;
+  record_room_archived_date?: string;
   // Non-destructive app tracking metadata
   sheet_row?: number;
   data_entry_completed?: boolean;
@@ -362,6 +410,7 @@ export interface LandParcel {
   project_id: string;
   project_code?: string;
   lotNo: string;
+  land_name?: string;
   block: string;
   surveyPlan: string;
   village: string;
@@ -371,6 +420,7 @@ export interface LandParcel {
   acquisition_reference: string;
   current_status: AcquisitionStageCode;
   status_date: string;
+  status_pause_reason?: string;
   created_at: string;
   gazette_reference_no: string;
   preliminary_plan_no: string;
@@ -381,6 +431,19 @@ export interface LandParcel {
   boundary_east?: string;
   boundary_south?: string;
   boundary_west?: string;
+  has_court_case?: boolean;
+  court_case_no?: string;
+  court_case_filing_method?: 'sec_33' | 'sec_10_1_b_ag' | 'other' | '';
+  court_case_filing_other?: string;
+  court_case_status?: string;
+  court_case_closed?: boolean;
+  court_case_closed_date?: string;
+  court_case_reopened_date?: string;
+  state_registration_form?: UploadedDocAttachment;
+  sec44_institution_letter?: UploadedDocAttachment;
+  state_land_handed_over?: boolean;
+  state_land_handover_subject?: string;
+  state_land_handover_date?: string;
   sub_status?: string;
   podu_status?: string;
   allowed_days?: number;
@@ -427,6 +490,13 @@ export interface LandCompensation {
   building_value: number;
   crop_value: number;
   other_approved: number;
+  statutory_compensation?: number;
+  regulation_2008_allowance?: number;
+  development_value?: number;
+  rent_act_amount?: number;
+  leasehold_right?: number;
+  unclaimed_nominal_value?: number;
+  complete_compensation?: number;
   sheet_row?: number;
 }
 
@@ -744,6 +814,13 @@ export interface IssuedDocumentRecord {
   signed_at?: string;
   digital_signature_hash?: string;
   digital_signature_note?: string;
+  revision_status?: 'active' | 'cancelled' | 'amended';
+  revision_no?: number;
+  supersedes_doc_id?: string;
+  superseded_by_doc_id?: string;
+  cancellation_reason?: string;
+  cancelled_at?: string;
+  cancelled_by?: string;
   sheet_row?: number;
 }
 
@@ -1225,15 +1302,24 @@ export function generateNextPersonId(parcelId: string, existingPersons: LandPers
   return `${cleanParcel}/P-${maxNum + 1}`;
 }
 
+export interface ParsedGazetteRef {
+  name: string;
+  url: string;
+  gazette_type?: GazetteCategoryCode;
+  gazette_no?: string;
+  gazette_date?: string;
+  is_amended?: boolean;
+  amendment_note?: string;
+  amended_at?: string;
+  amended_by?: string;
+  archivedToZipAt?: string;
+  archiveZipName?: string;
+}
+
 export function extractTotalExtentFromRemarks(remarks: string): {
   cleanRemarks: string;
   totalExtent: string;
-  gazetteDriveUrls: Array<{
-    name: string;
-    url: string;
-    archivedToZipAt?: string;
-    archiveZipName?: string;
-  }>;
+  gazetteDriveUrls: ParsedGazetteRef[];
 } {
   let clean = String(remarks || '');
   let totalExtent = '';
@@ -1243,17 +1329,34 @@ export function extractTotalExtentFromRemarks(remarks: string): {
     clean = clean.replace(extentMatch[0], '').trim();
   }
 
-  const gazetteDriveUrls: Array<{
-    name: string;
-    url: string;
-    archivedToZipAt?: string;
-    archiveZipName?: string;
-  }> = [];
-  const gazRegex = /\[GazetteFile\s*:\s*([^|\]]+)\|\s*([^\]]+)\]/gi;
+  const gazetteDriveUrls: ParsedGazetteRef[] = [];
+  const gazRegex = /\[GazetteFile\s*:\s*([^\]]+)\]/gi;
   let m: RegExpExecArray | null;
   while ((m = gazRegex.exec(clean)) !== null) {
-    const gName = m[1].trim();
-    const gTarget = m[2].trim();
+    const segs = m[1].split('|').map((s) => s.trim());
+    if (segs.length < 2) continue;
+    const gName = segs[0];
+    const gTarget = segs[1];
+    const meta: Partial<ParsedGazetteRef> = {};
+    for (let i = 2; i < segs.length; i++) {
+      const seg = segs[i];
+      const eq = seg.indexOf('=');
+      if (eq === -1) continue;
+      const k = seg.slice(0, eq).trim();
+      const v = seg.slice(eq + 1).trim();
+      try {
+        const decoded = decodeURIComponent(v);
+        if (k === 'type') meta.gazette_type = decoded as GazetteCategoryCode;
+        else if (k === 'no') meta.gazette_no = decoded;
+        else if (k === 'date') meta.gazette_date = decoded;
+        else if (k === 'amended') meta.is_amended = decoded === '1' || decoded === 'true';
+        else if (k === 'note') meta.amendment_note = decoded;
+        else if (k === 'at') meta.amended_at = decoded;
+        else if (k === 'by') meta.amended_by = decoded;
+      } catch {
+        if (k === 'type') meta.gazette_type = v as GazetteCategoryCode;
+      }
+    }
     if (gTarget.startsWith('ARCHIVED_ZIP:')) {
       const rest = gTarget.slice('ARCHIVED_ZIP:'.length);
       const parts = rest.split('::');
@@ -1262,9 +1365,10 @@ export function extractTotalExtentFromRemarks(remarks: string): {
         url: '',
         archivedToZipAt: parts[0] || new Date().toISOString().slice(0, 10),
         archiveZipName: parts[1] || 'ZIP Backup',
+        ...meta,
       });
     } else {
-      gazetteDriveUrls.push({ name: gName, url: gTarget });
+      gazetteDriveUrls.push({ name: gName, url: gTarget, ...meta });
     }
   }
   clean = clean.replace(/\[GazetteFile\s*:[^\]]+\]/gi, '').trim();
@@ -1282,10 +1386,22 @@ export function mergeTotalExtentIntoRemarks(
   const ext = String(totalExtent || '').trim();
   if (ext) parts.push(`[මුළු භූමි ප්‍රමාණය: ${ext}]`);
   for (const gf of gazetteFiles || []) {
+    const metaParts: string[] = [];
+    if (gf.gazette_type) metaParts.push(`type=${encodeURIComponent(gf.gazette_type)}`);
+    if (gf.gazette_no) metaParts.push(`no=${encodeURIComponent(gf.gazette_no)}`);
+    if (gf.gazette_date) metaParts.push(`date=${encodeURIComponent(gf.gazette_date)}`);
+    if (gf.is_amended) metaParts.push('amended=1');
+    if (gf.amendment_note) metaParts.push(`note=${encodeURIComponent(gf.amendment_note)}`);
+    if (gf.amended_at) metaParts.push(`at=${encodeURIComponent(gf.amended_at)}`);
+    if (gf.amended_by) metaParts.push(`by=${encodeURIComponent(gf.amended_by)}`);
+    const suffix = metaParts.length ? ` | ${metaParts.join(' | ')}` : '';
+    const safeName = String(gf.name || 'gazette').replace(/[\[\]|]/g, ' ');
     if (gf.archivedToZipAt) {
-      parts.push(`[GazetteFile: ${gf.name} | ARCHIVED_ZIP:${gf.archivedToZipAt}::${gf.archiveZipName || 'ZIP Backup'}]`);
+      parts.push(`[GazetteFile: ${safeName} | ARCHIVED_ZIP:${gf.archivedToZipAt}::${gf.archiveZipName || 'ZIP Backup'}${suffix}]`);
     } else if (gf.url) {
-      parts.push(`[GazetteFile: ${gf.name} | ${gf.url}]`);
+      parts.push(`[GazetteFile: ${safeName} | ${gf.url}${suffix}]`);
+    } else if (gf.gazette_type || gf.gazette_no) {
+      parts.push(`[GazetteFile: ${safeName} | LOCAL_FILE${suffix}]`);
     }
   }
   if (cleanRemarks) parts.push(cleanRemarks);
@@ -1379,6 +1495,12 @@ export const COMPENSATION_STATUS_OPTIONS: BilingualOption[] = [
     en: 'Compensation Payment Voucher Signed',
   },
   {
+    code: 'ගිණුම් අංශයට යොමු කළා',
+    si: 'ගිණුම් අංශයට යොමු කළා',
+    ta: 'கணக்குப் பிரிவுக்கு அனுப்பப்பட்டது',
+    en: 'Referred to Accounts Division',
+  },
+  {
     code: 'වන්දි චෙක්පත නිකුත් කළා',
     si: 'වන්දි චෙක්පත නිකුත් කළා',
     ta: 'நட்டஈடு காசோலை வழங்கப்பட்டது',
@@ -1410,6 +1532,12 @@ export const INTEREST_STATUS_OPTIONS: BilingualOption[] = [
     si: 'පොලී මුදල් වවුචර් අත්සන් කරවා ගත්තා',
     ta: 'வட்டி கொடுப்பனவு வவுச்சர் கையொப்பமிடப்பட்டது',
     en: 'Interest Payment Voucher Signed',
+  },
+  {
+    code: 'ගිණුම් අංශයට යොමු කළා',
+    si: 'ගිණුම් අංශයට යොමු කළා',
+    ta: 'கணக்குப் பிரிவுக்கு அனுப்பப்பட்டது',
+    en: 'Referred to Accounts Division',
   },
   {
     code: 'පොලී චෙක්පත නිකුත් කළා',
