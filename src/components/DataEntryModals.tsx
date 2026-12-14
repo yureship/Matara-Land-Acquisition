@@ -21,7 +21,6 @@ import {
   resolveParcelPoduStatus,
   resolveOfficeSettings,
   resolveSubStatusDef,
-  stageToDefaultPodu,
   type AcquisitionStageCode,
   type BI13StatusOption,
   type GazetteCategoryCode,
@@ -1638,47 +1637,23 @@ function ParcelForm({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div>
-          <label className={labelCls}>{pickLang(lang, 'වත්මන් නීතිමය අදියර', 'தற்போதைய சட்ட நிலை', 'Current Legal Stage')}</label>
-          <select
-            value={form.current_status}
-            onChange={(e) => {
-              const nextCode = e.target.value as AcquisitionStageCode;
-              const stageMeta = ACQUISITION_STAGES.find((s) => s.code === nextCode);
-              setForm({
-                ...form,
-                current_status: nextCode,
-                podu_status: form.sub_status ? form.podu_status : stageToDefaultPodu(nextCode),
-                allowed_days: form.sub_status ? form.allowed_days : stageMeta?.defaultAllowedDays || 14,
-              });
-            }}
-            className={inputCls}
-          >
-            {ACQUISITION_STAGES.map((st) => (
-              <option key={st.code} value={st.code}>
-                {st.stepNo}. {stageLabel(lang, st)}
-              </option>
-            ))}
-          </select>
-        </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
           <label className={labelCls}>{pickLang(lang, 'තත්ත්ව දිනය', 'நிலைத் திகதி', 'Status Date')}</label>
           <input type="date" value={form.status_date} onChange={(e) => setForm({ ...form, status_date: e.target.value })} className={inputCls} />
         </div>
-      </div>
-
-      {/* Reason for Pause / Delay at Current Status */}
-      <div>
-        <label className={labelCls}>
-          {pickLang(lang, 'වත්මන් තත්ත්වයේ නැවතී තිබීමට හේතුව (Pause Reason)', 'தற்போதைய நிலையில் தாமதமாகக் காரணம்', 'Reason Held / Paused at Current Status')}
-        </label>
-        <input
-          value={form.status_pause_reason || ''}
-          onChange={(e) => setForm({ ...form, status_pause_reason: e.target.value })}
-          placeholder={pickLang(lang, 'තත්ත්වය නැවතී ඇත්නම් හේතුව සඳහන් කරන්න...', 'காரணம் இருப்பின் குறிப்பிடவும்...', 'Specify reason if paused or delayed...')}
-          className={inputCls}
-        />
+        {/* Reason for Pause / Delay at Current Status */}
+        <div className="sm:col-span-2">
+          <label className={labelCls}>
+            {pickLang(lang, 'වත්මන් තත්ත්වයේ නැවතී තිබීමට හේතුව (Pause Reason)', 'தற்போதைய நிலையில் தாமதமாகக் காரணம்', 'Reason Held / Paused at Current Status')}
+          </label>
+          <input
+            value={form.status_pause_reason || ''}
+            onChange={(e) => setForm({ ...form, status_pause_reason: e.target.value })}
+            placeholder={pickLang(lang, 'තත්ත්වය නැවතී ඇත්නම් හේතුව සඳහන් කරන්න...', 'காரணம் இருப்பின் குறிப்பிடவும்...', 'Specify reason if paused or delayed...')}
+            className={inputCls}
+          />
+        </div>
       </div>
 
       {/* Litigation / Court Case Management */}
