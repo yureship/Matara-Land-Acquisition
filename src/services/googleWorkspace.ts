@@ -988,6 +988,7 @@ function mapNormalizedDataset(
       subject: getStr(r, ['subject']),
       body_content: getStr(r, ['body_content']),
       signatory_title: getStr(r, ['signatory_title']),
+      copies_note: getStr(r, ['copies_note']),
       created_by: getStr(r, ['created_by']),
       created_at: getStr(r, ['created_at']) || new Date().toISOString(),
       updated_at: getStr(r, ['updated_at']) || new Date().toISOString(),
@@ -1359,9 +1360,10 @@ export async function mutateRecordInGoogleSheet(
       const docHeaders = [
         'id','doc_kind','notice_section_code','notice_section_label','project_id','project_code','project_name',
         'parcel_id','parcel_number','preliminary_plan_no','person_id','person_name','person_nic','my_no','your_no',
-        'letter_date','recipient_name','recipient_address','subject','body_content','signatory_title','created_by',
+        'letter_date','recipient_name','recipient_address','subject','body_content','signatory_title','copies_note','created_by',
         'created_at','updated_at','signature_status','signature_target_role','forwarded_for_sign_by',
-        'forwarded_for_sign_at','signed_by','signed_role','signed_at','digital_signature_hash','digital_signature_note'
+        'forwarded_for_sign_at','signed_by','signed_role','signed_at','digital_signature_hash','digital_signature_note',
+        'revision_status','revision_no','supersedes_doc_id','superseded_by_doc_id','cancellation_reason','cancelled_at','cancelled_by'
       ];
       const endCol = colLetter(docHeaders.length - 1);
       const headerRes = await fetch(
@@ -1905,6 +1907,7 @@ export function serializeIssuedDocumentForSheet(doc: IssuedDocumentRecord): Reco
     subject: doc.subject,
     body_content: doc.body_content,
     signatory_title: doc.signatory_title || '',
+    copies_note: doc.copies_note || '',
     created_by: doc.created_by,
     created_at: doc.created_at,
     updated_at: doc.updated_at,

@@ -802,6 +802,7 @@ export interface IssuedDocumentRecord {
   subject: string;
   body_content: string;
   signatory_title?: string;
+  copies_note?: string;
   created_by: string;
   created_at: string;
   updated_at: string;

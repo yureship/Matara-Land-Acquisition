@@ -44,9 +44,11 @@ import {
   buildOfficialLetterTemplate,
   buildStatutoryNoticeTemplate,
   getNoticeOptionLabel,
+  getTranslatedSignatoryBlock,
   type DocOutputLanguage,
   type OfficialLetterTemplateCode,
 } from '../utils/statutoryTemplates';
+import { translateDynamicField } from '../utils/trilingualTranslator';
 
 export { STATUTORY_NOTICE_SECTIONS };
 
@@ -142,18 +144,45 @@ function escapeHtml(value: string | number | undefined): string {
     .replace(/'/g, '&#39;');
 }
 
+function hasEmbeddedSignature(text: string): boolean {
+  const tail = (text || '').trim().slice(-280);
+  return (
+    tail.includes('............................................') ||
+    /Yours faithfully,/i.test(tail) ||
+    tail.includes('தங்கள் உண்மையுள்ள,') ||
+    tail.includes('මෙයට විශ්වාසී,')
+  );
+}
+
+function resolveLetterTextByLang(text: string | undefined, targetLang: DocOutputLanguage): string {
+  const raw = (text || '').trim();
+  if (!raw) return '';
+  if (targetLang === 'ta' || targetLang === 'en') {
+    return translateDynamicField(raw, targetLang);
+  }
+  return raw;
+}
+
 function splitLetterBodyIntoPages(
   rawBody: string,
+  isOfficialLetter: boolean,
   hasRecipientBlock: boolean,
-  hasSubjectBlock: boolean
+  hasSubjectBlock: boolean,
+  copiesLineEstimate = 0
 ): string[] {
   const normalized = (rawBody || '').replace(/\r\n/g, '\n');
   const explicitChunks = normalized.split(/\[\[PAGE_BREAK\]\]/i);
 
   const pages: string[] = [];
-  // Estimate visual lines consumed on Page 1 by letterhead + metadata + recipient + subject + signatory + footer
-  const firstPageLineBudget = 27 - (hasRecipientBlock ? 4 : 0) - (hasSubjectBlock ? 2 : 0);
   const continuationPageLineBudget = 42;
+  // Official Letters reserve Page 1 space for letterhead + metadata + recipient + subject + signatory + footer
+  // Statutory Notices / Sub-Sections / Gazettes have no letterhead or footer, so Page 1 gets the full A4 line budget
+  const firstPageLineBudget = Math.max(
+    12,
+    (isOfficialLetter
+      ? 27 - (hasRecipientBlock ? 4 : 0) - (hasSubjectBlock ? 2 : 0)
+      : continuationPageLineBudget) - copiesLineEstimate
+  );
   const approxCharsPerLine = 82;
 
   const estimateWrappedLines = (line: string): number => {
@@ -242,21 +271,45 @@ function buildPrintableHtmlDocument(
 ): string {
   const forWord = Boolean(options?.forWord);
   const docLang = options?.docLang || 'si';
+  const isOfficialLetter = doc.doc_kind === 'letter';
+
+  const effectiveRecipientName = isOfficialLetter
+    ? resolveLetterTextByLang(doc.recipient_name, docLang)
+    : '';
+  const effectiveRecipientAddress = isOfficialLetter
+    ? resolveLetterTextByLang(doc.recipient_address, docLang)
+    : '';
+  const effectiveSubject = isOfficialLetter
+    ? resolveLetterTextByLang(doc.subject, docLang)
+    : '';
+
+  const rawCopies = (doc.copies_note || '').trim();
+  const effectiveCopiesNote = rawCopies
+    ? docLang === 'ta' || docLang === 'en'
+      ? translateDynamicField(rawCopies, docLang)
+      : rawCopies
+    : '';
+  const copiesLineEst = effectiveCopiesNote ? Math.min(8, effectiveCopiesNote.split('\n').length + 1) : 0;
+
   const pages = splitLetterBodyIntoPages(
     doc.body_content,
-    Boolean(doc.recipient_name || doc.recipient_address),
-    Boolean(doc.subject)
+    isOfficialLetter,
+    Boolean(effectiveRecipientName || effectiveRecipientAddress),
+    Boolean(effectiveSubject),
+    copiesLineEst
   );
 
-  const signatoryLabel = doc.signatory_title?.trim() || assets.office.signatory_default_title;
+  const signatoryLabel =
+    docLang === 'trilingual'
+      ? getTranslatedSignatoryBlock(doc.signatory_title, assets.office, 'si')
+      : getTranslatedSignatoryBlock(doc.signatory_title, assets.office, docLang);
+
   const salutationText =
     docLang === 'ta'
       ? 'தங்கள் உண்மையுள்ள,'
       : docLang === 'en'
         ? 'Yours faithfully,'
-        : docLang === 'trilingual'
-          ? 'මෙයට විශ්වාසී, / தங்கள் உண்மையுள்ள, / Yours faithfully,'
-          : 'මෙයට විශ්වාසී,';
+        : 'මෙයට විශ්වාසී,';
   const pageWord = docLang === 'ta' ? 'பக்கம்' : docLang === 'en' ? 'Page' : 'පිටුව';
   const continuedText =
     docLang === 'ta'
@@ -264,6 +317,8 @@ function buildPrintableHtmlDocument(
       : docLang === 'en'
         ? '(Continued on next page...)'
         : '(ඊළඟ පිටුවට / Continued on next blank page...)';
+
+  const bodyAlreadyHasSignature = hasEmbeddedSignature(doc.body_content);
 
   const renderPageHtml = (pageText: string, pageIdx: number, totalPages: number) => {
     const isFirstPage = pageIdx === 0;
@@ -288,40 +343,73 @@ function buildPrintableHtmlDocument(
            </div>`
         : '';
 
+    const copiesNoteHtml =
+      isLastPage && effectiveCopiesNote
+        ? `<div style="margin-top:16pt;font-size:10pt;line-height:1.52;color:#111827;white-space:pre-line;">${escapeHtml(
+            effectiveCopiesNote
+          )}</div>`
+        : '';
+
+    // =========================================================================
+    // STATUTORY NOTICES / SUB-SECTIONS / GAZETTES — NO LETTERHEAD, PURE FORM
+    // =========================================================================
+    if (!isOfficialLetter) {
+      if (forWord) {
+        return `
+          ${!isFirstPage ? '<br clear="all" style="page-break-before:always" />' : ''}
+          <div style="width:100%;font-size:10.8pt;${!isFirstPage ? 'padding-top:10pt;' : ''}">
+            ${paragraphsHtml}
+            ${digitalSealHtml}
+            ${copiesNoteHtml}
+          </div>
+        `;
+      }
+      return `
+        <div class="a4-sheet a4-notice">
+          <div style="font-size:13px;color:#111827;">
+            ${paragraphsHtml}
+            ${digitalSealHtml}
+            ${copiesNoteHtml}
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // OFFICIAL LETTERS — PAGE 1 WITH LETTERHEAD, CONTINUATION BLANK A4
+    // =========================================================================
+    const showTrailingSalutation = isLastPage && !bodyAlreadyHasSignature && docLang !== 'trilingual';
     const signatoryHtml = isLastPage
-      ? `${digitalSealHtml}<div style="margin-top:${doc.signature_status === 'digitally_signed' ? '10pt' : '26pt'};text-align:left;width:260pt;">
-           <p style="margin:0 0 ${doc.signature_status === 'digitally_signed' ? '8pt' : '22pt'} 0;font-size:10.5pt;">${escapeHtml(salutationText)}</p>
-           <div style="border-top:1px dotted #444;padding-top:4pt;font-size:10.5pt;font-weight:bold;white-space:pre-line;">${escapeHtml(
-             signatoryLabel
-           )}</div>
-         </div>`
+      ? `${digitalSealHtml}${
+          showTrailingSalutation
+            ? `<div style="margin-top:${doc.signature_status === 'digitally_signed' ? '10pt' : '26pt'};text-align:left;width:260pt;">
+                 <p style="margin:0 0 ${doc.signature_status === 'digitally_signed' ? '8pt' : '22pt'} 0;font-size:10.5pt;">${escapeHtml(salutationText)}</p>
+                 <div style="border-top:1px dotted #444;padding-top:4pt;font-size:10.5pt;font-weight:bold;white-space:pre-line;">${escapeHtml(
+                   signatoryLabel
+                 )}</div>
+               </div>`
+            : ''
+        }${copiesNoteHtml}`
       : `<p style="margin-top:14pt;text-align:right;font-size:9pt;color:#475569;font-style:italic;">${escapeHtml(continuedText)}</p>`;
 
     if (isFirstPage) {
       const recipientBlock =
-        doc.recipient_name || doc.recipient_address
+        effectiveRecipientName || effectiveRecipientAddress
           ? `<div style="margin:12pt 0 12pt 0;font-size:11pt;line-height:1.5;">
-               ${doc.recipient_name ? `<div style="font-weight:bold;">${escapeHtml(doc.recipient_name)},</div>` : ''}
+               ${effectiveRecipientName ? `<div style="font-weight:bold;">${escapeHtml(effectiveRecipientName)},</div>` : ''}
                ${
-                 doc.recipient_address
-                   ? `<div style="white-space:pre-line;">${escapeHtml(doc.recipient_address)}</div>`
+                 effectiveRecipientAddress
+                   ? `<div style="white-space:pre-line;">${escapeHtml(effectiveRecipientAddress)}</div>`
                    : ''
                }
              </div>`
           : '';
 
-      const subjectBlock = doc.subject
+      const subjectBlock = effectiveSubject
         ? `<div style="margin:10pt 0 12pt 0;font-size:11pt;font-weight:bold;text-decoration:underline;line-height:1.45;">
-             ${escapeHtml(doc.subject)}
+             ${escapeHtml(effectiveSubject)}
            </div>`
         : '';
-
-      const noticeBadge =
-        doc.doc_kind === 'notice' && doc.notice_section_label
-          ? `<div style="margin:4pt 0 6pt 0;font-size:9.5pt;font-weight:bold;color:#1e293b;text-transform:uppercase;">
-               ${escapeHtml(doc.notice_section_label)}
-             </div>`
-          : '';
 
       const contactParts = [
         assets.office.phone ? `Tel: ${assets.office.phone}` : '',
@@ -373,7 +461,7 @@ function buildPrintableHtmlDocument(
                 }
                 <td style="vertical-align:middle;font-size:8.5pt;line-height:1.35;padding:2pt 4pt 4pt 0;">
                   <div>මගේ අංකය &nbsp;&nbsp;: <b>${escapeHtml(doc.my_no || '—')}</b></div>
-                  <div>එනතු ඉල. / My No :</div>
+                  <div>எனது இல. / My No :</div>
                 </td>
                 <td style="vertical-align:middle;font-size:8.5pt;line-height:1.35;padding:2pt 4pt 4pt 0;">
                   <div>ඔබේ අංකය &nbsp;&nbsp;: <b>${escapeHtml(doc.your_no || '—')}</b></div>
@@ -384,7 +472,6 @@ function buildPrintableHtmlDocument(
                 </td>
               </tr>
             </table>
-            ${noticeBadge}
             ${recipientBlock}
             ${subjectBlock}
             <div style="font-size:10.8pt;min-height:420pt;">
@@ -423,7 +510,6 @@ function buildPrintableHtmlDocument(
             </div>
 
             <div style="padding:12px 4px 8px 4px;font-size:13px;color:#111827;">
-              ${noticeBadge}
               ${recipientBlock}
               ${subjectBlock}
               <div>${paragraphsHtml}</div>
@@ -476,7 +562,7 @@ function buildPrintableHtmlDocument(
         <style>
           @page WordSection1 {
             size: 210mm 297mm;
-            margin: 10mm 14mm 10mm 16mm;
+            margin: 12mm 15mm 12mm 17mm;
           }
           div.WordSection1 { page: WordSection1; }
           body { font-family: 'Noto Sans Sinhala', 'Iskoola Pota', 'Latha', 'Calibri', Arial, sans-serif; color: #111827; }
@@ -526,6 +612,10 @@ function buildPrintableHtmlDocument(
           .a4-blank {
             justify-content: flex-start;
             padding-top: 16mm;
+          }
+          .a4-notice {
+            justify-content: flex-start;
+            padding: 15mm 16mm 14mm 18mm;
           }
         </style>
       </head>
@@ -580,6 +670,7 @@ export function LettersAndNoticesView({
   const [subject, setSubject] = useState<string>('');
   const [bodyContent, setBodyContent] = useState<string>('');
   const [signatoryTitle, setSignatoryTitle] = useState<string>(() => officeSettings.signatory_default_title);
+  const [copiesNote, setCopiesNote] = useState<string>('');
   const [signatureTargetRole, setSignatureTargetRole] = useState<
     'none' | 'either_ds_ads' | 'divisional_secretary' | 'assistant_divisional_secretary'
   >('none');
@@ -750,6 +841,7 @@ export function LettersAndNoticesView({
     setSubject(doc.subject || '');
     setBodyContent(doc.body_content || '');
     setSignatoryTitle(doc.signatory_title || officeSettings.signatory_default_title);
+    setCopiesNote(doc.copies_note || '');
     setSignatureTargetRole(
       doc.signature_target_role === 'divisional_secretary' ||
         doc.signature_target_role === 'assistant_divisional_secretary' ||
@@ -819,6 +911,7 @@ export function LettersAndNoticesView({
         totalComp: compSum,
         letterDate,
         officeSettings,
+        signatoryTitle,
       });
       setSubject(tpl.subject);
       setBodyContent(tpl.body);
@@ -844,6 +937,7 @@ export function LettersAndNoticesView({
     setRecipientAddress('');
     setSubject('');
     setBodyContent('');
+    setCopiesNote('');
     setSignatureTargetRole('none');
     setFormError(null);
     setSaveFeedback(null);
@@ -896,6 +990,7 @@ export function LettersAndNoticesView({
           totalComp: compSum,
           letterDate,
           officeSettings,
+          signatoryTitle,
         });
         setSubject(tpl.subject);
         setBodyContent(tpl.body);
@@ -909,8 +1004,9 @@ export function LettersAndNoticesView({
     setSelectedPersonId(personId);
     const per = dataset.Land_person.find((p) => p.id === personId);
     if (per) {
-      setRecipientName(per.person_name);
-      if (per.address) setRecipientAddress(per.address);
+      const targetLang = docLang === 'trilingual' ? 'si' : docLang;
+      setRecipientName(translateDynamicField(per.person_name, targetLang));
+      if (per.address) setRecipientAddress(translateDynamicField(per.address, targetLang));
     }
   };
 
@@ -937,6 +1033,7 @@ export function LettersAndNoticesView({
       totalComp: parcelCompTotal,
       letterDate,
       officeSettings,
+      signatoryTitle,
     });
     setSubject(tpl.subject);
     setBodyContent(tpl.body);
@@ -945,20 +1042,50 @@ export function LettersAndNoticesView({
   };
 
   const handleInsertParcelDetailsSnippet = () => {
+    const targetLang = docLang === 'trilingual' ? 'si' : docLang;
+    const tr = (val?: string) => (val ? translateDynamicField(val, targetLang) : '');
     const lines: string[] = [];
     if (selectedProject) {
-      lines.push(`ව්‍යාපෘතිය: ${selectedProject.project_name} (${selectedProject.project_code})`);
-      if (selectedProject.gazette_number) lines.push(`ගැසට් අංකය: ${selectedProject.gazette_number}`);
+      lines.push(
+        targetLang === 'ta'
+          ? `திட்டம்: ${tr(selectedProject.project_name)} (${selectedProject.project_code})`
+          : targetLang === 'en'
+            ? `Project: ${tr(selectedProject.project_name)} (${selectedProject.project_code})`
+            : `ව්‍යාපෘතිය: ${selectedProject.project_name} (${selectedProject.project_code})`
+      );
+      if (selectedProject.gazette_number) {
+        lines.push(
+          targetLang === 'ta'
+            ? `வர்த்தமானி இல.: ${selectedProject.gazette_number}`
+            : targetLang === 'en'
+              ? `Gazette No.: ${selectedProject.gazette_number}`
+              : `ගැසට් අංකය: ${selectedProject.gazette_number}`
+        );
+      }
     }
     if (selectedParcel) {
       lines.push(
-        `බිම් කොටස: ${selectedParcel.parcel_number} (ලොට් ${selectedParcel.lotNo || '—'}) | පිඹුරු අංකය: ${
-          selectedParcel.preliminary_plan_no || selectedParcel.surveyPlan || '—'
-        } | ප්‍රමාණය: ${selectedParcel.land_extent || '—'} | GN වසම: ${selectedParcel.GnDivision || '—'}`
+        targetLang === 'ta'
+          ? `காணித் துண்டு: ${selectedParcel.parcel_number} (Lot ${selectedParcel.lotNo || '—'}) | வரைபடம்: ${
+              selectedParcel.preliminary_plan_no || selectedParcel.surveyPlan || '—'
+            } | பரப்பளவு: ${tr(selectedParcel.land_extent) || '—'} | கி.சே. பிரிவு: ${tr(selectedParcel.GnDivision) || '—'}`
+          : targetLang === 'en'
+            ? `Land Parcel: ${selectedParcel.parcel_number} (Lot ${selectedParcel.lotNo || '—'}) | Plan No.: ${
+                selectedParcel.preliminary_plan_no || selectedParcel.surveyPlan || '—'
+              } | Extent: ${tr(selectedParcel.land_extent) || '—'} | GN Division: ${tr(selectedParcel.GnDivision) || '—'}`
+            : `බිම් කොටස: ${selectedParcel.parcel_number} (ලොට් ${selectedParcel.lotNo || '—'}) | පිඹුරු අංකය: ${
+                selectedParcel.preliminary_plan_no || selectedParcel.surveyPlan || '—'
+              } | ප්‍රමාණය: ${selectedParcel.land_extent || '—'} | GN වසම: ${selectedParcel.GnDivision || '—'}`
       );
     }
     if (selectedPerson) {
-      lines.push(`හිමිකරු: ${selectedPerson.person_name} (NIC: ${selectedPerson.nic_number || '—'})`);
+      lines.push(
+        targetLang === 'ta'
+          ? `உரிமையாளர்: ${tr(selectedPerson.person_name)} (NIC: ${selectedPerson.nic_number || '—'})`
+          : targetLang === 'en'
+            ? `Claimant / Owner: ${tr(selectedPerson.person_name)} (NIC: ${selectedPerson.nic_number || '—'})`
+            : `හිමිකරු: ${selectedPerson.person_name} (NIC: ${selectedPerson.nic_number || '—'})`
+      );
     }
     if (lines.length === 0) return;
     setBodyContent((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${lines.join('\n')}` : lines.join('\n')));
@@ -977,7 +1104,8 @@ export function LettersAndNoticesView({
       !wantsForward &&
       existing.body_content === bodyContent &&
       existing.subject === subject.trim() &&
-      existing.my_no === myNo.trim();
+      existing.my_no === myNo.trim() &&
+      (existing.copies_note || '') === copiesNote.trim();
 
     return {
       id: existing?.id || `DOC-${Date.now()}`,
@@ -1001,6 +1129,7 @@ export function LettersAndNoticesView({
       subject: subject.trim(),
       body_content: bodyContent,
       signatory_title: signatoryTitle.trim(),
+      copies_note: copiesNote.trim(),
       created_by: existing?.created_by || currentUser?.full_name || 'Officer',
       created_at: existing?.created_at || nowIso,
       updated_at: nowIso,
@@ -1052,6 +1181,7 @@ export function LettersAndNoticesView({
       parcel: selectedParcel,
       owners: parcelOwners,
       officeSettings,
+      signatoryTitle,
     });
     if (!tpl) return;
     setRecipientName(tpl.recipientName);
@@ -1099,6 +1229,7 @@ export function LettersAndNoticesView({
       `[අවලංගු කළ පෙර නිවේදනය: ${oldDoc.my_no} (${oldDoc.letter_date}) · හේතුව: ${reason}]\n\n${oldDoc.body_content || ''}`
     );
     setSignatoryTitle(oldDoc.signatory_title || officeSettings.signatory_default_title);
+    setCopiesNote(oldDoc.copies_note || '');
     setSignatureTargetRole('none');
     setSaveFeedback(
       pickLang(
@@ -1204,9 +1335,14 @@ export function LettersAndNoticesView({
       setFormError(null);
     }
     const assets = await getLetterheadAssetsAsBase64(officeSettings);
+    const inferredLang: DocOutputLanguage = targetDoc
+      ? targetDoc.body_content.includes('================ [ 2.')
+        ? 'trilingual'
+        : lang
+      : docLang;
     const html = buildPrintableHtmlDocument(doc, assets, {
       forWord: false,
-      docLang: targetDoc ? lang : docLang,
+      docLang: inferredLang,
     });
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -1240,9 +1376,14 @@ export function LettersAndNoticesView({
       setFormError(null);
     }
     const assets = await getLetterheadAssetsAsBase64(officeSettings);
+    const inferredLang: DocOutputLanguage = targetDoc
+      ? targetDoc.body_content.includes('================ [ 2.')
+        ? 'trilingual'
+        : lang
+      : docLang;
     const wordHtml = buildPrintableHtmlDocument(doc, assets, {
       forWord: true,
-      docLang: targetDoc ? lang : docLang,
+      docLang: inferredLang,
     });
     const blob = new Blob(['\ufeff', wordHtml], { type: 'application/msword;charset=utf-8' });
     const safePrefix = (doc.my_no || doc.project_code || doc.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
@@ -1250,15 +1391,17 @@ export function LettersAndNoticesView({
     downloadBlob(blob, `${officeSettings.ds_division_code || 'DS'}_DS_${kindLabel}_${safePrefix}_${doc.letter_date || 'doc'}.doc`);
   };
 
-  const previewPages = useMemo(
-    () =>
-      splitLetterBodyIntoPages(
-        bodyContent,
-        Boolean(recipientName.trim() || recipientAddress.trim()),
-        Boolean(subject.trim())
-      ),
-    [bodyContent, recipientName, recipientAddress, subject]
-  );
+  const previewPages = useMemo(() => {
+    const trimmedCopies = copiesNote.trim();
+    const copiesLines = trimmedCopies ? Math.min(8, trimmedCopies.split('\n').length + 1) : 0;
+    return splitLetterBodyIntoPages(
+      bodyContent,
+      docKind === 'letter',
+      Boolean(recipientName.trim() || recipientAddress.trim()),
+      Boolean(subject.trim()),
+      copiesLines
+    );
+  }, [bodyContent, docKind, recipientName, recipientAddress, subject, copiesNote]);
 
   const pendingSignatureCount = useMemo(
     () => (dataset.issued_documents || []).filter((d) => d.signature_status === 'pending_ds_sign').length,
@@ -1876,11 +2019,11 @@ export function LettersAndNoticesView({
               </div>
             )}
 
-            {/* Official Header Metadata Fields: මගේ අංකය (mandatory), ඔබේ අංකය (optional), දිනය */}
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            {/* Header Metadata Fields: මගේ අංකය (mandatory), ඔබේ අංකය (Letter only), දිනය */}
+            <div className={`grid grid-cols-1 gap-2.5 ${docKind === 'letter' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
               <div>
                 <label className="mb-1 block text-[11px] font-bold text-violet-950 dark:text-amber-200">
-                  මගේ අංකය (My No) <span className="text-rose-600">*</span>
+                  මගේ අංකය (My No / ගොනු අංකය) <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="text"
@@ -1891,18 +2034,20 @@ export function LettersAndNoticesView({
                   className="w-full rounded-xl border border-violet-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
                 />
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
-                  ඔබේ අංකය (ඇත්නම්)
-                </label>
-                <input
-                  type="text"
-                  value={yourNo}
-                  onChange={(e) => setYourNo(e.target.value)}
-                  placeholder="විකල්පයි"
-                  className="w-full rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                />
-              </div>
+              {docKind === 'letter' && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                    ඔබේ අංකය (ඇත්නම්)
+                  </label>
+                  <input
+                    type="text"
+                    value={yourNo}
+                    onChange={(e) => setYourNo(e.target.value)}
+                    placeholder="විකල්පයි"
+                    className="w-full rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                  />
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
                   දිනය (Date)
@@ -1916,51 +2061,76 @@ export function LettersAndNoticesView({
               </div>
             </div>
 
-            {/* Recipient Name & Address */}
-            <div className="space-y-2.5">
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
-                  ලිපිය ලබන්නාගේ නම (Recipient Name)
-                </label>
-                <input
-                  type="text"
-                  value={recipientName}
-                  onChange={(e) => setRecipientName(e.target.value)}
-                  placeholder="උදා: කේ. සුනිල් පෙරේරා / ඉඩම් අමාත්‍යාංශයේ ලේකම්"
-                  className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                />
+            {docKind === 'notice' && (
+              <div className="rounded-xl border border-sky-200 bg-sky-50/80 px-3 py-2 text-[11px] text-sky-950 dark:border-sky-700/50 dark:bg-sky-950/40 dark:text-sky-200">
+                {pickLang(
+                  lang,
+                  'වගන්ති දැන්වීම්, උප වගන්ති නිවේදන හා ගැසට් පත්‍ර ලෙටර් හෙඩ් රහිතව අදාළ නිල ආකෘතියෙන් පමණක් මුද්‍රණය වේ. පහත කොටුවේ සියලු විස්තර අවශ්‍ය පරිදි සංශෝධනය (Edit) කළ හැක.',
+                  'சட்டப்பிரிவு அறிவிப்புகள் மற்றும் வர்த்தமானிகள் கடிதத் தலைப்பின்றி உரிய அதிகாரபூர்வ வடிவத்தில் மட்டுமே அச்சிடப்படும்.',
+                  'Statutory notices, sub-section notifications & gazettes print strictly in their official form without letterhead. All text below is directly editable.'
+                )}
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
-                  ලිපිනය (Recipient Address)
-                </label>
-                <textarea
-                  rows={2}
-                  value={recipientAddress}
-                  onChange={(e) => setRecipientAddress(e.target.value)}
-                  placeholder="අංකය, වීදිය, ග්‍රාමය / කොට්ඨාසය..."
-                  className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                />
+            )}
+
+            {/* Recipient Name & Address & Subject (Official Letterhead Mode Only) */}
+            {docKind === 'letter' && (
+              <div className="space-y-2.5">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                    ලිපිය ලබන්නාගේ නම (Recipient Name)
+                  </label>
+                  <input
+                    type="text"
+                    value={recipientName}
+                    onChange={(e) => setRecipientName(e.target.value)}
+                    placeholder="උදා: කේ. සුනිල් පෙරේරා / ඉඩම් අමාත්‍යාංශයේ ලේකම්"
+                    className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                    ලිපිනය (Recipient Address)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={recipientAddress}
+                    onChange={(e) => setRecipientAddress(e.target.value)}
+                    placeholder="අංකය, වීදිය, ග්‍රාමය / කොට්ඨාසය..."
+                    className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                    විෂය / සිරස්තලය (Subject)
+                  </label>
+                  <input
+                    type="text"
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                    placeholder="ලිපියේ ප්‍රධාන සිරස්තලය..."
+                    className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
-                  විෂය / සිරස්තලය (Subject)
-                </label>
-                <input
-                  type="text"
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  placeholder="ලිපියේ හෝ දැන්වීමේ ප්‍රධාන සිරස්තලය..."
-                  className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
-                />
-              </div>
-            </div>
+            )}
 
             {/* Body Content + Page Break & Detail Helpers */}
             <div>
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                 <label className="text-[11px] font-bold text-violet-950 dark:text-amber-200">
-                  ලිපියේ අඩංගු වියයුතු කරුණු (Body Content)
+                  {docKind === 'notice'
+                    ? pickLang(
+                        lang,
+                        'වගන්ති ආකෘතිය / දැන්වීමේ අන්තර්ගතය (සම්පූර්ණයෙන් Edit කළ හැක)',
+                        'அறிவிப்பு வடிவ உள்ளடக்கம் (திருத்தக்கூடியது)',
+                        'Statutory Form Content (Fully Editable)'
+                      )
+                    : pickLang(
+                        lang,
+                        'ලිපියේ අඩංගු වියයුතු කරුණු (Body Content)',
+                        'கடித உள்ளடக்கம்',
+                        'Letter Body Content (Editable)'
+                      )}
                 </label>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {(selectedProject || selectedParcel || selectedPerson) && (
@@ -1976,30 +2146,73 @@ export function LettersAndNoticesView({
                     type="button"
                     onClick={() => setBodyContent((prev) => `${prev.trimEnd()}\n[[PAGE_BREAK]]\n`)}
                     className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-950 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200"
-                    title="මුල් පිටුවෙන් පසු හිස් පිටුවකට යන්න"
+                    title="ඊළඟ පිටුවකට යන්න"
                   >
                     <Scissors className="h-3 w-3" />
-                    + හිස් පිටු බෙදුම (Blank Page)
+                    + පිටු බෙදුම (Page Break)
                   </button>
                 </div>
               </div>
               <textarea
-                rows={9}
+                rows={docKind === 'notice' ? 13 : 9}
                 value={bodyContent}
                 onChange={(e) => setBodyContent(e.target.value)}
-                placeholder="මෙහි ලිපියේ අන්තර්ගතය ටයිප් කරන්න... මුල් පිටුවේ ඉඩ මදි වූ විට ඉතිරි කොටස ස්වයංක්‍රීයව ලෙටර් හෙඩ් නොමැති හිස් පිටුවකට යොමු කෙරේ."
+                placeholder={
+                  docKind === 'notice'
+                    ? 'ඉහතින් වගන්තිය තෝරා නිල ආකෘතිය ස්වයංක්‍රීයව ගෙන්වා අවශ්‍ය පරිදි සංශෝධනය (Edit) කරන්න...'
+                    : 'මෙහි ලිපියේ අන්තර්ගතය ටයිප් කරන්න... මුල් පිටුවේ ඉඩ මදි වූ විට ඉතිරි කොටස ස්වයංක්‍රීයව ලෙටර් හෙඩ් නොමැති හිස් පිටුවකට යොමු කෙරේ.'
+                }
                 className="w-full rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs leading-relaxed text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
               />
             </div>
 
             <div>
               <label className="mb-1 block text-[11px] font-semibold text-violet-900 dark:text-violet-200">
-                අත්සන් කරන නිලධාරියා / තනතුර (Signatory)
+                අත්සන් කරන නිලධාරියා / තනතුර (Signatory — භාෂාව අනුව ස්වයංක්‍රීයව පරිවර්තනය වේ)
               </label>
               <textarea
                 rows={2}
                 value={signatoryTitle}
                 onChange={(e) => setSignatoryTitle(e.target.value)}
+                className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
+              />
+            </div>
+
+            <div>
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
+                <label className="text-[11px] font-semibold text-violet-900 dark:text-violet-200">
+                  පිටපත් / වෙනත් විශේෂ සටහන් (අත්සනට යටින් — විකල්පයි)
+                </label>
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCopiesNote((prev) =>
+                        prev.trim() ? `${prev.trimEnd()}\nපිටපත් :-\n01. ` : 'පිටපත් :-\n01. '
+                      )
+                    }
+                    className="rounded-md border border-violet-300 bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-900 hover:bg-violet-100 dark:border-violet-700 dark:bg-violet-900 dark:text-amber-200"
+                  >
+                    + පිටපත් (CC)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCopiesNote((prev) =>
+                        prev.trim() ? `${prev.trimEnd()}\nවිශේෂ සටහන :- ` : 'විශේෂ සටහන :- '
+                      )
+                    }
+                    className="rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-950 hover:bg-amber-100 dark:border-amber-600/40 dark:bg-amber-950/50 dark:text-amber-200"
+                  >
+                    + විශේෂ සටහන
+                  </button>
+                </div>
+              </div>
+              <textarea
+                rows={3}
+                value={copiesNote}
+                onChange={(e) => setCopiesNote(e.target.value)}
+                placeholder={'උදා:\nපිටපත් :-\n01. දිස්ත්‍රික් ලේකම්, මාතර - දැනගැනීම පිණිස\n02. ගොනු පිටපත'}
                 className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-violet-700 dark:bg-violet-950 dark:text-white"
               />
             </div>
@@ -2092,12 +2305,19 @@ export function LettersAndNoticesView({
           <div className="space-y-4 xl:col-span-7">
             <div className="royal-glass flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3 text-xs">
               <div className="font-bold text-violet-950 dark:text-amber-200">
-                {pickLang(
-                  lang,
-                  `සජීවී A4 පෙරදසුන — මුළු පිටු: ${previewPages.length} (පිටුව 1 ලෙටර් හෙඩ් සහිත · ඉතිරි පිටු හිස් A4)`,
-                  `நேரடி A4 முன்னோட்டம் — மொத்த பக்கங்கள்: ${previewPages.length}`,
-                  `Live A4 Preview — ${previewPages.length} Page(s) (Page 1 Letterhead · Continuation Blank A4)`
-                )}
+                {docKind === 'letter'
+                  ? pickLang(
+                      lang,
+                      `සජීවී A4 පෙරදසුන (නිල ලිපිය) — මුළු පිටු: ${previewPages.length} (පිටුව 1 ලෙටර් හෙඩ් සහිත · ඉතිරි පිටු හිස් A4)`,
+                      `நேரடி A4 முன்னோட்டம் — மொத்த பக்கங்கள்: ${previewPages.length}`,
+                      `Live A4 Preview (Official Letter) — ${previewPages.length} Page(s) (Page 1 Letterhead · Continuation Blank A4)`
+                    )
+                  : pickLang(
+                      lang,
+                      `සජීවී A4 පෙරදසුන (ලෙටර් හෙඩ් රහිත නිල ආකෘතිය) — මුළු පිටු: ${previewPages.length}`,
+                      `நேரடி A4 முன்னோட்டம் (அறிவிப்பு வடிவம்) — ${previewPages.length} பக்கம்`,
+                      `Live A4 Preview (Statutory Form — No Letterhead) — ${previewPages.length} Page(s)`
+                    )}
               </div>
               <span className="rounded-lg bg-emerald-100 px-2.5 py-0.5 font-semibold text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200">
                 {docKind === 'notice'
@@ -2114,28 +2334,43 @@ export function LettersAndNoticesView({
               {previewPages.map((pageText, pageIdx) => {
                 const isFirst = pageIdx === 0;
                 const isLast = pageIdx === previewPages.length - 1;
+                const isLetter = docKind === 'letter';
+                const previewRecipientName = isLetter ? resolveLetterTextByLang(recipientName, docLang) : '';
+                const previewRecipientAddr = isLetter ? resolveLetterTextByLang(recipientAddress, docLang) : '';
+                const previewSubject = isLetter ? resolveLetterTextByLang(subject, docLang) : '';
+                const previewSignatory =
+                  docLang === 'trilingual'
+                    ? getTranslatedSignatoryBlock(signatoryTitle, officeSettings, 'si')
+                    : getTranslatedSignatoryBlock(signatoryTitle, officeSettings, docLang);
+                const showLetterSignatory =
+                  isLetter && isLast && !hasEmbeddedSignature(bodyContent) && docLang !== 'trilingual';
+
                 return (
                   <div key={pageIdx} className="space-y-1.5">
                     <div className="flex items-center justify-between px-1 text-[11px] font-bold text-slate-700 dark:text-slate-300">
                       <span>
-                        {isFirst
-                          ? `පිටුව 1 (${officeSettings.office_name_si} · නිල ලෙටර් හෙඩ් සහිත)`
-                          : `පිටුව ${pageIdx + 1} (ලෙටර් හෙඩ් රහිත හිස් පිටුව)`}
+                        {isLetter
+                          ? isFirst
+                            ? `පිටුව 1 (${officeSettings.office_name_si} · නිල ලෙටර් හෙඩ් සහිත)`
+                            : `පිටුව ${pageIdx + 1} (ලෙටර් හෙඩ් රහිත හිස් පිටුව)`
+                          : `පිටුව ${pageIdx + 1} / ${previewPages.length} (ලෙටර් හෙඩ් රහිත නිල ආකෘතිය)`}
                       </span>
                       <span>A4 Portrait (210mm × 297mm)</span>
                     </div>
 
                     <div
-                      className="mx-auto flex flex-col justify-between bg-white text-slate-900 shadow-lg"
+                      className={`mx-auto flex flex-col bg-white text-slate-900 shadow-lg ${
+                        isLetter && isFirst ? 'justify-between' : 'justify-start'
+                      }`}
                       style={{
                         width: '100%',
                         maxWidth: '720px',
                         minHeight: '940px',
-                        padding: '28px 36px',
+                        padding: isLetter ? '28px 36px' : '38px 42px',
                       }}
                     >
                       <div>
-                        {isFirst ? (
+                        {isLetter && isFirst ? (
                           <>
                             {officeSettings.letterhead_mode === 'custom_text_emblem' ? (
                               <div className="flex items-center gap-3 border-b-2 border-black pb-2">
@@ -2203,58 +2438,51 @@ export function LettersAndNoticesView({
                               </div>
                             </div>
 
-                            {docKind === 'notice' && (
-                              <p className="mt-2 text-[10px] font-bold uppercase tracking-wide text-violet-900">
-                                {getNoticeOptionLabel(
-                                  STATUTORY_NOTICE_SECTIONS.find((s) => s.code === noticeSectionCode) ||
-                                    STATUTORY_NOTICE_SECTIONS[0],
-                                  docLang === 'trilingual' ? lang : docLang
-                                )}
-                              </p>
-                            )}
-
-                            {(recipientName.trim() || recipientAddress.trim()) && (
+                            {(previewRecipientName || previewRecipientAddr) && (
                               <div className="mt-4 text-xs leading-relaxed text-slate-900">
-                                {recipientName.trim() && <p className="font-bold">{recipientName.trim()},</p>}
-                                {recipientAddress.trim() && (
-                                  <p className="whitespace-pre-line">{recipientAddress.trim()}</p>
+                                {previewRecipientName && <p className="font-bold">{previewRecipientName},</p>}
+                                {previewRecipientAddr && (
+                                  <p className="whitespace-pre-line">{previewRecipientAddr}</p>
                                 )}
                               </div>
                             )}
 
-                            {subject.trim() && (
+                            {previewSubject && (
                               <p className="mt-3 text-xs font-bold underline decoration-slate-800 underline-offset-4">
-                                {subject.trim()}
+                                {previewSubject}
                               </p>
                             )}
                           </>
-                        ) : (
+                        ) : isLetter ? (
                           <div className="mb-4 flex items-center justify-between border-b border-dashed border-slate-200 pb-2 text-[10px] text-slate-500">
                             <span>{myNo ? `මගේ අංකය: ${myNo}` : ''}</span>
                             <span>පිටුව {pageIdx + 1} / {previewPages.length} (හිස් පිටුව)</span>
                           </div>
-                        )}
+                        ) : null}
 
-                        <div className="mt-3 whitespace-pre-wrap text-xs leading-relaxed text-slate-900">
-                          {pageText || (isFirst ? 'ලිපියේ අන්තර්ගතය මෙහි දිස්වේ...' : '')}
+                        <div className={`${isLetter ? 'mt-3' : 'mt-0'} whitespace-pre-wrap text-xs leading-relaxed text-slate-900`}>
+                          {pageText ||
+                            (isFirst
+                              ? isLetter
+                                ? 'ලිපියේ අන්තර්ගතය මෙහි දිස්වේ...'
+                                : 'ඉහතින් වගන්තිය තෝරා නිල ආකෘතිය ස්වයංක්‍රීයව සකසන්න...'
+                              : '')}
                         </div>
 
-                        {isLast ? (
+                        {showLetterSignatory ? (
                           <div className="mt-8 w-64 text-xs text-slate-900">
                             <p className="mb-6">
                               {docLang === 'ta'
                                 ? 'தங்கள் உண்மையுள்ள,'
                                 : docLang === 'en'
                                   ? 'Yours faithfully,'
-                                  : docLang === 'trilingual'
-                                    ? 'මෙයට විශ්වාසී, / தங்கள் உண்மையுள்ள, / Yours faithfully,'
-                                    : 'මෙයට විශ්වාසී,'}
+                                  : 'මෙයට විශ්වාසී,'}
                             </p>
                             <div className="whitespace-pre-line border-t border-dotted border-slate-500 pt-1.5 font-bold">
-                              {signatoryTitle || officeSettings.signatory_default_title}
+                              {previewSignatory}
                             </div>
                           </div>
-                        ) : (
+                        ) : isLetter && !isLast ? (
                           <p className="mt-4 text-right text-[10px] italic text-slate-500">
                             {docLang === 'ta'
                               ? '(அடுத்த பக்கத்தில் தொடர்கிறது...)'
@@ -2262,10 +2490,18 @@ export function LettersAndNoticesView({
                                 ? '(Continued on next blank page...)'
                                 : '(ඉතිරිය ඊළඟ හිස් පිටුවේ...)'}
                           </p>
+                        ) : null}
+
+                        {isLast && copiesNote.trim() && (
+                          <div className="mt-5 whitespace-pre-line text-[11.5px] leading-relaxed text-slate-900">
+                            {docLang === 'ta' || docLang === 'en'
+                              ? translateDynamicField(copiesNote, docLang)
+                              : copiesNote.trim()}
+                          </div>
                         )}
                       </div>
 
-                      {isFirst && (
+                      {isLetter && isFirst && (
                         <div className="mt-6 pt-2">
                           {officeSettings.letterhead_mode === 'custom_text_emblem' ? (
                             <div className="border-t border-slate-300 pt-2 text-center text-[9.5px] text-slate-600">
@@ -3055,19 +3291,27 @@ export function LettersAndNoticesView({
             <div className="flex-1 space-y-4 overflow-y-auto rounded-xl bg-slate-200/80 p-4 dark:bg-slate-900">
               {splitLetterBodyIntoPages(
                 previewDoc.body_content,
+                previewDoc.doc_kind === 'letter',
                 Boolean(previewDoc.recipient_name || previewDoc.recipient_address),
-                Boolean(previewDoc.subject)
+                Boolean(previewDoc.subject),
+                previewDoc.copies_note?.trim() ? Math.min(8, previewDoc.copies_note.trim().split('\n').length + 1) : 0
               ).map((pgText, idx, arr) => {
                 const isFirst = idx === 0;
                 const isLast = idx === arr.length - 1;
+                const isPreviewLetter = previewDoc.doc_kind === 'letter';
+                const showPreviewSignatory =
+                  isPreviewLetter && isLast && !hasEmbeddedSignature(previewDoc.body_content);
+
                 return (
                   <div
                     key={idx}
-                    className="mx-auto flex flex-col justify-between bg-white p-7 text-slate-900 shadow"
+                    className={`mx-auto flex flex-col bg-white text-slate-900 shadow ${
+                      isPreviewLetter && isFirst ? 'justify-between p-7' : 'justify-start p-9'
+                    }`}
                     style={{ maxWidth: '680px', minHeight: '880px' }}
                   >
                     <div>
-                      {isFirst && (
+                      {isPreviewLetter && isFirst && (
                         <>
                           {officeSettings.letterhead_mode === 'custom_text_emblem' ? (
                             <div className="flex items-center gap-3 border-b-2 border-black pb-2">
@@ -3118,13 +3362,15 @@ export function LettersAndNoticesView({
                           )}
                         </>
                       )}
-                      {!isFirst && (
+                      {isPreviewLetter && !isFirst && (
                         <div className="mb-3 flex justify-between border-b border-dashed border-slate-200 pb-1 text-[10px] text-slate-500">
                           <span>{previewDoc.my_no}</span>
                           <span>පිටුව {idx + 1} / {arr.length} (හිස් පිටුව)</span>
                         </div>
                       )}
-                      <div className="mt-3 whitespace-pre-wrap text-xs leading-relaxed">{pgText}</div>
+                      <div className={`${isPreviewLetter ? 'mt-3' : 'mt-0'} whitespace-pre-wrap text-xs leading-relaxed`}>
+                        {pgText}
+                      </div>
                       {isLast && (
                         <div className="mt-6 space-y-3 text-xs">
                           {previewDoc.signature_status === 'digitally_signed' && (
@@ -3149,18 +3395,25 @@ export function LettersAndNoticesView({
                               )}
                             </div>
                           )}
-                          <div className="w-56">
-                            <p className={previewDoc.signature_status === 'digitally_signed' ? 'mb-2' : 'mb-6'}>
-                              මෙයට විශ්වාසී,
-                            </p>
-                            <div className="whitespace-pre-line border-t border-dotted border-slate-500 pt-1.5 font-bold">
-                              {previewDoc.signatory_title || officeSettings.signatory_default_title}
+                          {showPreviewSignatory && (
+                            <div className="w-56">
+                              <p className={previewDoc.signature_status === 'digitally_signed' ? 'mb-2' : 'mb-6'}>
+                                මෙයට විශ්වාසී,
+                              </p>
+                              <div className="whitespace-pre-line border-t border-dotted border-slate-500 pt-1.5 font-bold">
+                                {previewDoc.signatory_title || officeSettings.signatory_default_title}
+                              </div>
                             </div>
-                          </div>
+                          )}
+                          {previewDoc.copies_note?.trim() && (
+                            <div className="mt-4 whitespace-pre-line text-[11.5px] leading-relaxed text-slate-900">
+                              {previewDoc.copies_note.trim()}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
-                    {isFirst && (
+                    {isPreviewLetter && isFirst && (
                       officeSettings.letterhead_mode === 'custom_text_emblem' ? (
                         <div className="mt-6 border-t border-slate-300 pt-2 text-center text-[9.5px] text-slate-600">
                           {officeSettings.office_address || officeSettings.office_name_si}
