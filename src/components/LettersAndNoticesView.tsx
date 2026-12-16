@@ -26,21 +26,29 @@ import {
 } from 'lucide-react';
 import { pickLang } from '../i18n/labels';
 import {
+  BI13_SUB_STATUSES,
   GAZETTE_CATEGORY_OPTIONS,
-  OWNERSHIP_TYPE_OPTIONS,
-  formatOptionByLang,
   resolveOfficeSettings,
   type GazetteCategoryCode,
   type IssuedDocumentRecord,
   type LandAcquisitionDataset,
   type LandParcel,
-  type LandPerson,
   type LandProject,
   type Language,
   type OfficeSettings,
   type ProjectGazetteFile,
 } from '../types/landAcquisition';
 import { downloadBlob } from '../utils/excelExport';
+import {
+  STATUTORY_NOTICE_SECTIONS,
+  buildOfficialLetterTemplate,
+  buildStatutoryNoticeTemplate,
+  getNoticeOptionLabel,
+  type DocOutputLanguage,
+  type OfficialLetterTemplateCode,
+} from '../utils/statutoryTemplates';
+
+export { STATUTORY_NOTICE_SECTIONS };
 
 export interface LetterComposerSeed {
   projectId?: string;
@@ -88,100 +96,7 @@ function formatSignatoryRoleLabel(role?: string): string {
   }
 }
 
-interface NoticeSectionOption {
-  code: string;
-  labelSi: string;
-  labelEn: string;
-  legalTitleSi: string;
-  legalTitleEn: string;
-}
-
-export const STATUTORY_NOTICE_SECTIONS: NoticeSectionOption[] = [
-  {
-    code: 'SEC_2',
-    labelSi: '2 වන වගන්තිය – මූලික පරීක්ෂණ දැන්වීම',
-    labelEn: 'Section 2 – Preliminary Investigation Notice',
-    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 2 වන වගන්තිය යටතේ දැන්වීම',
-    legalTitleEn: 'Notice under Section 2 of the Land Acquisition Act No. 9 of 1950',
-  },
-  {
-    code: 'SEC_4',
-    labelSi: '4 වන වගන්තිය – විරෝධතා කැඳවීමේ දැන්වීම',
-    labelEn: 'Section 4 – Notice Calling for Objections',
-    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 4 වන වගන්තිය යටතේ දැන්වීම',
-    legalTitleEn: 'Notice under Section 4 of the Land Acquisition Act No. 9 of 1950',
-  },
-  {
-    code: 'SEC_5',
-    labelSi: '5 වන වගන්තිය – අත්පත් කර ගැනීමේ ප්‍රකාශය',
-    labelEn: 'Section 5 – Declaration of Acquisition',
-    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 5 වන වගන්තිය යටතේ ප්‍රකාශය',
-    legalTitleEn: 'Declaration under Section 5 of the Land Acquisition Act No. 9 of 1950',
-  },
-  {
-    code: 'SEC_6',
-    labelSi: '6 වන වගන්තිය – මැනුම් හා පිඹුරු දැන්වීම',
-    labelEn: 'Section 6 – Survey & Preliminary Plan Notice',
-    legalTitleSi: 'ඉඩම් අත්පත් කර ගැනීමේ පනතේ 6 වන වගන්තිය යටතේ මැනුම් කටයුතු පිළිබඳ දැන්වීම',
-    legalTitleEn: 'Notice under Section 6 (Preliminary & Final Survey Plan)',
-  },
-  {
-    code: 'SEC_7',
-    labelSi: '7 වන වගන්තිය – හිමිකම්කරුවන් කැඳවීමේ දැන්වීම',
-    labelEn: 'Section 7 – Notice Calling for Claims',
-    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 7 වන වගන්තිය යටතේ හිමිකම් කැඳවීමේ දැන්වීම',
-    legalTitleEn: 'Notice under Section 7 calling for Claims & Particulars',
-  },
-  {
-    code: 'SEC_8',
-    labelSi: '8 වන වගන්තිය – හිමිකම් තොරතුරු ලබාගැනීම',
-    labelEn: 'Section 8 – Statement of Ownership Notice',
-    legalTitleSi: 'ඉඩම් අත්පත් කර ගැනීමේ පනතේ 8 වන වගන්තිය යටතේ ප්‍රකාශ කැඳවීමේ දැන්වීම',
-    legalTitleEn: 'Notice under Section 8 for Statements of Interest',
-  },
-  {
-    code: 'SEC_9',
-    labelSi: '9 වන වගන්තිය – හිමිකම් විමර්ශන කැඳවීම',
-    labelEn: 'Section 9 – Title Inquiry Summons',
-    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 9 වන වගන්තිය යටතේ හිමිකම් විභාග කැඳවීමේ දැන්වීම',
-    legalTitleEn: 'Notice of Inquiry under Section 9 of the Land Acquisition Act',
-  },
-  {
-    code: 'SEC_10_1A',
-    labelSi: '10(1)(අ) වගන්තිය – හිමිකම් තීරණ දැන්වීම',
-    labelEn: 'Section 10(1)(a) – Title Decision Notice',
-    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 10(1)(අ) වගන්තිය යටතේ හිමිකම් තීරණය',
-    legalTitleEn: 'Notice of Title Determination under Section 10(1)(a)',
-  },
-  {
-    code: 'SEC_17',
-    labelSi: '17 වන වගන්තිය – වන්දි තීරණය (Award) දැන්වීම',
-    labelEn: 'Section 17 – Compensation Award Notice',
-    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 17 වන වගන්තිය යටතේ වන්දි තීරණ දැන්වීම',
-    legalTitleEn: 'Compensation Award Notice under Section 17',
-  },
-  {
-    code: 'SEC_38',
-    labelSi: '38 වන වගන්තිය – රජයට පවරා ගැනීමේ දැන්වීම',
-    labelEn: 'Section 38 – Vesting Order Possession Notice',
-    legalTitleSi: '1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 38 වන වගන්තිය යටතේ භුක්තිය පවරා ගැනීමේ දැන්වීම',
-    legalTitleEn: 'Vesting & Possession Notice under Section 38',
-  },
-  {
-    code: 'SEC_38A',
-    labelSi: '38(අ) අතුරු විධාන – හදිසි භුක්තිය ගැනීමේ දැන්වීම',
-    labelEn: 'Section 38(a) Proviso – Urgent Possession Notice',
-    legalTitleSi: 'ඉඩම් අත්පත් කර ගැනීමේ පනතේ 38 "අ" අතුරු විධාන යටතේ හදිසි භුක්තිය භාර ගැනීමේ දැන්වීම',
-    legalTitleEn: 'Urgent Possession Notice under Proviso (a) to Section 38',
-  },
-  {
-    code: 'SEC_HANDOVER',
-    labelSi: 'ආයතනයට භාරදීමේ හා ලියාපදිංචි කිරීමේ දැන්වීම',
-    labelEn: 'Formal Handover Notice to Requesting Institution',
-    legalTitleSi: 'අත්පත් කරගත් ඉඩම ඉල්ලුම්කාර ආයතනය වෙත භාරදීමේ නිල දැන්වීම',
-    legalTitleEn: 'Official Handover Notice of Acquired Land Parcel',
-  },
-];
+// Notice templates & section catalog imported from ../utils/statutoryTemplates
 
 function mapStageToNoticeSection(stageCode?: string): string {
   switch (stageCode) {
@@ -280,151 +195,7 @@ function splitLetterBodyIntoPages(
   return pages.filter((p, idx) => idx === 0 || p.trim().length > 0);
 }
 
-function buildStatutoryNoticeTemplate(params: {
-  sectionCode: string;
-  project?: LandProject;
-  parcel?: LandParcel;
-  owners: LandPerson[];
-  selectedPerson?: LandPerson;
-  totalComp: number;
-  letterDate: string;
-  officeNameSi?: string;
-}): { subject: string; body: string; recipientName: string; recipientAddress: string } {
-  const {
-    sectionCode,
-    project,
-    parcel,
-    owners,
-    selectedPerson,
-    totalComp,
-    letterDate,
-    officeNameSi = 'මාතර ප්‍රාදේශීය ලේකම් කාර්යාලය',
-  } = params;
-  const sectionDef = STATUTORY_NOTICE_SECTIONS.find((s) => s.code === sectionCode) || STATUTORY_NOTICE_SECTIONS[0];
-
-  const projTitle = project?.project_name || 'අදාළ ඉඩම් අත්පත් කර ගැනීමේ ව්‍යාපෘතිය';
-  const projCode = project?.project_code || parcel?.project_code || '—';
-  const agency = project?.requesting_institution || 'අදාළ රාජ්‍ය ආයතනය';
-  const gazetteNo = parcel?.gazette_reference_no || project?.gazette_number || '—';
-  const acqRef = parcel?.acquisition_reference || project?.acquisition_ref || '—';
-  const gnDiv = parcel?.GnDivision || project?.gn_division || '—';
-  const village = parcel?.village || gnDiv;
-  const parcelNo = parcel?.parcel_number || parcel?.parcel_id || '—';
-  const lotNo = parcel?.lotNo || '—';
-  const planNo = parcel?.preliminary_plan_no || parcel?.surveyPlan || '—';
-  const extent = parcel?.land_extent || project?.total_land_extent || '—';
-
-  const boundariesText =
-    parcel && (parcel.boundary_north || parcel.boundary_east || parcel.boundary_south || parcel.boundary_west)
-      ? `\nහතර මායිම්:\n  • උතුර     : ${parcel.boundary_north || '—'}\n  • නැගෙනහිර : ${parcel.boundary_east || '—'}\n  • දකුණ     : ${parcel.boundary_south || '—'}\n  • බටහිර    : ${parcel.boundary_west || '—'}`
-      : '';
-
-  const targetOwners = selectedPerson ? [selectedPerson] : owners;
-  const recipientName = selectedPerson?.person_name || owners[0]?.person_name || `${gnDiv} ග්‍රාම නිලධාරී වසමේ අදාළ හිමිකම්කරුවන් වෙත`;
-  const recipientAddress =
-    selectedPerson?.address ||
-    owners[0]?.address ||
-    `${village}, ${gnDiv},\n${officeNameSi} කොට්ඨාසය.`;
-
-  const ownersListText =
-    targetOwners.length > 0
-      ? targetOwners
-          .map(
-            (o, idx) =>
-              `  ${idx + 1}. ${o.person_name} (NIC: ${o.nic_number || '—'}) — ${formatOptionByLang(
-                o.ownership_type,
-                OWNERSHIP_TYPE_OPTIONS,
-                'si'
-              )}${o.ownership_share ? ` (${o.ownership_share})` : ''}`
-          )
-          .join('\n')
-      : '  • ලියාපදිංචි හිමිකම්කරුවන් පරීක්ෂණයේදී තහවුරු කෙරේ.';
-
-  const commonSchedule = [
-    `ව්‍යාපෘතිය            : ${projTitle} (${projCode})`,
-    `ඉල්ලුම්කාර ආයතනය    : ${agency}`,
-    `අත්පත් යොමු අංකය     : ${acqRef}`,
-    gazetteNo && gazetteNo !== '—' ? `ගැසට් අංකය           : ${gazetteNo}` : '',
-    `ග්‍රාම නිලධාරී වසම     : ${gnDiv}`,
-    parcel ? `බිම් කොටස් අංකය     : ${parcelNo} (කැබලි/ලොට් අංකය: ${lotNo})` : '',
-    parcel ? `මූලික පිඹුරු අංකය    : ${planNo}` : '',
-    `භූමි ප්‍රමාණය           : ${extent}`,
-  ]
-    .filter(Boolean)
-    .join('\n') + boundariesText;
-
-  let bodyIntro = '';
-  let legalDirective = '';
-
-  switch (sectionCode) {
-    case 'SEC_2':
-      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 2 වන වගන්තිය යටතේ පොදු කාර්යයක් සඳහා පහත උපලේඛනයේ සඳහන් ඉඩම අත්පත් කර ගැනීමට අවශ්‍ය බැවින් මූලික පරීක්ෂණ, මැනුම් සහ සීමා සලකුණු කිරීම සඳහා බලයලත් නිලධාරීන් හට එම ඉඩමට ඇතුළු වීමට බලය පවරා ඇති බව මෙයින් ප්‍රසිද්ධියේ දන්වා සිටිමි.`;
-      legalDirective = `එබැවින්, මෙම දැන්වීම ප්‍රසිද්ධ කළ දින (${letterDate}) සිට මැනුම් හා පරීක්ෂණ කටයුතු සඳහා බාධා නොකරන ලෙසත්, ඉඩමේ හිමිකම් සම්බන්ධ මූලික තොරතුරු ප්‍රාදේශීය ලේකම් කාර්යාලයේ ඉඩම් අංශය වෙත ඉදිරිපත් කරන ලෙසත් දන්වා සිටිමි.`;
-      break;
-    case 'SEC_4':
-      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 4 වන වගන්තිය ප්‍රකාරව පහත සඳහන් ඉඩම අත්පත් කර ගැනීමට යෝජනා වී ඇති අතර, ඊට විරුද්ධව යම් විරෝධතාවයක් වේ නම් මෙම දැන්වීම පළ වූ දින සිට දින 14 කට නොඅඩු කාලසීමාවක් තුළ ලිඛිතව ඉදිරිපත් කරන ලෙස මෙයින් දන්වා සිටිමි.`;
-      legalDirective = `විරෝධතා පිළිබඳ විමර්ශනයට අදාළ අමාත්‍යාංශ ලේකම් / ප්‍රාදේශීය ලේකම් විසින් පසුව දින නියම කරනු ලැබේ.`;
-      break;
-    case 'SEC_5':
-      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 5 වන වගන්තිය යටතේ ඉඩම් අමාත්‍යතුමා විසින් පහත සඳහන් ඉඩම පොදු කාර්යයක් සඳහා අත්පත් කර ගැනීමට නිශ්චිතවම අවශ්‍ය බව ගැසට් නිවේදනයක් මඟින් ප්‍රකාශයට පත් කර ඇති බව මෙයින් දන්වමි.`;
-      legalDirective = `අදාළ මූලික පිඹුර සකස් කිරීම සඳහා මැනුම් දෙපාර්තමේන්තුවට මැනුම් නියෝගය නිකුත් කර ඇති අතර ඉදිරි කටයුතු සඳහා සහාය වන ලෙස කාරුණිකව දන්වමි.`;
-      break;
-    case 'SEC_6':
-      bodyIntro = `ඉඩම් අත්පත් කර ගැනීමේ පනතේ 6 වන වගන්තිය ප්‍රකාරව මිනින්දෝරු දෙපාර්තමේන්තුව විසින් මූලික පිඹුර / අවසන් පිඹුර (${planNo}) සකස් කිරීම හා ඉඩමේ මායිම් ගල් සිටුවීම සිදු කරනු ලබන බව දන්වා සිටිමි.`;
-      legalDirective = `මැනුම් කටයුතු සිදු කෙරෙන අවස්ථාවේදී ඉඩමේ සැබෑ මායිම් පෙන්වා දීමට හිමිකම්කරුවන් පැමිණ සිටින ලෙස ඉල්ලා සිටිමි.`;
-      break;
-    case 'SEC_7':
-      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 7 වන වගන්තිය යටතේ නිකුත් කරන ලද ගැසට් නිවේදනය අනුව, පහත උපලේඛනයේ දැක්වෙන ඉඩම සම්බන්ධයෙන් හිමිකම් පාන සියලුම අයිතිකරුවන්, උකස්කරුවන්, බදුකරුවන් හා භුක්තිකරුවන් තම හිමිකම් හා වන්දි ඉල්ලීම් ලිඛිතව ඉදිරිපත් කරන ලෙස මෙයින් කැඳවනු ලැබේ.`;
-      legalDirective = `කරුණාකර මුල් ඔප්පු, පිඹුරුපත්, ජාතික හැඳුනුම්පත හා වන්දි ඉල්ලීම් සඳහන් ප්‍රකාශ සමඟ නියමිත දිනයේදී ${officeNameSi}ට ඉදිරිපත් වන්න.`;
-      break;
-    case 'SEC_8':
-      bodyIntro = `ඉඩම් අත්පත් කර ගැනීමේ පනතේ 8 වන වගන්තිය ප්‍රකාරව පහත සඳහන් ඉඩමේ හිමිකාරිත්වය, සහ-හිමිකාරිත්වය, උකස් හෝ වෙනත් බැඳීම් පිළිබඳ නිවැරදි ප්‍රකාශ ලබා ගැනීම සඳහා මෙම දැන්වීම නිකුත් කරනු ලැබේ.`;
-      legalDirective = `මෙම දැන්වීම ලැබී දින 14 ක් ඇතුළත සම්පූර්ණ හිමිකම් ප්‍රකාශය ලිඛිතව භාර දෙන ලෙස නියම කරමි.`;
-      break;
-    case 'SEC_9':
-      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 9 වන වගන්තිය ප්‍රකාරව පහත සඳහන් ඉඩමේ හිමිකම් විමර්ශනය (Title Inquiry) පැවැත්වීම සඳහා නියම කර ඇති බව මෙයින් දන්වමි.`;
-      legalDirective = `විමර්ශනය සඳහා ඔබ සතු මුල් ඔප්පු, උරුම හෝ පරිත්‍යාග ලේඛන, පත්තිරු, පිඹුරුපත්, වටිනාකම් ඇස්තමේන්තු හා ජාතික හැඳුනුම්පත රැගෙන ${officeNameSi}යේ ඉඩම් අංශය වෙත පැමිණෙන ලෙස මෙයින් කැඳවනු ලැබේ.`;
-      break;
-    case 'SEC_10_1A':
-      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 9 වන වගන්තිය යටතේ පැවති හිමිකම් විමර්ශනයෙන් අනතුරුව, පනතේ 10(1)(අ) වගන්තිය ප්‍රකාරව පහත උපලේඛනයේ සඳහන් ඉඩම සම්බන්ධ හිමිකම් තීරණය පහත පරිදි ප්‍රකාශයට පත් කරන ලද බව මෙයින් දන්වා සිටිමි.`;
-      legalDirective = `මෙම හිමිකම් තීරණය පිළිබඳ යම් අතෘප්තියක් හෝ හිමිකම් ආරවුලක් වේ නම්, 10(1)(අ) වගන්තිය යටතේ මෙම දැන්වීම ලැබී දින 14 ක් ඇතුළත දිසා අධිකරණය වෙත යොමු කරන ලෙස ලිඛිතව ඉල්ලා සිටීමට ඔබට නීතිමය අයිතිය ඇති බව ද වැඩිදුරටත් දන්වමි.`;
-      break;
-    case 'SEC_17':
-      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 17 වන වගන්තිය යටතේ පහත සඳහන් ඉඩම වෙනුවෙන් තක්සේරු දෙපාර්තමේන්තුවේ නිර්දේශ මත තීරණය කරන ලද වන්දි තීරණය (Award) මෙයින් දැනුම් දෙනු ලැබේ.\n\nතීරණය කළ මුළු වන්දි මුදල: රු. ${totalComp.toLocaleString()}`;
-      legalDirective = `වන්දි මුදල ලබා ගැනීම සඳහා බැංකු ගිණුම් තොරතුරු, ජාතික හැඳුනුම්පත හා අත්සන් තහවුරු කිරීමේ ලේඛන ගිණුම්/ඉඩම් අංශය වෙත ඉදිරිපත් කරන ලෙසත්, වන්දි ප්‍රමාණය පිළිබඳ සෑහීමකට පත් නොවන්නේ නම් නියමිත කාලසීමාව තුළ සමාලෝචන මණ්ඩලය වෙත අභියාචනා කළ හැකි බවත් දන්වමි.`;
-      break;
-    case 'SEC_38':
-      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 38 වන වගන්තිය යටතේ නිකුත් කරන ලද පැවරුම් ආඥාව (Vesting Order) අනුව පහත සඳහන් ඉඩමේ සම්පූර්ණ අයිතිය හා භුක්තිය රජයට පවරා ගෙන ඇති බව මෙයින් දන්වා සිටිමි.`;
-      legalDirective = `නියමිත දිනයේදී ඉඩමේ භුක්තිය විධිමත්ව භාරදීමට කටයුතු කරන ලෙස දන්වමි.`;
-      break;
-    case 'SEC_38A':
-      bodyIntro = `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 38 වන වගන්තියේ (අ) අතුරු විධානය යටතේ හදිසි පොදු කාර්ය අවශ්‍යතාවක් මත පහත සඳහන් ඉඩමේ භුක්තිය වහාම රජයට භාර ගැනීම සඳහා ගැසට් නිවේදනය නිකුත් කර ඇති බව මෙයින් දන්වා සිටිමි.`;
-      legalDirective = `හදිසි භුක්තිය භාර ගැනීමට නියමිත දිනයේදී අදාළ ආයතනය වෙත ඉඩම භාර දීමට කටයුතු කෙරෙන අතර, වන්දි හා ව්‍යවස්ථාපිත පොලී ගෙවීම ඉදිරි ක්‍රියාපටිපාටිය අනුව සිදු කරනු ලැබේ.`;
-      break;
-    default:
-      bodyIntro = `ඉහත අත්පත් කර ගැනීමේ ක්‍රියාවලිය අවසන් කර රජයේ ඉඩමක් ලෙස ලියාපදිංචි කරන ලද පහත සඳහන් ඉඩම් කොටස ${agency} වෙත විධිමත්ව භාරදීම සඳහා මෙම නිල දැන්වීම නිකුත් කරනු ලැබේ.`;
-      legalDirective = `ඉඩමේ භුක්තිය, මිනින්දෝරු සැලැස්මේ පිටපත හා අදාළ නෛතික ලේඛන භාරගෙන කුවිතාන්සියක් මඟින් තහවුරු කරන ලෙස කාරුණිකව ඉල්ලා සිටිමි.`;
-  }
-
-  const body = [
-    bodyIntro,
-    '',
-    'උපලේඛනය / විස්තර:',
-    commonSchedule,
-    '',
-    'හිමිකම්කරුවන් / අදාළ පාර්ශ්ව:',
-    ownersListText,
-    '',
-    legalDirective,
-  ].join('\n');
-
-  return {
-    subject: sectionDef.legalTitleSi,
-    body,
-    recipientName,
-    recipientAddress,
-  };
-}
+// buildStatutoryNoticeTemplate is imported from ../utils/statutoryTemplates
 
 function getLetterheadAssetsAsBase64(
   officeSettings: OfficeSettings
@@ -467,9 +238,10 @@ function getLetterheadAssetsAsBase64(
 function buildPrintableHtmlDocument(
   doc: IssuedDocumentRecord,
   assets: { top: string; dsmfg: string; footer: string; emblem: string; office: OfficeSettings },
-  options?: { forWord?: boolean }
+  options?: { forWord?: boolean; docLang?: DocOutputLanguage }
 ): string {
   const forWord = Boolean(options?.forWord);
+  const docLang = options?.docLang || 'si';
   const pages = splitLetterBodyIntoPages(
     doc.body_content,
     Boolean(doc.recipient_name || doc.recipient_address),
@@ -477,6 +249,21 @@ function buildPrintableHtmlDocument(
   );
 
   const signatoryLabel = doc.signatory_title?.trim() || assets.office.signatory_default_title;
+  const salutationText =
+    docLang === 'ta'
+      ? 'தங்கள் உண்மையுள்ள,'
+      : docLang === 'en'
+        ? 'Yours faithfully,'
+        : docLang === 'trilingual'
+          ? 'මෙයට විශ්වාසී, / தங்கள் உண்மையுள்ள, / Yours faithfully,'
+          : 'මෙයට විශ්වාසී,';
+  const pageWord = docLang === 'ta' ? 'பக்கம்' : docLang === 'en' ? 'Page' : 'පිටුව';
+  const continuedText =
+    docLang === 'ta'
+      ? '(அடுத்த பக்கத்தில் தொடர்கிறது...)'
+      : docLang === 'en'
+        ? '(Continued on next page...)'
+        : '(ඊළඟ පිටුවට / Continued on next blank page...)';
 
   const renderPageHtml = (pageText: string, pageIdx: number, totalPages: number) => {
     const isFirstPage = pageIdx === 0;
@@ -502,13 +289,13 @@ function buildPrintableHtmlDocument(
         : '';
 
     const signatoryHtml = isLastPage
-      ? `${digitalSealHtml}<div style="margin-top:${doc.signature_status === 'digitally_signed' ? '10pt' : '26pt'};text-align:left;width:240pt;">
-           <p style="margin:0 0 ${doc.signature_status === 'digitally_signed' ? '8pt' : '22pt'} 0;font-size:10.5pt;">මෙයට විශ්වාසී,</p>
+      ? `${digitalSealHtml}<div style="margin-top:${doc.signature_status === 'digitally_signed' ? '10pt' : '26pt'};text-align:left;width:260pt;">
+           <p style="margin:0 0 ${doc.signature_status === 'digitally_signed' ? '8pt' : '22pt'} 0;font-size:10.5pt;">${escapeHtml(salutationText)}</p>
            <div style="border-top:1px dotted #444;padding-top:4pt;font-size:10.5pt;font-weight:bold;white-space:pre-line;">${escapeHtml(
              signatoryLabel
            )}</div>
          </div>`
-      : `<p style="margin-top:14pt;text-align:right;font-size:9pt;color:#475569;font-style:italic;">(ඊළඟ පිටුවට / Continued on next blank page...)</p>`;
+      : `<p style="margin-top:14pt;text-align:right;font-size:9pt;color:#475569;font-style:italic;">${escapeHtml(continuedText)}</p>`;
 
     if (isFirstPage) {
       const recipientBlock =
@@ -655,7 +442,7 @@ function buildPrintableHtmlDocument(
         <br clear="all" style="page-break-before:always" />
         <div style="width:100%;padding-top:10pt;">
           <div style="text-align:right;font-size:8.5pt;color:#64748b;margin-bottom:14pt;">
-            ${escapeHtml(doc.my_no ? `යොමු අංකය: ${doc.my_no} · ` : '')}පිටුව ${pageIdx + 1} / ${totalPages}
+            ${escapeHtml(doc.my_no ? `${doc.my_no} · ` : '')}${escapeHtml(pageWord)} ${pageIdx + 1} / ${totalPages}
           </div>
           <div style="font-size:10.8pt;">
             ${paragraphsHtml}
@@ -668,8 +455,8 @@ function buildPrintableHtmlDocument(
     return `
       <div class="a4-sheet a4-blank">
         <div style="display:flex;justify-content:space-between;font-size:10.5px;color:#64748b;margin-bottom:18px;border-bottom:1px dashed #e2e8f0;padding-bottom:6px;">
-          <span>${escapeHtml(doc.my_no ? `මගේ අංකය: ${doc.my_no}` : '')}</span>
-          <span>පිටුව ${pageIdx + 1} / ${totalPages}</span>
+          <span>${escapeHtml(doc.my_no ? `${doc.my_no}` : '')}</span>
+          <span>${escapeHtml(pageWord)} ${pageIdx + 1} / ${totalPages}</span>
         </div>
         <div style="font-size:13px;color:#111827;">
           ${paragraphsHtml}
@@ -746,60 +533,7 @@ function buildPrintableHtmlDocument(
     </html>`;
 }
 
-type OfficialLetterTemplateCode = 'custom' | 'state_registration' | 'sec44_transfer';
-
-function buildOfficialLetterTemplate({
-  templateCode,
-  project,
-  parcel,
-  owners,
-  officeSettings,
-}: {
-  templateCode: OfficialLetterTemplateCode;
-  project?: LandProject;
-  parcel?: LandParcel;
-  owners: LandPerson[];
-  officeSettings: OfficeSettings;
-}): { recipientName: string; recipientAddress: string; subject: string; body: string } | null {
-  if (templateCode === 'custom') return null;
-
-  const ownerText = owners.length
-    ? owners.map((o) => `${o.person_name} (NIC: ${o.nic_number || '—'})`).join(', ')
-    : 'හිමිකරු විස්තර ගොනුවේ පරිදි';
-  const planNo = parcel?.preliminary_plan_no || parcel?.surveyPlan || '—';
-  const lotText = parcel?.lotNo || parcel?.parcel_number || '—';
-  const landName = parcel?.land_name ? ` (${parcel.land_name})` : '';
-  const extent = parcel?.land_extent || project?.total_land_extent || '—';
-  const gn = parcel?.GnDivision || project?.gn_division || '—';
-  const village = parcel?.village || project?.village_name || '—';
-  const gazetteNo = parcel?.gazette_reference_no || project?.gazette_number || '—';
-  const boundaries = [
-    parcel?.boundary_north ? `උතුර: ${parcel.boundary_north}` : '',
-    parcel?.boundary_east ? `නැගෙනහිර: ${parcel.boundary_east}` : '',
-    parcel?.boundary_south ? `දකුණ: ${parcel.boundary_south}` : '',
-    parcel?.boundary_west ? `බටහිර: ${parcel.boundary_west}` : '',
-  ]
-    .filter(Boolean)
-    .join(' | ');
-
-  if (templateCode === 'state_registration') {
-    return {
-      recipientName: 'දිස්ත්‍රික් ඉඩම් රෙජිස්ට්‍රාර්තුමා / මිනුම් අධිකාරිතුමා',
-      recipientAddress: `දිස්ත්‍රික් ඉඩම් ලියාපදිංචි කාර්යාලය,\n${officeSettings.district_name || 'මාතර'}.`,
-      subject: `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනත යටතේ රජයේ අයිතිය ලියාපදිංචි කිරීම - ${project?.project_name || 'ව්‍යාපෘතිය'} (${parcel?.parcel_number || project?.project_code || ''})`,
-      body: `මහත්මයාණෙනි / මහත්මියනි,\n\n${project?.project_name || 'අදාළ සංවර්ධන ව්‍යාපෘතිය'} (ව්‍යාපෘති කේතය: ${project?.project_code || '—'}) සඳහා ඉඩම් අත්පත් කර ගැනීමේ පනතේ විධිවිධාන පරිදි 38 වගන්තිය / 38(අ) අතුරු විධාන යටතේ පවරා ගන්නා ලද පහත සඳහන් ඉඩම් කොටස ශ්‍රී ලංකා ජනරජය නමින් ලියාපදිංචි කර අදාළ ආකෘති පත්‍රය මෙම කාර්යාලය වෙත එවන මෙන් කාරුණිකව දන්වමි.\n\nඉඩම් උපලේඛනය:\n• ව්‍යාපෘතිය හා ගම / GN වසම: ${project?.project_name || '—'} | ගම: ${village} | GN වසම: ${gn}\n• ගැසට් අංකය: ${gazetteNo}\n• පිඹුරු අංකය (PP / Plan): ${planNo}\n• කැබලි අංකය හා ඉඩමේ නම: ${lotText}${landName} (${parcel?.parcel_number || '—'})\n• භූමි ප්‍රමාණය: ${extent}\n• හතර මායිම්: ${boundaries || 'සිතියම / පිඹුර පරිදි'}\n• හිටපු හිමිකරු: ${ownerText}\n\nමෙය සමඟ අදාළ ගැසට් නිවේදන පිටපත් හා පිඹුරු පිටපත් අමුණා එවන අතර, රජයේ අයිතිය ලියාපදිංචි කිරීමෙන් පසු ආපසු එවන ලද ආකෘති පත්‍රය හැකි ඉක්මනින් මෙම කාර්යාලය වෙත ලබා දෙන මෙන් ඉල්ලා සිටිමි.`,
-    };
-  }
-
-  // sec44_transfer
-  const inst = project?.funding_institution || project?.requesting_institution || 'අදාළ සංස්ථාව / මණ්ඩලය / දෙපාර්තමේන්තුව';
-  return {
-    recipientName: `සභාපති / අධ්‍යක්ෂ / ලේකම්,\n${inst}`,
-    recipientAddress: `${inst},\n${officeSettings.district_name || 'ශ්‍රී ලංකාව'}.`,
-    subject: `1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනතේ 44 වගන්තිය යටතේ ඉඩම් පැවරීම - ${project?.project_name || ''} (${parcel?.parcel_number || project?.project_code || ''})`,
-    body: `මහත්මයාණෙනි / මහත්මියනි,\n\n${inst} හි ඉල්ලීම පරිදි ක්‍රියාත්මක "${project?.project_name || 'සංවර්ධන ව්‍යාපෘතිය'}" (කේතය: ${project?.project_code || '—'}) වෙනුවෙන් 1950 අංක 9 දරන ඉඩම් අත්පත් කර ගැනීමේ පනත යටතේ අත්පත් කර ගෙන රජයට පවරා ගන්නා ලද පහත උපලේඛනගත ඉඩම් කොටස එම පනතේ 44 වගන්තිය ප්‍රකාරව ඔබ ආයතනය වෙත පැවරීමට කටයුතු සලසා ඇති බව කාරුණිකව දන්වමි.\n\nපවරනු ලබන ඉඩමේ විස්තර:\n• ව්‍යාපෘති කේතය: ${project?.project_code || '—'}\n• පිඹුරු අංකය: ${planNo}\n• කැබලි අංකය හා ඉඩමේ නම: ${lotText}${landName} (${parcel?.parcel_number || '—'})\n• භූමි ප්‍රමාණය: ${extent}\n• ගම හා GN වසම: ${village} / ${gn}\n• ගැසට් අංකය: ${gazetteNo}\n• හතර මායිම්: ${boundaries || 'පිඹුර පරිදි'}\n\nමෙම 44 වගන්තිය යටතේ පැවරීම පිළිගන්නා බවට ඔබ ආයතනයේ නිල ලිපියක් මෙම කාර්යාලය වෙත යොමු කරන මෙන්ද, භුක්තිය භාර ගැනීමට අදාළ ඉදිරි කටයුතු සම්බන්ධීකරණය කරන මෙන්ද කාරුණිකව දන්වා සිටිමි.`,
-  };
-}
+// buildOfficialLetterTemplate is imported from ../utils/statutoryTemplates
 
 export function LettersAndNoticesView({
   lang,
@@ -823,6 +557,7 @@ export function LettersAndNoticesView({
 
   const [subTab, setSubTab] = useState<'compose' | 'view' | 'gazettes'>(isSubjectOfficer ? 'compose' : 'view');
   const [docKind, setDocKind] = useState<'letter' | 'notice'>('letter');
+  const [docLang, setDocLang] = useState<DocOutputLanguage>(lang);
   const [letterTemplateCode, setLetterTemplateCode] = useState<OfficialLetterTemplateCode>('custom');
   const [editingDocId, setEditingDocId] = useState<string | null>(null);
   const [supersedesDocId, setSupersedesDocId] = useState<string>('');
@@ -834,6 +569,7 @@ export function LettersAndNoticesView({
   const [selectedParcelId, setSelectedParcelId] = useState<string>('');
   const [selectedPersonId, setSelectedPersonId] = useState<string>('');
   const [noticeSectionCode, setNoticeSectionCode] = useState<string>('SEC_2');
+  const [selectedBi13SubId, setSelectedBi13SubId] = useState<string>(BI13_SUB_STATUSES[0].id);
 
   // Form fields
   const [myNo, setMyNo] = useState<string>('');
@@ -959,17 +695,35 @@ export function LettersAndNoticesView({
     [dataset.Land_person, selectedPersonId]
   );
 
-  const parcelCompTotal = useMemo(() => {
-    if (!selectedParcel) return 0;
-    return dataset.land_compensation
-      .filter(
-        (c) =>
-          c.parcel_id === selectedParcel.id ||
-          c.parcel_id === selectedParcel.parcel_id ||
-          c.parcel_id === selectedParcel.parcel_number
-      )
-      .reduce((sum, c) => sum + (c.compensation_amount || 0), 0);
+  const parcelComps = useMemo(() => {
+    if (!selectedParcel) return [];
+    return dataset.land_compensation.filter(
+      (c) =>
+        c.parcel_id === selectedParcel.id ||
+        c.parcel_id === selectedParcel.parcel_id ||
+        c.parcel_id === selectedParcel.parcel_number
+    );
   }, [dataset.land_compensation, selectedParcel]);
+
+  const parcelInterests = useMemo(() => {
+    if (!selectedParcel) return [];
+    return dataset.land_interest.filter(
+      (i) =>
+        i.parcel_id === selectedParcel.id ||
+        i.parcel_id === selectedParcel.parcel_id ||
+        i.parcel_id === selectedParcel.parcel_number
+    );
+  }, [dataset.land_interest, selectedParcel]);
+
+  const parcelCompTotal = useMemo(
+    () => parcelComps.reduce((sum, c) => sum + (c.compensation_amount || 0), 0),
+    [parcelComps]
+  );
+
+  const allBi13SubCatalog = useMemo(
+    () => [...(dataset.custom_statuses || []), ...BI13_SUB_STATUSES],
+    [dataset.custom_statuses]
+  );
 
   const loadDocIntoComposer = (doc: IssuedDocumentRecord) => {
     if (!isSubjectOfficer) {
@@ -1046,17 +800,25 @@ export function LettersAndNoticesView({
           per.parcel_id === parcelObj.parcel_id ||
           per.parcel_id === parcelObj.parcel_number
       );
-      const compSum = dataset.land_compensation
-        .filter((c) => c.parcel_id === parcelObj.id || c.parcel_id === parcelObj.parcel_number)
-        .reduce((s, c) => s + (c.compensation_amount || 0), 0);
+      const compsForParcel = dataset.land_compensation.filter(
+        (c) => c.parcel_id === parcelObj.id || c.parcel_id === parcelObj.parcel_number
+      );
+      const intrsForParcel = dataset.land_interest.filter(
+        (i) => i.parcel_id === parcelObj.id || i.parcel_id === parcelObj.parcel_number
+      );
+      const compSum = compsForParcel.reduce((s, c) => s + (c.compensation_amount || 0), 0);
       const tpl = buildStatutoryNoticeTemplate({
         sectionCode: sec,
+        docLang,
+        subStatusText: parcelObj.sub_status,
         project: projObj,
         parcel: parcelObj,
         owners,
+        parcelComps: compsForParcel,
+        parcelInterests: intrsForParcel,
         totalComp: compSum,
         letterDate,
-        officeNameSi: officeSettings.office_name_si,
+        officeSettings,
       });
       setSubject(tpl.subject);
       setBodyContent(tpl.body);
@@ -1115,17 +877,25 @@ export function LettersAndNoticesView({
         const owners = dataset.Land_person.filter(
           (per) => per.parcel_id === pcl.id || per.parcel_id === pcl.parcel_id || per.parcel_id === pcl.parcel_number
         );
-        const compSum = dataset.land_compensation
-          .filter((c) => c.parcel_id === pcl.id || c.parcel_id === pcl.parcel_number)
-          .reduce((s, c) => s + (c.compensation_amount || 0), 0);
+        const compsForParcel = dataset.land_compensation.filter(
+          (c) => c.parcel_id === pcl.id || c.parcel_id === pcl.parcel_number
+        );
+        const intrsForParcel = dataset.land_interest.filter(
+          (i) => i.parcel_id === pcl.id || i.parcel_id === pcl.parcel_number
+        );
+        const compSum = compsForParcel.reduce((s, c) => s + (c.compensation_amount || 0), 0);
         const tpl = buildStatutoryNoticeTemplate({
           sectionCode: mappedSec,
+          docLang,
+          subStatusText: pcl.sub_status,
           project: proj,
           parcel: pcl,
           owners,
+          parcelComps: compsForParcel,
+          parcelInterests: intrsForParcel,
           totalComp: compSum,
           letterDate,
-          officeNameSi: officeSettings.office_name_si,
+          officeSettings,
         });
         setSubject(tpl.subject);
         setBodyContent(tpl.body);
@@ -1144,17 +914,29 @@ export function LettersAndNoticesView({
     }
   };
 
-  const handleApplyNoticeTemplate = (sectionOverride?: string) => {
+  const handleApplyNoticeTemplate = (
+    sectionOverride?: string,
+    langOverride?: DocOutputLanguage,
+    subStatusOverride?: string
+  ) => {
     const code = sectionOverride || noticeSectionCode;
+    const effectiveLang = langOverride || docLang;
+    const bi13Choice = allBi13SubCatalog.find((s) => s.id === selectedBi13SubId);
+    const effectiveSubText = subStatusOverride ?? (code === 'SUB_BI13' ? bi13Choice?.subStatusSi : selectedParcel?.sub_status);
+
     const tpl = buildStatutoryNoticeTemplate({
       sectionCode: code,
+      docLang: effectiveLang,
+      subStatusText: effectiveSubText,
       project: selectedProject,
       parcel: selectedParcel,
       owners: parcelOwners,
       selectedPerson,
+      parcelComps,
+      parcelInterests,
       totalComp: parcelCompTotal,
       letterDate,
-      officeNameSi: officeSettings.office_name_si,
+      officeSettings,
     });
     setSubject(tpl.subject);
     setBodyContent(tpl.body);
@@ -1258,10 +1040,14 @@ export function LettersAndNoticesView({
     };
   };
 
-  const handleApplyLetterTemplate = (code: OfficialLetterTemplateCode) => {
+  const handleApplyLetterTemplate = (
+    code: OfficialLetterTemplateCode,
+    langOverride?: DocOutputLanguage
+  ) => {
     setLetterTemplateCode(code);
     const tpl = buildOfficialLetterTemplate({
       templateCode: code,
+      docLang: langOverride || docLang,
       project: selectedProject,
       parcel: selectedParcel,
       owners: parcelOwners,
@@ -1418,7 +1204,10 @@ export function LettersAndNoticesView({
       setFormError(null);
     }
     const assets = await getLetterheadAssetsAsBase64(officeSettings);
-    const html = buildPrintableHtmlDocument(doc, assets, { forWord: false });
+    const html = buildPrintableHtmlDocument(doc, assets, {
+      forWord: false,
+      docLang: targetDoc ? lang : docLang,
+    });
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     if (printBlobUrlRef.current) {
@@ -1451,7 +1240,10 @@ export function LettersAndNoticesView({
       setFormError(null);
     }
     const assets = await getLetterheadAssetsAsBase64(officeSettings);
-    const wordHtml = buildPrintableHtmlDocument(doc, assets, { forWord: true });
+    const wordHtml = buildPrintableHtmlDocument(doc, assets, {
+      forWord: true,
+      docLang: targetDoc ? lang : docLang,
+    });
     const blob = new Blob(['\ufeff', wordHtml], { type: 'application/msword;charset=utf-8' });
     const safePrefix = (doc.my_no || doc.project_code || doc.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
     const kindLabel = doc.doc_kind === 'notice' ? `Notice_${doc.notice_section_code || ''}` : 'Letter';
@@ -1897,6 +1689,48 @@ export function LettersAndNoticesView({
               </div>
             </div>
 
+            {/* Document Output Language Switcher (Trilingual Support: Si / Ta / En / All 3) */}
+            <div className="rounded-xl border border-violet-200/80 bg-violet-50/75 p-3 dark:border-violet-700/60 dark:bg-violet-950/50">
+              <p className="mb-1.5 text-[11px] font-bold text-violet-950 dark:text-amber-200">
+                {pickLang(
+                  lang,
+                  'ලේඛන භාෂාව තෝරන්න (භාෂා ත්‍රිත්වයෙන්ම සකසන්න)',
+                  'ஆவண மொழியைத் தேர்ந்தெடுக்கவும் (மும்மொழிகளிலும்)',
+                  'Document Output Language (Sinhala / Tamil / English / Trilingual)'
+                )}
+              </p>
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                {(
+                  [
+                    { code: 'si', label: 'සිංහල' },
+                    { code: 'ta', label: 'தமிழ்' },
+                    { code: 'en', label: 'English' },
+                    { code: 'trilingual', label: 'භාෂා 3 ම (All 3)' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.code}
+                    type="button"
+                    onClick={() => {
+                      setDocLang(item.code);
+                      if (docKind === 'notice') {
+                        handleApplyNoticeTemplate(noticeSectionCode, item.code);
+                      } else if (letterTemplateCode !== 'custom') {
+                        handleApplyLetterTemplate(letterTemplateCode, item.code);
+                      }
+                    }}
+                    className={`rounded-lg px-2 py-1.5 text-[11px] font-bold transition-all ${
+                      docLang === item.code
+                        ? 'bg-gradient-to-r from-violet-700 to-amber-600 text-white shadow-xs'
+                        : 'border border-violet-200 bg-white text-violet-900 hover:bg-violet-100 dark:border-violet-700 dark:bg-violet-900/60 dark:text-violet-100'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Official Letter Template Selector (State Registration / Sec 44 Transfer) */}
             {docKind === 'letter' && (
               <div className="space-y-2 rounded-xl border border-indigo-200/80 bg-indigo-50/70 p-3.5 dark:border-indigo-500/30 dark:bg-indigo-950/35">
@@ -1910,8 +1744,11 @@ export function LettersAndNoticesView({
                     className="flex-1 rounded-xl border border-indigo-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 dark:border-indigo-700 dark:bg-violet-950 dark:text-white"
                   >
                     <option value="custom">සාමාන්‍ය නිල ලිපිය (Custom Letter)</option>
-                    <option value="state_registration">රජයේ අයිතිය ලියාපදිංචිය සඳහා යවන ලිපිය (State Title Registration)</option>
-                    <option value="sec44_transfer">44 වගන්තිය යටතේ සංස්ථා / මණ්ඩල / දෙපාර්තමේන්තු ඉඩම් පැවරීමේ ලිපිය</option>
+                    <option value="survey_requisition">මැනීමට කරනු ලබන ඉල්ලීම (Survey Requisition 01–13)</option>
+                    <option value="order_38a_request">38(අ) ආඥාව ඉල්ලීමේ ලිපිය — අමාත්‍යාංශයට (01–09)</option>
+                    <option value="court_deposit_d25">ඩී-25 | 33 වගන්තිය දිසා අධිකරණයේ වන්දි තැන්පත් අයදුම</option>
+                    <option value="state_registration">රජයේ අයිතිය ලියාපදිංචිය සඳහා යවන ලිපිය + පළමුවන උපලේඛනය</option>
+                    <option value="sec44_transfer">44 වගන්තිය යටතේ සංස්ථා / මණ්ඩල / දෙපාර්තමේන්තු ඉඩම් පැවරීමේ සහතිකය</option>
                   </select>
                   {letterTemplateCode !== 'custom' && (
                     <button
@@ -1927,11 +1764,16 @@ export function LettersAndNoticesView({
               </div>
             )}
 
-            {/* Statutory Notice Section Picker & Auto-Generate */}
+            {/* Statutory Notice / Sub-Section Notification / Gazette Picker & Auto-Generate */}
             {docKind === 'notice' && (
-              <div className="space-y-2 rounded-xl border border-amber-300/80 bg-amber-50/70 p-3.5 dark:border-amber-500/30 dark:bg-amber-950/30">
+              <div className="space-y-2.5 rounded-xl border border-amber-300/80 bg-amber-50/70 p-3.5 dark:border-amber-500/30 dark:bg-amber-950/30">
                 <label className="block text-xs font-bold text-amber-950 dark:text-amber-200">
-                  {pickLang(lang, 'පවතින වගන්තිය / දැන්වීම් වර්ගය තෝරන්න', 'சட்டப் பிரிவு / அறிவிப்பு வகை', 'Select Statutory Section / Notice Format')}
+                  {pickLang(
+                    lang,
+                    'දැන්වීම්, උප වගන්ති නිවේදන හා ගැසට් පත්‍ර වර්ගය තෝරන්න',
+                    'அறிவிப்புகள், உப பிரிவு அறிவித்தல்கள் & வர்த்தமானி வகை',
+                    'Select Statutory Notice, Sub-Section Notification or Gazette Format'
+                  )}
                 </label>
                 <select
                   value={noticeSectionCode}
@@ -1942,25 +1784,95 @@ export function LettersAndNoticesView({
                   }}
                   className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 dark:border-amber-600/50 dark:bg-violet-950 dark:text-white"
                 >
-                  {STATUTORY_NOTICE_SECTIONS.map((sec) => (
-                    <option key={sec.code} value={sec.code}>
-                      {lang === 'en' ? sec.labelEn : sec.labelSi}
-                    </option>
-                  ))}
+                  <optgroup label={pickLang(lang, '1. ප්‍රධාන වගන්ති දැන්වීම් (Notices)', '1. முதன்மைப் பிரிவு அறிவிப்புகள்', '1. Main Statutory Section Notices')}>
+                    {STATUTORY_NOTICE_SECTIONS.filter((s) => s.category === 'main_notice').map((sec) => (
+                      <option key={sec.code} value={sec.code}>
+                        {getNoticeOptionLabel(sec, docLang === 'trilingual' ? lang : docLang)}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label={pickLang(lang, '2. උප වගන්ති අනුව නිවේදන (Notifications by Sub-Section)', '2. உப பிரிவு அறிவித்தல்கள்', '2. Sub-Section Notifications (උප වගන්ති)')}>
+                    {STATUTORY_NOTICE_SECTIONS.filter((s) => s.category === 'sub_section').map((sec) => (
+                      <option key={sec.code} value={sec.code}>
+                        {getNoticeOptionLabel(sec, docLang === 'trilingual' ? lang : docLang)}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label={pickLang(lang, '3. ගැසට් පත්‍ර නිකුත් කිරීම (Gazettes)', '3. வர்த்தமானி வெளியீடு', '3. Statutory Gazettes')}>
+                    {STATUTORY_NOTICE_SECTIONS.filter((s) => s.category === 'gazette').map((sec) => (
+                      <option key={sec.code} value={sec.code}>
+                        {getNoticeOptionLabel(sec, docLang === 'trilingual' ? lang : docLang)}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
-                <button
-                  type="button"
-                  onClick={() => handleApplyNoticeTemplate()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-3 py-1.5 text-xs font-bold text-violet-950 shadow-xs hover:opacity-95"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  {pickLang(
-                    lang,
-                    'වගන්තිය අනුව දැන්වීම් ආකෘතිය ස්වයංක්‍රීයව සකසන්න',
-                    'அறிவிப்பு வடிவத்தை உருவாக்கு',
-                    'Auto-Generate Formatted Notice'
-                  )}
-                </button>
+
+                {noticeSectionCode === 'SUB_BI13' && (
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-amber-950 dark:text-amber-200">
+                      {pickLang(
+                        lang,
+                        'අදාළ බි-13 උප වගන්තිය / උප තත්ත්වය තෝරන්න:',
+                        'படிவம் பி-13 துணைப்பிரிவு நிலையைத் தேர்ந்தெடுக்கவும்:',
+                        'Select Form බි-13 Sub-Section Action:'
+                      )}
+                    </label>
+                    <select
+                      value={selectedBi13SubId}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        setSelectedBi13SubId(id);
+                        const found = allBi13SubCatalog.find((s) => s.id === id);
+                        handleApplyNoticeTemplate('SUB_BI13', docLang, found?.subStatusSi || '');
+                      }}
+                      className="w-full rounded-xl border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-amber-600/50 dark:bg-violet-950 dark:text-white"
+                    >
+                      {allBi13SubCatalog.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          [පොදු {item.poduStatus}] {item.subStatusSi}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleApplyNoticeTemplate()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-3 py-1.5 text-xs font-bold text-violet-950 shadow-xs hover:opacity-95"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {pickLang(
+                      lang,
+                      'තෝරාගත් ආකෘතිය ස්වයංක්‍රීයව සකසන්න',
+                      'தேர்ந்தெடுத்த வடிவத்தை உருவாக்கு',
+                      'Auto-Generate Selected Format'
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNoticeSectionCode('SUB_10_1A');
+                      handleApplyNoticeTemplate('SUB_10_1A');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-violet-400 bg-violet-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-violet-800"
+                    title={pickLang(
+                      lang,
+                      'ව්‍යාපෘතිය, බිම් කොටස, හිමිකම්කරුවන්, ගැසට්, වන්දි සහ පොලී සියලු තොරතුරු ඇසුරෙන් 10(1) හිමිකම් තීරණය සකසන්න',
+                      'அனைத்து தகவல்களின் அடிப்படையில் 10(1) உரிமைத் தீர்மானத்தை உருவாக்கு',
+                      'Auto-generate editable Section 10(1) Title Decision from all parcel, claimant & valuation data'
+                    )}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {pickLang(
+                      lang,
+                      'සියලු තොරතුරු අනුව හිමිකම් තීරණය (10(1)) සකසන්න',
+                      'அனைத்து தரவின்படி உரிமைத் தீர்மானம் (10(1)) உருவாக்கு',
+                      'Auto-Generate Editable 10(1) Title Decision'
+                    )}
+                  </button>
+                </div>
               </div>
             )}
 
@@ -2189,8 +2101,12 @@ export function LettersAndNoticesView({
               </div>
               <span className="rounded-lg bg-emerald-100 px-2.5 py-0.5 font-semibold text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200">
                 {docKind === 'notice'
-                  ? STATUTORY_NOTICE_SECTIONS.find((s) => s.code === noticeSectionCode)?.labelSi
-                  : 'නිල ලිපි ශීර්ෂ ආකෘතිය'}
+                  ? getNoticeOptionLabel(
+                      STATUTORY_NOTICE_SECTIONS.find((s) => s.code === noticeSectionCode) ||
+                        STATUTORY_NOTICE_SECTIONS[0],
+                      docLang === 'trilingual' ? lang : docLang
+                    )
+                  : pickLang(lang, 'නිල ලිපි ශීර්ෂ ආකෘතිය', 'அலுவலக கடிதத் தலைப்பு', 'Official Letterhead')}
               </span>
             </div>
 
@@ -2289,7 +2205,11 @@ export function LettersAndNoticesView({
 
                             {docKind === 'notice' && (
                               <p className="mt-2 text-[10px] font-bold uppercase tracking-wide text-violet-900">
-                                {STATUTORY_NOTICE_SECTIONS.find((s) => s.code === noticeSectionCode)?.labelSi}
+                                {getNoticeOptionLabel(
+                                  STATUTORY_NOTICE_SECTIONS.find((s) => s.code === noticeSectionCode) ||
+                                    STATUTORY_NOTICE_SECTIONS[0],
+                                  docLang === 'trilingual' ? lang : docLang
+                                )}
                               </p>
                             )}
 
@@ -2320,15 +2240,27 @@ export function LettersAndNoticesView({
                         </div>
 
                         {isLast ? (
-                          <div className="mt-8 w-60 text-xs text-slate-900">
-                            <p className="mb-6">මෙයට විශ්වාසී,</p>
+                          <div className="mt-8 w-64 text-xs text-slate-900">
+                            <p className="mb-6">
+                              {docLang === 'ta'
+                                ? 'தங்கள் உண்மையுள்ள,'
+                                : docLang === 'en'
+                                  ? 'Yours faithfully,'
+                                  : docLang === 'trilingual'
+                                    ? 'මෙයට විශ්වාසී, / தங்கள் உண்மையுள்ள, / Yours faithfully,'
+                                    : 'මෙයට විශ්වාසී,'}
+                            </p>
                             <div className="whitespace-pre-line border-t border-dotted border-slate-500 pt-1.5 font-bold">
                               {signatoryTitle || officeSettings.signatory_default_title}
                             </div>
                           </div>
                         ) : (
                           <p className="mt-4 text-right text-[10px] italic text-slate-500">
-                            (ඉතිරිය ඊළඟ හිස් පිටුවේ...)
+                            {docLang === 'ta'
+                              ? '(அடுத்த பக்கத்தில் தொடர்கிறது...)'
+                              : docLang === 'en'
+                                ? '(Continued on next blank page...)'
+                                : '(ඉතිරිය ඊළඟ හිස් පිටුවේ...)'}
                           </p>
                         )}
                       </div>
