@@ -257,7 +257,16 @@ function normalizeRefKey(val: unknown): string {
     .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
     .trim()
     .toLowerCase()
-    .replace(/\s+/g, '');
+    .replace(/\s+/g, '')
+    .replace(/^[/\\-]+|[/\\-]+$/g, '');
+}
+
+function extractLotToken(val: unknown): string {
+  const norm = normalizeRefKey(val);
+  if (!norm) return '';
+  const tail = norm.includes('/') ? norm.split('/').pop() || norm : norm;
+  const cleaned = tail.replace(/^lot[-_]?/, '').replace(/^l[-_]?/, '');
+  return cleaned || tail;
 }
 
 type SheetRowObject = Record<string, string | number | undefined> & { __sheetRow?: number };
@@ -483,6 +492,14 @@ function mapNormalizedDataset(
         }
       }
     }
+    const cCompact = cNorm.replace(/[/-_]+/g, '');
+    if (cCompact) {
+      for (const pr of sortedProjectsForPrefix) {
+        if (normalizeRefKey(pr.project_code).replace(/[/-_]+/g, '') === cCompact) {
+          return pr;
+        }
+      }
+    }
     return undefined;
   };
 
@@ -636,16 +653,29 @@ function mapNormalizedDataset(
           parcelLookupByProject.set(`${pProjNorm}::${sk}`, pcl);
         }
       }
+      for (const tokSrc of [pcl.lotNo, pcl.parcel_id, pcl.parcel_number, ...tailParts]) {
+        const tok = extractLotToken(tokSrc);
+        if (tok && !parcelLookupByProject.has(`${pProjNorm}::lot::${tok}`)) {
+          parcelLookupByProject.set(`${pProjNorm}::lot::${tok}`, pcl);
+        }
+      }
     }
   }
 
   const resolveParcelForChildRow = (rawProjRef: string, rawParcelRef: string, rawLotRef = ''): LandParcel | undefined => {
-    const projNorm = normalizeRefKey(rawProjRef);
+    const projNorm = normalizeRefKey(rawProjRef) || normalizeRefKey(findProjectForRow(rawProjRef, '', [rawParcelRef])?.project_code);
     const candKeys = [rawParcelRef, rawLotRef].map(normalizeRefKey).filter(Boolean);
     if (projNorm) {
       for (const ck of candKeys) {
         const scoped = parcelLookupByProject.get(`${projNorm}::${ck}`);
         if (scoped) return scoped;
+      }
+      for (const rawCand of [rawParcelRef, rawLotRef]) {
+        const tok = extractLotToken(rawCand);
+        if (tok) {
+          const byTok = parcelLookupByProject.get(`${projNorm}::lot::${tok}`);
+          if (byTok) return byTok;
+        }
       }
     }
     for (const ck of candKeys) {
@@ -2095,7 +2125,10 @@ export async function loadDatasetFromAppsScript(
   if (!dataRes.ok) {
     throw new Error(`Apps Script returned status ${dataRes.status}. Ensure deployment access is set to "Anyone".`);
   }
-  const raw = (await dataRes.json()) as Record<string, Record<string, unknown>[]>;
+  const raw = (await dataRes.json()) as Record<string, Record<string, unknown>[]> & { error?: string };
+  if (raw && typeof raw.error === 'string' && raw.error.trim()) {
+    throw new Error(`Google Apps Script Error: ${raw.error}`);
+  }
 
   const byTabNormalized: Record<string, SheetRowObject[]> = {};
   for (const [tabKey, list] of Object.entries(raw)) {

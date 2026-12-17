@@ -734,7 +734,15 @@ export default function App() {
       .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
       .trim()
       .toLowerCase()
-      .replace(/\s+/g, '');
+      .replace(/\s+/g, '')
+      .replace(/^[/\\-]+|[/\\-]+$/g, '');
+
+  const extractLotTokenKey = (val?: string | null): string => {
+    const norm = normMatchKey(val);
+    if (!norm) return '';
+    const tail = norm.includes('/') ? norm.split('/').pop() || norm : norm;
+    return tail.replace(/^lot[-_]?/, '').replace(/^l[-_]?/, '') || tail;
+  };
 
   const parcelBelongsToProject = (pcl: LandParcel, proj: LandProject): boolean => {
     if (pcl.project_id === proj.id) return true;
@@ -744,6 +752,12 @@ export default function App() {
     const pclProjCodeNorm = normMatchKey(pcl.project_code);
     if (projIdNorm && (pclProjIdNorm === projIdNorm || pclProjCodeNorm === projIdNorm)) return true;
     if (projCodeNorm && (pclProjCodeNorm === projCodeNorm || pclProjIdNorm === projCodeNorm)) return true;
+    const projCompact = projCodeNorm.replace(/[/-_]+/g, '');
+    if (projCompact) {
+      if (pclProjCodeNorm.replace(/[/-_]+/g, '') === projCompact || pclProjIdNorm.replace(/[/-_]+/g, '') === projCompact) {
+        return true;
+      }
+    }
     if (projCodeNorm) {
       const pclNumNorm = normMatchKey(pcl.parcel_number || pcl.parcel_id);
       if (pclNumNorm && (pclNumNorm.startsWith(`${projCodeNorm}/`) || pclNumNorm.startsWith(`${projCodeNorm}-`))) {
@@ -765,12 +779,16 @@ export default function App() {
     }
     const refProjNorm = normMatchKey(refProjectCode);
     const pclProjNorm = normMatchKey(pcl.project_code || pcl.project_id);
-    if (refProjNorm && pclProjNorm && refProjNorm === pclProjNorm) {
+    const sameProject =
+      (Boolean(refProjNorm) && Boolean(pclProjNorm) && refProjNorm === pclProjNorm) ||
+      (Boolean(pclProjNorm) && refNorm.startsWith(`${pclProjNorm}/`));
+    if (sameProject) {
       if (normMatchKey(pcl.lotNo) === refNorm) return true;
-      for (const candidate of [pcl.parcel_number, pcl.parcel_id]) {
-        if (candidate && candidate.includes('/')) {
-          const tail = normMatchKey(candidate.split('/').pop());
-          if (tail && tail === refNorm) return true;
+      const refLotTok = extractLotTokenKey(refNorm);
+      if (refLotTok) {
+        for (const candidate of [pcl.lotNo, pcl.parcel_number, pcl.parcel_id, pcl.id]) {
+          const candTok = extractLotTokenKey(candidate);
+          if (candTok && candTok === refLotTok) return true;
         }
       }
     }
@@ -2958,12 +2976,14 @@ export default function App() {
   const openProjectDossier = (proj: LandProject) => {
     setInspectedProjectId(proj.id);
     const q = searchQuery.trim().toLowerCase();
-    if (!q) {
+    const qNorm = normMatchKey(searchQuery);
+    if (!q || !qNorm) {
       setDossierSearch('');
       return;
     }
     const projMatchesDirectly =
       (proj.project_code || '').toLowerCase().includes(q) ||
+      normMatchKey(proj.project_code).includes(qNorm) ||
       (proj.project_name || '').toLowerCase().includes(q) ||
       (proj.requesting_institution || '').toLowerCase().includes(q) ||
       (proj.gn_division || '').toLowerCase().includes(q) ||
@@ -4113,9 +4133,31 @@ export default function App() {
                     (d) =>
                       d.project_id === inspectedProject.id ||
                       (Boolean(inspectedProject.project_code) &&
-                        (d.project_code || '').trim().toLowerCase() ===
-                          inspectedProject.project_code.trim().toLowerCase())
+                        normMatchKey(d.project_code) === normMatchKey(inspectedProject.project_code))
                   );
+
+                  const projCodeNormModal = normMatchKey(inspectedProject.project_code);
+                  const projNameNormModal = normMatchKey(inspectedProject.project_name);
+                  const matchedOwnerIds = new Set<string>();
+                  for (const pcl of allProjectParcels) {
+                    for (const per of dataset.Land_person) {
+                      if (matchesParcelRef(pcl, per.parcel_id, per.project_code)) {
+                        matchedOwnerIds.add(per.id);
+                      }
+                    }
+                  }
+                  const unmatchedProjectOwners = dataset.Land_person.filter((per) => {
+                    if (matchedOwnerIds.has(per.id)) return false;
+                    const pCodeN = normMatchKey(per.project_code);
+                    const pNameN = normMatchKey(per.project_name);
+                    const pParcelN = normMatchKey(per.parcel_id);
+                    return (
+                      (Boolean(projCodeNormModal) &&
+                        (pCodeN === projCodeNormModal ||
+                          (Boolean(pParcelN) && pParcelN.startsWith(`${projCodeNormModal}/`)))) ||
+                      (Boolean(projNameNormModal) && Boolean(pNameN) && pNameN === projNameNormModal)
+                    );
+                  });
 
                   return (
                     <div
@@ -4244,6 +4286,17 @@ export default function App() {
                                 {pickLang(lang, 'නව බිම් කොටසක්', 'புதிய காணி', 'Add Lot')}
                               </button>
                             )}
+                            {isValidAppsScriptUrl(gasUrlInput) && (
+                              <button
+                                type="button"
+                                onClick={() => void handleSyncFromAppsScript(false)}
+                                className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/20 dark:text-amber-200"
+                                title={pickLang(lang, 'Google Sheet වෙතින් නවතම දත්ත ලබාගන්න', 'Sheet புதுப்பிக்கவும்', 'Sync latest rows from Google Sheet')}
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                GAS Sync
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setInspectedProjectId(null)}
@@ -4345,6 +4398,49 @@ export default function App() {
                                   ))}
                                 </div>
                               )}
+                            </div>
+                          )}
+
+                          {unmatchedProjectOwners.length > 0 && (
+                            <div className="rounded-2xl border border-emerald-300/80 bg-emerald-50/70 p-4 text-xs dark:border-emerald-500/30 dark:bg-emerald-950/30">
+                              <p className="font-bold text-emerald-950 dark:text-emerald-200">
+                                {pickLang(
+                                  lang,
+                                  `මෙම ව්‍යාපෘතියට අයත් හිමිකම්කරුවන් (බිම් කොටස් අංකය වෙනස් / සම්බන්ධ නොවූ පේළි ${unmatchedProjectOwners.length})`,
+                                  `திட்ட உரிமையாளர்கள் (${unmatchedProjectOwners.length})`,
+                                  `Additional Project Claimants (${unmatchedProjectOwners.length} unmatched parcel ref)`
+                                )}
+                              </p>
+                              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                {unmatchedProjectOwners.map((o) => (
+                                  <div
+                                    key={o.id}
+                                    className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-white/90 px-3 py-2 dark:border-emerald-700/50 dark:bg-violet-950/70"
+                                  >
+                                    <div className="min-w-0">
+                                      <p className="font-semibold text-violet-950 dark:text-white">
+                                        <span className="font-mono text-[10px] text-amber-700 dark:text-amber-300">
+                                          {o.personal_id || o.id}
+                                        </span>{' '}
+                                        · {o.person_name} {o.nic_number ? `(${o.nic_number})` : ''}
+                                      </p>
+                                      <p className="font-mono text-[11px] text-violet-700 dark:text-violet-300">
+                                        parcel_id: {o.parcel_id || '—'} · {o.ownership_type} ({o.ownership_share})
+                                      </p>
+                                    </div>
+                                    {canMutateData && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setCrudModal({ entity: 'person', mode: 'edit', record: o })}
+                                        className="shrink-0 text-violet-700 hover:text-amber-500 dark:text-amber-300"
+                                        title={t(lang, 'edit')}
+                                      >
+                                        <Edit3 className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
                             </div>
                           )}
 

@@ -3330,20 +3330,33 @@ export function AllRegistersWorkbench({
       .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
       .trim()
       .toLowerCase()
-      .replace(/\s+/g, '');
+      .replace(/\s+/g, '')
+      .replace(/^[/\\-]+|[/\\-]+$/g, '');
+
+  const extractLotTok = (val?: string) => {
+    const n = normKey(val);
+    if (!n) return '';
+    const tail = n.includes('/') ? n.split('/').pop() || n : n;
+    return tail.replace(/^lot[-_]?/, '').replace(/^l[-_]?/, '') || tail;
+  };
 
   const findParcelForRef = (parcelId?: string, projectCode?: string) => {
     const clean = normKey(parcelId);
     if (!clean) return undefined;
     const projNorm = normKey(projectCode);
     if (projNorm) {
+      const cleanTok = extractLotTok(clean);
       const scoped = dataset.land_parcel.find(
         (p) =>
           (normKey(p.project_code) === projNorm || normKey(p.project_id) === projNorm) &&
           (normKey(p.id) === clean ||
             normKey(p.parcel_id) === clean ||
             normKey(p.parcel_number) === clean ||
-            normKey(p.lotNo) === clean)
+            normKey(p.lotNo) === clean ||
+            (Boolean(cleanTok) &&
+              (extractLotTok(p.parcel_number) === cleanTok ||
+                extractLotTok(p.parcel_id) === cleanTok ||
+                extractLotTok(p.lotNo) === cleanTok)))
       );
       if (scoped) return scoped;
     }
