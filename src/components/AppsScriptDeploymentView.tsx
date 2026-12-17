@@ -61,6 +61,15 @@ function findSheetFlexible_(ss, requestedName) {
     if ((target === 'audit_logs' || target === 'audit_log') && (cand === 'audit_logs' || cand === 'audit_log')) {
       return all[i];
     }
+    if (target === 'land_parcel' && (cand === 'land_parcels' || cand === 'landparcel')) {
+      return all[i];
+    }
+    if (target === 'land_person' && (cand === 'land_persons' || cand === 'landperson')) {
+      return all[i];
+    }
+    if (target === 'land_projects' && (cand === 'land_project' || cand === 'landprojects')) {
+      return all[i];
+    }
   }
   return null;
 }
@@ -134,14 +143,16 @@ function readAllSheetsNonDestructive_() {
     if (!sheet) { result[name] = []; return; }
     const values = sheet.getDataRange().getValues();
     if (values.length < 2) { result[name] = []; return; }
-    const headers = values[0];
+    const headers = values[0].map(function(h) { return String(h || '').trim(); });
     const rowsOut = [];
     for (var r = 1; r < values.length; r++) {
       const row = values[r];
       const hasData = row.some(function(cell) { return String(cell || '').trim() !== ''; });
       if (!hasData) continue;
       const obj = { __sheetRow: r + 1 };
-      headers.forEach(function(h, idx) { obj[h] = row[idx]; });
+      headers.forEach(function(h, idx) {
+        if (h) obj[h] = row[idx];
+      });
       rowsOut.push(obj);
     }
     result[name] = rowsOut;

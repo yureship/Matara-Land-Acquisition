@@ -494,7 +494,12 @@ export default function App() {
       setDriveQuota(quota);
       setDriveFolders(folders);
     } catch (err) {
-      setSheetSyncStatus(err instanceof Error ? err.message : 'Google sign-in failed');
+      const msg = err instanceof Error ? err.message : 'Google sign-in failed';
+      setSheetSyncStatus(
+        msg.includes('auth/unauthorized-domain')
+          ? 'Google OAuth Sign-In සඳහා මෙම Domain එක Firebase Authorized Domains වෙත එක් කළ යුතුය. ඒ වෙනුවට දකුණු පස "GAS Sync" බොත්තම භාවිතයෙන් සෘජුවම Google Sheet දත්ත Sync කළ හැක.'
+          : msg
+      );
     }
   };
 
@@ -513,7 +518,7 @@ export default function App() {
       const result = await loadDatasetFromGoogleSheet(workspaceToken, spreadsheetInput, dataset, { cleanReplace: true });
       setDataset(result.dataset);
       setSheetSyncStatus(
-        `Connected "${result.title}" (${result.sheetTabs.length} tabs loaded cleanly).`
+        `Connected "${result.title}" (${result.sheetTabs.length} tabs) · ව්‍යාපෘති ${result.dataset.Land_projects.length} · බිම් කොටස් ${result.dataset.land_parcel.length} · හිමිකරුවන් ${result.dataset.Land_person.length}`
       );
     } catch (err) {
       setSheetSyncStatus(err instanceof Error ? err.message : 'Failed to sync Google Sheet');
@@ -536,7 +541,9 @@ export default function App() {
         setDataset(result.dataset);
       }
       if (result.quota) setDriveQuota(result.quota);
-      setSheetSyncStatus('Synced with Google Sheet via Apps Script Web App.');
+      setSheetSyncStatus(
+        `GAS Sync සාර්ථකයි · ව්‍යාපෘති ${result.dataset.Land_projects.length} · බිම් කොටස් ${result.dataset.land_parcel.length} · හිමිකරුවන් ${result.dataset.Land_person.length} · වන්දි ${result.dataset.land_compensation.length}`
+      );
     } catch (err) {
       if (!silent) {
         setSheetSyncStatus(err instanceof Error ? err.message : 'Failed to connect Apps Script URL');
@@ -722,16 +729,59 @@ export default function App() {
     return ['All', ...Array.from(set).sort()];
   }, [officeSettings.gn_divisions, dataset.custom_gn_divisions, visibleProjects, visibleParcels]);
 
+  const normMatchKey = (val?: string | null) =>
+    String(val ?? '')
+      .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '');
+
+  const parcelBelongsToProject = (pcl: LandParcel, proj: LandProject): boolean => {
+    if (pcl.project_id === proj.id) return true;
+    const projIdNorm = normMatchKey(proj.id);
+    const projCodeNorm = normMatchKey(proj.project_code);
+    const pclProjIdNorm = normMatchKey(pcl.project_id);
+    const pclProjCodeNorm = normMatchKey(pcl.project_code);
+    if (projIdNorm && (pclProjIdNorm === projIdNorm || pclProjCodeNorm === projIdNorm)) return true;
+    if (projCodeNorm && (pclProjCodeNorm === projCodeNorm || pclProjIdNorm === projCodeNorm)) return true;
+    if (projCodeNorm) {
+      const pclNumNorm = normMatchKey(pcl.parcel_number || pcl.parcel_id);
+      if (pclNumNorm && (pclNumNorm.startsWith(`${projCodeNorm}/`) || pclNumNorm.startsWith(`${projCodeNorm}-`))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const parcelMatchesRefKey = (pcl: LandParcel, refId?: string, refProjectCode?: string): boolean => {
+    const refNorm = normMatchKey(refId);
+    if (!refNorm) return false;
+    if (
+      normMatchKey(pcl.id) === refNorm ||
+      normMatchKey(pcl.parcel_id) === refNorm ||
+      normMatchKey(pcl.parcel_number) === refNorm
+    ) {
+      return true;
+    }
+    const refProjNorm = normMatchKey(refProjectCode);
+    const pclProjNorm = normMatchKey(pcl.project_code || pcl.project_id);
+    if (refProjNorm && pclProjNorm && refProjNorm === pclProjNorm) {
+      if (normMatchKey(pcl.lotNo) === refNorm) return true;
+      for (const candidate of [pcl.parcel_number, pcl.parcel_id]) {
+        if (candidate && candidate.includes('/')) {
+          const tail = normMatchKey(candidate.split('/').pop());
+          if (tail && tail === refNorm) return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return visibleProjects.filter((proj) => {
       if (statusFilter !== 'All' && proj.status !== statusFilter) return false;
-      const projCodeNorm = (proj.project_code || '').trim().toLowerCase();
-      const projParcels = visibleParcels.filter(
-        (pcl) =>
-          pcl.project_id === proj.id ||
-          (Boolean(projCodeNorm) && (pcl.project_code || '').trim().toLowerCase() === projCodeNorm)
-      );
+      const projParcels = visibleParcels.filter((pcl) => parcelBelongsToProject(pcl, proj));
 
       if (
         gnFilter !== 'All' &&
@@ -755,12 +805,7 @@ export default function App() {
 
       if (!q) return true;
       const projOwners = dataset.Land_person.filter((per) =>
-        projParcels.some(
-          (pcl) =>
-            per.parcel_id === pcl.id ||
-            per.parcel_id === pcl.parcel_id ||
-            per.parcel_id === pcl.parcel_number
-        )
+        projParcels.some((pcl) => parcelMatchesRefKey(pcl, per.parcel_id, per.project_code))
       );
       return (
         (proj.project_code || '').toLowerCase().includes(q) ||
@@ -3908,7 +3953,7 @@ export default function App() {
                           </tr>
                         ) : (
                           filteredProjects.map((proj) => {
-                            const projParcels = visibleParcels.filter((pcl) => pcl.project_id === proj.id);
+                            const projParcels = visibleParcels.filter((pcl) => parcelBelongsToProject(pcl, proj));
                             return (
                               <tr key={proj.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
                                 <td className="px-4 py-3 font-mono font-bold text-violet-950 whitespace-nowrap dark:text-amber-300">
@@ -4032,22 +4077,17 @@ export default function App() {
 
                 {/* Project & Parcel Dossier Modal Overlay */}
                 {inspectedProject && (() => {
-                  const allProjectParcels = visibleParcels.filter(
-                    (pcl) =>
-                      pcl.project_id === inspectedProject.id ||
-                      (Boolean(inspectedProject.project_code) &&
-                        pcl.project_code?.trim().toLowerCase() ===
-                          inspectedProject.project_code.trim().toLowerCase())
+                  const allProjectParcels = visibleParcels.filter((pcl) =>
+                    parcelBelongsToProject(pcl, inspectedProject)
                   );
                   const dq = dossierSearch.trim().toLowerCase();
-                  const matchesParcelRef = (pcl: LandParcel, refId?: string) =>
-                    Boolean(refId) &&
-                    (refId === pcl.id || refId === pcl.parcel_id || refId === pcl.parcel_number);
+                  const matchesParcelRef = (pcl: LandParcel, refId?: string, refProjCode?: string) =>
+                    parcelMatchesRefKey(pcl, refId, refProjCode);
 
                   const shownProjectParcels = dq
                     ? allProjectParcels.filter((pcl) => {
                         const pOwners = dataset.Land_person.filter((per) =>
-                          matchesParcelRef(pcl, per.parcel_id)
+                          matchesParcelRef(pcl, per.parcel_id, per.project_code)
                         );
                         return (
                           (pcl.id || '').toLowerCase().includes(dq) ||
@@ -4328,9 +4368,9 @@ export default function App() {
                             shownProjectParcels.map((pcl) => {
                               const customStatuses = dataset.custom_statuses || [];
                               const allStatusCatalog = [...customStatuses, ...BI13_SUB_STATUSES];
-                              const owners = dataset.Land_person.filter((per) => matchesParcelRef(pcl, per.parcel_id));
-                              const comps = dataset.land_compensation.filter((c) => matchesParcelRef(pcl, c.parcel_id));
-                              const interests = dataset.land_interest.filter((i) => matchesParcelRef(pcl, i.parcel_id));
+                              const owners = dataset.Land_person.filter((per) => matchesParcelRef(pcl, per.parcel_id, per.project_code));
+                              const comps = dataset.land_compensation.filter((c) => matchesParcelRef(pcl, c.parcel_id, c.project_code));
+                              const interests = dataset.land_interest.filter((i) => matchesParcelRef(pcl, i.parcel_id, i.project_code));
                               const stageDef = ACQUISITION_STAGES.find((s) => s.code === pcl.current_status);
                               const matchedSub = resolveSubStatusDef(pcl.sub_status, pcl.current_status, customStatuses);
                               const poduCode = resolveParcelPoduStatus(pcl, customStatuses);
@@ -4884,12 +4924,8 @@ export default function App() {
                       let grandPaid = 0;
 
                       const printRows = filteredProjects.map((proj, idx) => {
-                        const prCodeNorm = (proj.project_code || '').trim().toLowerCase();
-                        const allPrParcels = visibleParcels.filter(
-                          (pcl) =>
-                            pcl.project_id === proj.id ||
-                            (Boolean(prCodeNorm) && (pcl.project_code || '').trim().toLowerCase() === prCodeNorm)
-                        );
+                        const prCodeNorm = normMatchKey(proj.project_code);
+                        const allPrParcels = visibleParcels.filter((pcl) => parcelBelongsToProject(pcl, proj));
                         const matchingParcels = allPrParcels.filter((pcl) => {
                           if (stageFilter !== 'All' && pcl.current_status !== stageFilter) return false;
                           if (phaseCodes && !phaseCodes.has(pcl.current_status)) return false;
@@ -5363,8 +5399,20 @@ export default function App() {
         parcel={noticePrintTarget?.parcel || null}
         person={noticePrintTarget?.person || null}
         project={visibleProjects.find((p) => p.id === noticePrintTarget?.parcel?.project_id)}
-        owners={dataset.Land_person.filter((per) => per.parcel_id === noticePrintTarget?.parcel?.id)}
-        comps={dataset.land_compensation.filter((c) => c.parcel_id === noticePrintTarget?.parcel?.id)}
+        owners={
+          noticePrintTarget?.parcel
+            ? dataset.Land_person.filter((per) =>
+                parcelMatchesRefKey(noticePrintTarget.parcel, per.parcel_id, per.project_code)
+              )
+            : []
+        }
+        comps={
+          noticePrintTarget?.parcel
+            ? dataset.land_compensation.filter((c) =>
+                parcelMatchesRefKey(noticePrintTarget.parcel, c.parcel_id, c.project_code)
+              )
+            : []
+        }
         lang={lang}
         officeSettings={officeSettings}
         onAfterPrintAdvance10_1a={handleAdvance10_1aAfterPrint}

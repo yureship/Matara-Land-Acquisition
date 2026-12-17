@@ -3325,26 +3325,45 @@ export function AllRegistersWorkbench({
 
   const todayIsoDate = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
-  const findParcelForRef = (parcelId?: string) => {
-    const clean = (parcelId || '').trim().toLowerCase();
+  const normKey = (val?: string) =>
+    String(val ?? '')
+      .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '');
+
+  const findParcelForRef = (parcelId?: string, projectCode?: string) => {
+    const clean = normKey(parcelId);
     if (!clean) return undefined;
+    const projNorm = normKey(projectCode);
+    if (projNorm) {
+      const scoped = dataset.land_parcel.find(
+        (p) =>
+          (normKey(p.project_code) === projNorm || normKey(p.project_id) === projNorm) &&
+          (normKey(p.id) === clean ||
+            normKey(p.parcel_id) === clean ||
+            normKey(p.parcel_number) === clean ||
+            normKey(p.lotNo) === clean)
+      );
+      if (scoped) return scoped;
+    }
     return dataset.land_parcel.find(
       (p) =>
-        (p.id || '').trim().toLowerCase() === clean ||
-        (p.parcel_id || '').trim().toLowerCase() === clean ||
-        (p.parcel_number || '').trim().toLowerCase() === clean
+        normKey(p.id) === clean ||
+        normKey(p.parcel_id) === clean ||
+        normKey(p.parcel_number) === clean
     );
   };
 
   const resolvePersonInfo = (parcelId?: string, personId?: string, personalId?: string) => {
     const idCandidates = [personalId, personId]
-      .map((v) => (v || '').trim().toLowerCase())
+      .map((v) => normKey(v))
       .filter(Boolean);
 
     if (idCandidates.length > 0) {
       const exactMatches = dataset.Land_person.filter((per) => {
         const perIds = [per.personal_id, per.person_id, per.id]
-          .map((v) => (v || '').trim().toLowerCase())
+          .map((v) => normKey(v))
           .filter(Boolean);
         return idCandidates.some((cid) => perIds.includes(cid));
       });
@@ -3359,15 +3378,15 @@ export function AllRegistersWorkbench({
     }
 
     const pcl = findParcelForRef(parcelId);
-    const parcelNorm = (parcelId || '').trim().toLowerCase();
+    const parcelNorm = normKey(parcelId);
     const parcelMatches = dataset.Land_person.filter((per) => {
-      const perParcel = (per.parcel_id || '').trim().toLowerCase();
+      const perParcel = normKey(per.parcel_id);
       if (!perParcel) return false;
       if (pcl) {
         return (
-          perParcel === (pcl.id || '').trim().toLowerCase() ||
-          perParcel === (pcl.parcel_id || '').trim().toLowerCase() ||
-          perParcel === (pcl.parcel_number || '').trim().toLowerCase()
+          perParcel === normKey(pcl.id) ||
+          perParcel === normKey(pcl.parcel_id) ||
+          perParcel === normKey(pcl.parcel_number)
         );
       }
       return perParcel === parcelNorm;
@@ -3387,12 +3406,12 @@ export function AllRegistersWorkbench({
 
   const resolveProjectForParcel = (pcl?: LandParcel, fallbackCode?: string) => {
     if (pcl?.project_id) {
-      const byId = dataset.Land_projects.find((pr) => pr.id === pcl.project_id);
+      const byId = dataset.Land_projects.find((pr) => pr.id === pcl.project_id || normKey(pr.id) === normKey(pcl.project_id));
       if (byId) return byId;
     }
-    const codeNorm = (pcl?.project_code || fallbackCode || '').trim().toLowerCase();
+    const codeNorm = normKey(pcl?.project_code || fallbackCode);
     if (codeNorm) {
-      return dataset.Land_projects.find((pr) => (pr.project_code || '').trim().toLowerCase() === codeNorm);
+      return dataset.Land_projects.find((pr) => normKey(pr.project_code) === codeNorm);
     }
     return undefined;
   };
@@ -3677,7 +3696,7 @@ export function AllRegistersWorkbench({
                 </tr>
               ) : (
                 filteredPersons.map((per) => {
-                  const pcl = findParcelForRef(per.parcel_id);
+                  const pcl = findParcelForRef(per.parcel_id, per.project_code);
                   return (
                     <tr key={per.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
                       <td className="px-3 py-2.5 font-mono text-[11px] text-violet-700 dark:text-amber-200">{per.personal_id || per.id}</td>
@@ -3743,7 +3762,7 @@ export function AllRegistersWorkbench({
                 </tr>
               ) : (
                 filteredComps.map((c) => {
-                  const pcl = findParcelForRef(c.parcel_id);
+                  const pcl = findParcelForRef(c.parcel_id, c.project_code);
                   const personInfo = resolvePersonInfo(c.parcel_id, c.person_id, c.personal_id);
                   return (
                     <tr key={c.id} className="hover:bg-violet-50/50 dark:hover:bg-violet-900/25">
@@ -3812,7 +3831,7 @@ export function AllRegistersWorkbench({
                 </tr>
               ) : (
                 filteredInterests.map((intr) => {
-                  const pcl = findParcelForRef(intr.parcel_id);
+                  const pcl = findParcelForRef(intr.parcel_id, intr.project_code);
                   const personInfo = resolvePersonInfo(intr.parcel_id, intr.person_id, intr.personal_id);
                   const amt = intr.interest_amount || intr.compensation_amount || 0;
                   const wht = intr.withholding_tax_amount ?? extractWhtFromNotes(intr.notes).taxAmount;

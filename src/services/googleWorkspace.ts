@@ -252,15 +252,23 @@ function normalizeHeaderKey(name: string): string {
   return name.trim().toLowerCase().replace(/[\s-]+/g, '_');
 }
 
+function normalizeRefKey(val: unknown): string {
+  return String(val ?? '')
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '');
+}
+
 type SheetRowObject = Record<string, string | number | undefined> & { __sheetRow?: number };
 
 function rowsToObjects(values: string[][] | undefined): SheetRowObject[] {
   if (!values || values.length < 2) return [];
-  const rawHeaders = values[0].map((h) => String(h).trim());
+  const rawHeaders = values[0].map((h) => String(h).replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ').trim());
   const out: SheetRowObject[] = [];
   for (let r = 1; r < values.length; r++) {
     const row = values[r];
-    if (!row || row.every((cell) => !String(cell || '').trim())) continue;
+    if (!row || row.every((cell) => !String(cell || '').replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim())) continue;
     const obj: SheetRowObject = { __sheetRow: r + 1 };
     for (let c = 0; c < rawHeaders.length; c++) {
       const key = rawHeaders[c];
@@ -293,13 +301,15 @@ function getTabRows(
 function getStr(r: Record<string, unknown>, keys: string[], fallback = ''): string {
   for (const k of keys) {
     const direct = r[k];
-    if (direct !== undefined && direct !== null && String(direct).trim() !== '') {
-      return String(direct).trim();
+    if (direct !== undefined && direct !== null) {
+      const cleaned = String(direct).replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ').trim();
+      if (cleaned !== '') return cleaned;
     }
     const norm = normalizeHeaderKey(k);
     const normVal = r[norm];
-    if (normVal !== undefined && normVal !== null && String(normVal).trim() !== '') {
-      return String(normVal).trim();
+    if (normVal !== undefined && normVal !== null) {
+      const cleaned = String(normVal).replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ').trim();
+      if (cleaned !== '') return cleaned;
     }
   }
   return fallback;
@@ -367,11 +377,16 @@ function mapNormalizedDataset(
     if (prevPcl.parcel_id) prevParcelsById.set(prevPcl.parcel_id.trim().toLowerCase(), prevPcl);
   }
 
-  const projectRows = getTabRows(byTabNormalized, ['land-projects', 'land_projects', 'Land_projects']);
+  const projectRows = getTabRows(byTabNormalized, ['land-projects', 'land_projects', 'Land_projects', 'land_project']);
   if (projectRows.length) {
+    const seenProjectIds = new Set<string>();
     next.Land_projects = projectRows.map((r, idx): LandProject => {
-      const code = getStr(r, ['project_code', 'id'], `MTR-${idx + 1}`);
-      const pid = getStr(r, ['id', 'project_code'], code);
+      const code = getStr(r, ['project_code', 'projectcode', 'prj_code', 'id'], `MTR-${idx + 1}`);
+      let pid = getStr(r, ['id', 'project_id', 'project_code', 'projectcode'], code);
+      if (seenProjectIds.has(pid.toLowerCase())) {
+        pid = `${pid}#r${typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2}`;
+      }
+      seenProjectIds.add(pid.toLowerCase());
       const prevProj = prevProjectsByCode.get(code.toLowerCase()) || prevProjectsByCode.get(pid.toLowerCase());
       const rawRemarks = getStr(r, ['remarks']);
       const parsedRemarks = extractTotalExtentFromRemarks(rawRemarks);
@@ -443,31 +458,56 @@ function mapNormalizedDataset(
   }
 
   const projectByCode = new Map<string, LandProject>();
+  const sortedProjectsForPrefix = [...next.Land_projects].sort(
+    (a, b) => normalizeRefKey(b.project_code).length - normalizeRefKey(a.project_code).length
+  );
   for (const pr of next.Land_projects) {
-    const codeKey = pr.project_code.trim().toLowerCase();
-    const idKey = pr.id.trim().toLowerCase();
-    projectByCode.set(codeKey, pr);
-    projectByCode.set(codeKey.replace(/\s+/g, ''), pr);
-    projectByCode.set(idKey, pr);
-    projectByCode.set(idKey.replace(/\s+/g, ''), pr);
+    const codeKey = normalizeRefKey(pr.project_code);
+    const idKey = normalizeRefKey(pr.id);
+    if (codeKey) projectByCode.set(codeKey, pr);
+    if (idKey) projectByCode.set(idKey, pr);
   }
 
-  const parcelRows = getTabRows(byTabNormalized, ['land_parcel', 'land-parcel']);
+  const findProjectForRow = (pCode: string, pidRef: string, parcelCandidates: string[] = []): LandProject | undefined => {
+    const cNorm = normalizeRefKey(pCode);
+    const iNorm = normalizeRefKey(pidRef);
+    if (cNorm && projectByCode.has(cNorm)) return projectByCode.get(cNorm);
+    if (iNorm && projectByCode.has(iNorm)) return projectByCode.get(iNorm);
+    for (const cand of parcelCandidates) {
+      const candNorm = normalizeRefKey(cand);
+      if (!candNorm) continue;
+      for (const pr of sortedProjectsForPrefix) {
+        const prCodeNorm = normalizeRefKey(pr.project_code);
+        if (prCodeNorm && (candNorm === prCodeNorm || candNorm.startsWith(`${prCodeNorm}/`) || candNorm.startsWith(`${prCodeNorm}-`))) {
+          return pr;
+        }
+      }
+    }
+    return undefined;
+  };
+
+  const parcelRows = getTabRows(byTabNormalized, ['land_parcel', 'land-parcel', 'land_parcels', 'land-parcels']);
   if (parcelRows.length) {
+    const seenParcelIds = new Set<string>();
     next.land_parcel = parcelRows.map((r, idx): LandParcel => {
-      const parcelId = getStr(r, ['parcel_id', 'id', 'parcel_number'], `PCL-${idx + 1}`);
+      const sheetRowNum = typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2;
+      const pCode = getStr(r, ['project_code', 'projectcode', 'prj_code', 'project_no', 'project']);
+      const pidRef = getStr(r, ['project_id', 'projectid']);
+      const rawParcelIdCol = getStr(r, ['parcel_id', 'parcelid', 'landparcel_id', 'land_parcel_id']);
+      const rawParcelNumCol = getStr(r, ['parcel_number', 'parcel_no', 'parcelno', 'parcel']);
+      const rawLotNoCol = getStr(r, ['lotNo', 'lot_no', 'lotno', 'lot_number', 'lot']);
+      const acqRef = getStr(r, ['acquisition_reference']);
+
+      const matchedProject = findProjectForRow(pCode, pidRef, [rawParcelIdCol, rawParcelNumCol, acqRef]);
+      const parcelId = rawParcelIdCol || getStr(r, ['id']) || rawParcelNumCol || (matchedProject ? `${matchedProject.project_code}/L-${sheetRowNum}` : `PCL-${sheetRowNum}`);
       const prevParcel = prevParcelsById.get(parcelId.toLowerCase());
-      const pCode = getStr(r, ['project_code']);
-      const pidRef = getStr(r, ['project_id']);
-      const matchedProject: LandProject | undefined =
-        (pCode
-          ? projectByCode.get(pCode.toLowerCase()) ||
-            projectByCode.get(pCode.replace(/\s+/g, '').toLowerCase())
-          : undefined) ||
-        (pidRef
-          ? projectByCode.get(pidRef.toLowerCase()) ||
-            projectByCode.get(pidRef.replace(/\s+/g, '').toLowerCase())
-          : undefined);
+
+      let uniqueId = getStr(r, ['id', 'parcel_id', 'parcelid'], parcelId);
+      if (seenParcelIds.has(normalizeRefKey(uniqueId))) {
+        uniqueId = `${uniqueId}#r${sheetRowNum}`;
+      }
+      seenParcelIds.add(normalizeRefKey(uniqueId));
+
       const rawStatus = getStr(r, ['current_status'], '03_SECTION_2');
       const rawSubStatus = getStr(r, ['sub_status']);
       const normalizedStage = normalizeStageFromSheetStatus(rawSubStatus || rawStatus);
@@ -504,12 +544,12 @@ function mapNormalizedDataset(
           : '';
 
       return {
-        id: getStr(r, ['id', 'parcel_id'], parcelId),
+        id: uniqueId,
         parcel_id: parcelId,
-        parcel_number: getStr(r, ['parcel_number', 'parcel_id'], parcelId),
-        project_id: matchedProject?.id || getStr(r, ['project_id', 'project_code']),
+        parcel_number: rawParcelNumCol || rawParcelIdCol || parcelId,
+        project_id: matchedProject?.id || pidRef || pCode,
         project_code: pCode || matchedProject?.project_code || '',
-        lotNo: getStr(r, ['lotNo', 'lot_no']),
+        lotNo: rawLotNoCol,
         land_name: getStr(r, ['land_name']) || prevParcel?.land_name || '',
         block: getStr(r, ['block']),
         surveyPlan: getStr(r, ['surveyPlan', 'survey_plan']),
@@ -517,7 +557,7 @@ function mapNormalizedDataset(
         GnDivision: getStr(r, ['Gn Division', 'GnDivision', 'gn_division']),
         land_extent: getStr(r, ['land_extent', 'land-extent', 'extent', 'area']),
         location: getStr(r, ['location']),
-        acquisition_reference: getStr(r, ['acquisition_reference']),
+        acquisition_reference: acqRef,
         current_status: normalizedStage,
         status_date: getStr(r, ['status_date', 'status-date']),
         status_pause_reason: getStr(r, ['status_pause_reason']) || prevParcel?.status_pause_reason || '',
@@ -565,68 +605,129 @@ function mapNormalizedDataset(
         allowed_days: getNum(r, ['allowed_days'], subDef?.allowedDays || 14),
         period_label: getStr(r, ['period_label'], subDef?.periodLabelSi || 'සති 02'),
         sheet_raw_status: rawStatus,
-        sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2,
+        sheet_row: sheetRowNum,
       };
     });
   }
 
   const parcelLookup = new Map<string, LandParcel>();
+  const parcelLookupByProject = new Map<string, LandParcel>();
   for (const pcl of next.land_parcel) {
+    const pProjNorm = normalizeRefKey(pcl.project_code || pcl.project_id);
+    const tailParts: string[] = [];
+    for (const ref of [pcl.parcel_id, pcl.parcel_number]) {
+      if (ref && ref.includes('/')) {
+        const seg = ref.split('/').pop()?.trim();
+        if (seg) tailParts.push(seg);
+      }
+    }
     for (const rawKey of [pcl.id, pcl.parcel_id, pcl.parcel_number]) {
-      if (!rawKey) continue;
-      const lower = rawKey.trim().toLowerCase();
-      parcelLookup.set(lower, pcl);
-      parcelLookup.set(lower.replace(/\s+/g, ''), pcl);
+      const k = normalizeRefKey(rawKey);
+      if (!k) continue;
+      if (!parcelLookup.has(k)) parcelLookup.set(k, pcl);
+      if (pProjNorm && !parcelLookupByProject.has(`${pProjNorm}::${k}`)) {
+        parcelLookupByProject.set(`${pProjNorm}::${k}`, pcl);
+      }
+    }
+    if (pProjNorm) {
+      for (const scopedKey of [pcl.lotNo, ...tailParts]) {
+        const sk = normalizeRefKey(scopedKey);
+        if (sk && !parcelLookupByProject.has(`${pProjNorm}::${sk}`)) {
+          parcelLookupByProject.set(`${pProjNorm}::${sk}`, pcl);
+        }
+      }
     }
   }
 
-  const personRows = getTabRows(byTabNormalized, ['land_person', 'Land_person', 'land-person']);
+  const resolveParcelForChildRow = (rawProjRef: string, rawParcelRef: string, rawLotRef = ''): LandParcel | undefined => {
+    const projNorm = normalizeRefKey(rawProjRef);
+    const candKeys = [rawParcelRef, rawLotRef].map(normalizeRefKey).filter(Boolean);
+    if (projNorm) {
+      for (const ck of candKeys) {
+        const scoped = parcelLookupByProject.get(`${projNorm}::${ck}`);
+        if (scoped) return scoped;
+      }
+    }
+    for (const ck of candKeys) {
+      const globalMatch = parcelLookup.get(ck);
+      if (globalMatch) return globalMatch;
+    }
+    return undefined;
+  };
+
+  const personRows = getTabRows(byTabNormalized, ['land_person', 'Land_person', 'land-person', 'land_persons', 'land-persons']);
   if (personRows.length) {
+    const seenPersonIds = new Set<string>();
     next.Land_person = personRows.map((r, idx): LandPerson => {
-      const personalId = getStr(r, ['personal_id', 'person_id', 'id'], `PER-${idx + 1}`);
-      const rawParcelRef = getStr(r, ['parcel_id', 'parcel_number']);
-      const matchedParcel = rawParcelRef
-        ? parcelLookup.get(rawParcelRef.toLowerCase()) ||
-          parcelLookup.get(rawParcelRef.replace(/\s+/g, '').toLowerCase())
-        : undefined;
+      const sheetRowNum = typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2;
+      const personalId = getStr(
+        r,
+        ['personal_id', 'personalid', 'person_id', 'personid', 'id', 'claimant_id', 'owner_id'],
+        `PER-${sheetRowNum}`
+      );
+      let uniquePerId = getStr(r, ['id', 'personal_id', 'personalid', 'person_id', 'personid'], personalId);
+      if (seenPersonIds.has(normalizeRefKey(uniquePerId))) {
+        uniquePerId = `${uniquePerId}#r${sheetRowNum}`;
+      }
+      seenPersonIds.add(normalizeRefKey(uniquePerId));
+
+      const rawProjCode = getStr(r, ['project_code', 'projectcode', 'prj_code', 'project_id']);
+      const rawParcelRef = getStr(r, [
+        'parcel_id',
+        'parcelid',
+        'landparcel_id',
+        'land_parcel_id',
+        'parcel_number',
+        'parcel_no',
+        'parcelno',
+        'parcel',
+      ]);
+      const rawLotRef = getStr(r, ['lotNo', 'lot_no', 'lotno', 'lot_number', 'lot']);
+      const matchedParcel = resolveParcelForChildRow(rawProjCode, rawParcelRef, rawLotRef);
+
       return {
-        id: getStr(r, ['id', 'personal_id', 'person_id'], personalId),
+        id: uniquePerId,
         personal_id: personalId,
-        person_id: getStr(r, ['person_id', 'personal_id'], personalId),
-        project_code: getStr(r, ['project_code'], matchedParcel?.project_code || ''),
+        person_id: getStr(r, ['person_id', 'personid', 'personal_id', 'personalid'], personalId),
+        project_code: rawProjCode || matchedParcel?.project_code || '',
         project_name: getStr(r, ['project_name']),
-        parcel_id: matchedParcel?.id || rawParcelRef,
-        person_name: getStr(r, ['person_name']),
-        nic_number: getStr(r, ['nic_number']),
-        address: getStr(r, ['address']),
-        contact_number: getStr(r, ['contact_number']),
+        parcel_id: matchedParcel?.id || rawParcelRef || rawLotRef,
+        person_name: getStr(r, ['person_name', 'personname', 'name', 'claimant_name', 'owner_name', 'full_name']),
+        nic_number: getStr(r, ['nic_number', 'nic', 'nic_no', 'national_id']),
+        address: getStr(r, ['address', 'person_address', 'residential_address']),
+        contact_number: getStr(r, ['contact_number', 'phone', 'phone_number', 'mobile', 'telephone']),
         current_status: getStr(r, ['current_status']),
         status_date: getStr(r, ['status_date', 'status-date']),
         created_at: getStr(r, ['created_at']),
         ownership_type: getStr(r, ['ownership_type'], 'Sole Owner'),
         ownership_share: getStr(r, ['ownership_share'], '100%'),
-        sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2,
+        sheet_row: sheetRowNum,
       };
     });
   }
 
   const personLookup = new Map<string, LandPerson>();
   for (const per of next.Land_person) {
-    personLookup.set(per.id.trim().toLowerCase(), per);
-    if (per.personal_id) personLookup.set(per.personal_id.trim().toLowerCase(), per);
-    if (per.person_id) personLookup.set(per.person_id.trim().toLowerCase(), per);
+    const idNorm = normalizeRefKey(per.id);
+    const perIdNorm = normalizeRefKey(per.personal_id);
+    const pIdNorm = normalizeRefKey(per.person_id);
+    if (idNorm) personLookup.set(idNorm, per);
+    if (perIdNorm) personLookup.set(perIdNorm, per);
+    if (pIdNorm) personLookup.set(pIdNorm, per);
   }
 
   const compRows = getTabRows(byTabNormalized, ['land_compensation', 'land-compensation']);
   if (compRows.length) {
     next.land_compensation = compRows.map((r, idx): LandCompensation => {
-      const rawParcelRef = getStr(r, ['parcel_id']);
-      const matchedParcel = rawParcelRef ? parcelLookup.get(rawParcelRef.toLowerCase()) : undefined;
-      const rawPersonRef = getStr(r, ['person_id', 'personal_id']);
-      const matchedPerson = rawPersonRef ? personLookup.get(rawPersonRef.toLowerCase()) : undefined;
+      const sheetRowNum = typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2;
+      const rawProjCode = getStr(r, ['project_code', 'projectcode', 'project_id']);
+      const rawParcelRef = getStr(r, ['parcel_id', 'parcelid', 'parcel_number', 'parcel_no']);
+      const matchedParcel = resolveParcelForChildRow(rawProjCode, rawParcelRef);
+      const rawPersonRef = getStr(r, ['person_id', 'personal_id', 'personid', 'personalid']);
+      const matchedPerson = rawPersonRef ? personLookup.get(normalizeRefKey(rawPersonRef)) : undefined;
       return {
-        id: getStr(r, ['id'], `CMP-${idx + 1}`),
-        project_code: getStr(r, ['project_code'], matchedParcel?.project_code || ''),
+        id: getStr(r, ['id'], `CMP-${sheetRowNum}`),
+        project_code: rawProjCode || matchedParcel?.project_code || '',
         project_name: getStr(r, ['project_name']),
         parcel_id: matchedParcel?.id || rawParcelRef,
         personal_id: getStr(r, ['personal_id', 'person_id']),
@@ -650,7 +751,7 @@ function mapNormalizedDataset(
         leasehold_right: getNum(r, ['leasehold_right'], 0),
         unclaimed_nominal_value: getNum(r, ['unclaimed_nominal_value'], 0),
         complete_compensation: getNum(r, ['complete_compensation'], 0),
-        sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2,
+        sheet_row: sheetRowNum,
       };
     });
   }
@@ -658,10 +759,12 @@ function mapNormalizedDataset(
   const interestRows = getTabRows(byTabNormalized, ['land-interest', 'land_interest']);
   if (interestRows.length) {
     next.land_interest = interestRows.map((r, idx): LandInterest => {
-      const rawParcelRef = getStr(r, ['parcel_id']);
-      const matchedParcel = rawParcelRef ? parcelLookup.get(rawParcelRef.toLowerCase()) : undefined;
-      const rawPersonRef = getStr(r, ['person_id', 'personal_id']);
-      const matchedPerson = rawPersonRef ? personLookup.get(rawPersonRef.toLowerCase()) : undefined;
+      const sheetRowNum = typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2;
+      const rawProjCode = getStr(r, ['project_code', 'projectcode', 'project_id']);
+      const rawParcelRef = getStr(r, ['parcel_id', 'parcelid', 'parcel_number', 'parcel_no']);
+      const matchedParcel = resolveParcelForChildRow(rawProjCode, rawParcelRef);
+      const rawPersonRef = getStr(r, ['person_id', 'personal_id', 'personid', 'personalid']);
+      const matchedPerson = rawPersonRef ? personLookup.get(normalizeRefKey(rawPersonRef)) : undefined;
       const compAmt = getNum(r, ['compensation_amount'], 0);
       const intrAmt = getNum(r, ['interest_amount'], compAmt);
       const rawNotes = getStr(r, ['notes']);
@@ -678,8 +781,8 @@ function mapNormalizedDataset(
         parsedWht.netAmount !== null ? parsedWht.netAmount : Math.max(0, intrAmt - whtAmount)
       );
       return {
-        id: getStr(r, ['id'], `INT-${idx + 1}`),
-        project_code: getStr(r, ['project_code'], matchedParcel?.project_code || ''),
+        id: getStr(r, ['id'], `INT-${sheetRowNum}`),
+        project_code: rawProjCode || matchedParcel?.project_code || '',
         project_name: getStr(r, ['project_name']),
         parcel_id: matchedParcel?.id || rawParcelRef,
         personal_id: getStr(r, ['personal_id', 'person_id']),
@@ -703,7 +806,7 @@ function mapNormalizedDataset(
         building_value: getNum(r, ['building_value'], 0),
         crop_value: getNum(r, ['crop_value'], 0),
         other_approved: getNum(r, ['other_approved'], 0),
-        sheet_row: typeof r.__sheetRow === 'number' ? r.__sheetRow : idx + 2,
+        sheet_row: sheetRowNum,
       };
     });
   }
@@ -1174,7 +1277,7 @@ export async function loadDatasetFromGoogleSheet(
     throw new Error('No tabs found in this Google Spreadsheet.');
   }
 
-  const rangesQuery = sheetTabs.map((t) => `ranges=${encodeURIComponent(`'${t}'!A1:Z5000`)}`).join('&');
+  const rangesQuery = sheetTabs.map((t) => `ranges=${encodeURIComponent(`'${t}'!A1:ZZ50000`)}`).join('&');
   const valRes = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${rangesQuery}`,
     { headers: { Authorization: `Bearer ${accessToken}` } }
@@ -1386,7 +1489,7 @@ export async function mutateRecordInGoogleSheet(
   }
 
   const valRes = await fetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tabName}'!A1:Z5000`)}`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tabName}'!A1:ZZ50000`)}`,
     { headers: { Authorization: `Bearer ${accessToken}` } }
   );
   if (!valRes.ok) {
@@ -1984,9 +2087,10 @@ export async function loadDatasetFromAppsScript(
     throw new Error('Invalid Apps Script Web App URL. It must start with https://script.google.com/macros/s/...');
   }
   const cleanBase = gasUrl.trim();
+  const cacheBust = `&_t=${Date.now()}`;
   const [dataRes, quotaRes] = await Promise.all([
-    fetch(`${cleanBase}?action=dataset`),
-    fetch(`${cleanBase}?action=driveQuota`).catch(() => null),
+    fetch(`${cleanBase}${cleanBase.includes('?') ? '&' : '?'}action=dataset${cacheBust}`),
+    fetch(`${cleanBase}${cleanBase.includes('?') ? '&' : '?'}action=driveQuota${cacheBust}`).catch(() => null),
   ]);
   if (!dataRes.ok) {
     throw new Error(`Apps Script returned status ${dataRes.status}. Ensure deployment access is set to "Anyone".`);
